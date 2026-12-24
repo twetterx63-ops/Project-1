@@ -419,12 +419,64 @@ function extractJsonText(raw: string): string {
   return fenced ? fenced[1].trim() : trimmed;
 }
 
-function parseRefinementOutput(raw: string, label: string): PromptRefineOutput {
+export function isGroqGptOssModel(model: string): boolean {
+  return /^openai\/gpt-oss-(?:120b|20b)$/i.test(model.trim());
+}
+
+const SAFE_ERROR_CODE_PATTERN = /^[a-zA-Z0-9._-]{1,64}$/;
+
+function extractSafeGroqErrorMeta(rawText: string): {
+  code: string | null;
+  isJsonValidateFailed: boolean;
+  isDailyExhaustion: boolean;
+} {
+  let code: string | null = null;
+  let messageLower = '';
+  try {
+    const parsed = JSON.parse(rawText) as {
+      error?: { code?: string; type?: string; message?: string };
+    };
+    const rawCode = parsed.error?.code ?? parsed.error?.type ?? '';
+    if (typeof rawCode === 'string' && SAFE_ERROR_CODE_PATTERN.test(rawCode.trim())) {
+      code = rawCode.trim();
+    }
+    if (typeof parsed.error?.message === 'string') {
+      messageLower = parsed.error.message.toLowerCase();
+    }
+  } catch {
+    messageLower = rawText.slice(0, 400).toLowerCase();
+  }
+
+  const isJsonValidateFailed =
+    code === 'json_validate_failed' || messageLower.includes('json_validate_failed');
+  const isDailyExhaustion =
+    messageLower.includes('tokens per day') ||
+    messageLower.includes('requests per day') ||
+    messageLower.includes('daily limit');
+
+  return { code, isJsonValidateFailed, isDailyExhaustion };
+}
+
+function parseRefinementOutput(
+  raw: string,
+  label: string,
+  meta?: {
+    finishReason?: string | null;
+    inputTokensHint?: number | null;
+    outputTokensHint?: number | null;
+    reasoningTokens?: number | null;
+  }
+): PromptRefineOutput {
   const cleaned = extractJsonText(raw);
   if (!cleaned) {
     throw new ProviderRequestError(`${label} returned an empty response.`, {
       statusCode: 502,
       code: 'invalid_output',
+      providerErrorCode: 'empty_output',
+      finishReason: meta?.finishReason,
+      inputTokensHint: meta?.inputTokensHint,
+      outputTokensHint: meta?.outputTokensHint,
+      reasoningTokens: meta?.reasoningTokens,
     });
   }
   let parsed: unknown;
@@ -434,6 +486,11 @@ function parseRefinementOutput(raw: string, label: string): PromptRefineOutput {
     throw new ProviderRequestError(`${label} returned malformed JSON.`, {
       statusCode: 502,
       code: 'invalid_output',
+      providerErrorCode: 'malformed_json',
+      finishReason: meta?.finishReason,
+      inputTokensHint: meta?.inputTokensHint,
+      outputTokensHint: meta?.outputTokensHint,
+      reasoningTokens: meta?.reasoningTokens,
     });
   }
   const checked = PROMPT_REFINE_OUTPUT_SCHEMA.safeParse(parsed);
@@ -441,6 +498,11 @@ function parseRefinementOutput(raw: string, label: string): PromptRefineOutput {
     throw new ProviderRequestError(`${label} returned an unexpected JSON structure.`, {
       statusCode: 502,
       code: 'invalid_output',
+      providerErrorCode: 'schema_validation_failed',
+      finishReason: meta?.finishReason,
+      inputTokensHint: meta?.inputTokensHint,
+      outputTokensHint: meta?.outputTokensHint,
+      reasoningTokens: meta?.reasoningTokens,
     });
   }
   return checked.data;
@@ -544,6 +606,9 @@ export async function refineWithGroq(params: {
   model: string;
   inputTokens: number | null;
   outputTokens: number | null;
+  reasoningTokens: number | null;
+  finishReason: string | null;
+  httpStatus: number;
   rateLimit: GroqRateLimitSnapshot;
 }> {
   const { apiKey, model, allowlist, allowlistIsExplicit, primaryModel, systemInstruction, userInput, maxOutputTokens } = params;
@@ -573,6 +638,27 @@ export async function refineWithGroq(params: {
     );
   }
 
+  const requestBody: Record<string, unknown> = {
+    model,
+    max_completion_tokens: maxOutputTokens,
+    temperature: 0.2,
+    response_format: { type: 'json_object' },
+    messages: [
+      {
+        role: 'system',
+        content: `${systemInstruction}\nKeep explanation to 1 short sentence and keyChanges to at most 3 brief bullets. Preserve Unicode scripts such as Tamil verbatim. Return strictly valid JSON only with keys: improvedPrompt, explanation, keyChanges, targetedAspects.`,
+      },
+      { role: 'user', content: userInput },
+    ],
+  };
+
+  // Documented Groq parameter for OpenAI GPT-OSS reasoning models.
+  // Low reasoning effort keeps internal chain-of-thought tokens bounded inside
+  // max_completion_tokens without forcing raw <think> tags into JSON mode.
+  if (isGroqGptOssModel(model)) {
+    requestBody.reasoning_effort = 'low';
+  }
+
   // Strictly SINGLE request — zero automatic retries to protect free-tier quota
   const res = await fetchWithTimeout(
     `${GROQ_API_BASE_URL}/chat/completions`,
@@ -582,64 +668,150 @@ export async function refineWithGroq(params: {
         Authorization: `Bearer ${apiKey.trim()}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        model,
-        max_tokens: maxOutputTokens,
-        response_format: { type: 'json_object' },
-        messages: [
-          {
-            role: 'system',
-            content: `${systemInstruction}\nReturn strictly valid JSON only with keys: improvedPrompt, explanation, keyChanges, targetedAspects.`,
-          },
-          { role: 'user', content: userInput },
-        ],
-      }),
+      body: JSON.stringify(requestBody),
     },
     fetchImpl
   );
   const rateLimit = parseGroqRateLimitHeaders(res.headers);
 
   if (res.status === 429) {
+    const rawErr = await res.text().catch(() => '');
+    const meta = extractSafeGroqErrorMeta(rawErr);
     const waitHint = rateLimit.retryAfterSeconds ? ` Retry after ${rateLimit.retryAfterSeconds}s.` : '';
-    throw new GroqRateLimitError(
-      `Groq free-tier quota or rate limit reached (HTTP 429).${waitHint} No automatic retry, paid upgrade, or fallback was attempted.`,
-      rateLimit
-    );
+    const message = meta.isDailyExhaustion
+      ? 'Groq daily free-tier quota is exhausted.'
+      : `Groq free-tier rate limit reached (HTTP 429).${waitHint}`;
+    throw new GroqRateLimitError(message, rateLimit);
   }
 
   if (!res.ok) {
-    const text = sanitizeErrorMessage(await res.text().catch(() => ''), apiKey);
+    // NEVER embed raw provider JSON bodies or failed_generation payloads in thrown errors.
+    const rawErr = await res.text().catch(() => '');
+    const meta = extractSafeGroqErrorMeta(rawErr);
     if (res.status === 401 || res.status === 403) {
       throw new ProviderRequestError(
-        'Groq rejected the configured GROQ_API_KEY. Verify your free-tier key in server secrets.',
-        { statusCode: 401, code: 'invalid_key' }
+        'Groq rejected the configured server credentials.',
+        { statusCode: 401, code: 'invalid_key', providerErrorCode: meta.code }
       );
     }
     if (res.status === 404) {
       throw new ProviderRequestError(
-        `The selected Groq model "${model}" is unavailable or deprecated. Re-run model discovery.`,
-        { statusCode: 400, code: 'model_unavailable' }
+        `The configured Groq model "${model}" is unavailable.`,
+        { statusCode: 400, code: 'model_unavailable', providerErrorCode: meta.code }
       );
     }
-    throw new ProviderRequestError(`Groq request failed (${res.status}). ${text}`, {
+    if (meta.isJsonValidateFailed) {
+      throw new ProviderRequestError(
+        'The AI model could not finish a valid structured response within the output budget.',
+        {
+          statusCode: 502,
+          code: 'invalid_output',
+          providerErrorCode: 'json_validate_failed',
+        }
+      );
+    }
+    if (res.status === 400 || res.status === 422) {
+      throw new ProviderRequestError(
+        'Groq rejected the request format.',
+        { statusCode: 400, code: 'upstream', providerErrorCode: meta.code }
+      );
+    }
+    throw new ProviderRequestError(
+      `Groq is temporarily unavailable (HTTP ${res.status}).`,
+      { statusCode: 502, code: 'upstream', providerErrorCode: meta.code }
+    );
+  }
+
+  let json: {
+    model?: string;
+    choices?: {
+      finish_reason?: string | null;
+      message?: { content?: string | null; refusal?: string | null };
+    }[];
+    usage?: {
+      prompt_tokens?: number;
+      completion_tokens?: number;
+      completion_tokens_details?: { reasoning_tokens?: number };
+    };
+  };
+  try {
+    json = (await res.json()) as typeof json;
+  } catch {
+    throw new ProviderRequestError('Groq returned an unreadable response payload.', {
       statusCode: 502,
-      code: 'upstream',
+      code: 'invalid_output',
+      providerErrorCode: 'malformed_json',
     });
   }
 
-  const json = (await res.json()) as {
-    model?: string;
-    choices?: { message?: { content?: string } }[];
-    usage?: { prompt_tokens?: number; completion_tokens?: number };
-  };
-  const content = json.choices?.[0]?.message?.content ?? '';
-  const data = parseRefinementOutput(content, 'Groq free-tier refinement');
+  const choice = json.choices?.[0];
+  const finishReason =
+    typeof choice?.finish_reason === 'string' && choice.finish_reason.trim().length > 0
+      ? choice.finish_reason.trim()
+      : null;
+  const inputTokens =
+    typeof json.usage?.prompt_tokens === 'number' && Number.isFinite(json.usage.prompt_tokens)
+      ? json.usage.prompt_tokens
+      : null;
+  const outputTokens =
+    typeof json.usage?.completion_tokens === 'number' && Number.isFinite(json.usage.completion_tokens)
+      ? json.usage.completion_tokens
+      : null;
+  const reasoningTokens =
+    typeof json.usage?.completion_tokens_details?.reasoning_tokens === 'number' &&
+    Number.isFinite(json.usage.completion_tokens_details.reasoning_tokens)
+      ? json.usage.completion_tokens_details.reasoning_tokens
+      : null;
+
+  if (
+    finishReason === 'content_filter' ||
+    (typeof choice?.message?.refusal === 'string' && choice.message.refusal.trim().length > 0)
+  ) {
+    throw new ProviderRequestError(
+      'The AI provider declined to process this request under its safety policy.',
+      {
+        statusCode: 400,
+        code: 'invalid_output',
+        providerErrorCode: 'safety_refusal',
+        finishReason,
+        inputTokensHint: inputTokens,
+        outputTokensHint: outputTokens,
+        reasoningTokens,
+      }
+    );
+  }
+
+  if (finishReason === 'length') {
+    throw new ProviderRequestError(
+      'The AI model reached its output token limit before completing the structured response.',
+      {
+        statusCode: 502,
+        code: 'output_truncated',
+        providerErrorCode: 'finish_reason_length',
+        finishReason,
+        inputTokensHint: inputTokens,
+        outputTokensHint: outputTokens,
+        reasoningTokens,
+      }
+    );
+  }
+
+  const content = typeof choice?.message?.content === 'string' ? choice.message.content : '';
+  const data = parseRefinementOutput(content, 'Groq free-tier refinement', {
+    finishReason,
+    inputTokensHint: inputTokens,
+    outputTokensHint: outputTokens,
+    reasoningTokens,
+  });
 
   return {
     data,
     model: json.model || model,
-    inputTokens: typeof json.usage?.prompt_tokens === 'number' ? json.usage.prompt_tokens : null,
-    outputTokens: typeof json.usage?.completion_tokens === 'number' ? json.usage.completion_tokens : null,
+    inputTokens,
+    outputTokens,
+    reasoningTokens,
+    finishReason,
+    httpStatus: res.status,
     rateLimit,
   };
 }

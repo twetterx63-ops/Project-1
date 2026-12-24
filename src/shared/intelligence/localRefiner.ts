@@ -205,9 +205,28 @@ function hasChildAudience(prompt: string): boolean {
 }
 
 function hasStrictLengthCap(prompt: string): boolean {
-  return /\b(in\s+exactly|exactly\s+(?:one|two|three|four|five|\d+)|one sentence|two sentences|three sentences|under\s+\d+\s+words?|at most\s+\d+\s+(?:words?|sentences?))\b/i.test(
+  return /\b(in\s+exactly|exactly\s+(?:one|two|three|four|five|\d+)|one sentence|two sentences|three sentences|under\s+\d+\s+words?|at most\s+\d+\s+(?:words?|sentences?)|max(?:imum)?\s+\d+\s+(?:words?|sentences?|lines?))\b/i.test(
     prompt
-  ) || /(?:\d+\s*வார்த்தைகளுக்குள்|\d+\s*வார்த்தைகளில்|(?:ஒரு|இரண்டு|மூன்று|நான்கு|ஐந்து|\d+)\s*வாக்கியங்களில்)/.test(prompt);
+  ) || /(?:\d+\s*(?:வார்த்தைகளுக்குள்|வார்த்தைகளில்|சொற்களுக்குள்|சொற்களில்)|(?:ஒரு|இரண்டு|மூன்று|நான்கு|ஐந்து|\d+)\s*வாக்கியங்களில்)/.test(prompt);
+}
+
+function hasExplicitExampleRequirement(prompt: string): boolean {
+  return (
+    /\b(?:no|without|zero)\s+examples?\b/i.test(prompt) ||
+    /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(?:[a-z-]+\s+){0,3}examples?\b/i.test(
+      prompt
+    ) ||
+    /\b(?:with|using|include|give)\s+(?:an?\s+)?(?:everyday|real[-\s]?world|simple|concrete|practical)\s+example\b/i.test(
+      prompt
+    ) ||
+    /(?:உதாரண(?:ம்|ங்கள்)?\s*(?:வேண்டாம்|இல்லாமல்)|எடுத்துக்காட்டு(?:கள்)?\s*(?:வேண்டாம்|இல்லாமல்))/.test(
+      prompt
+    ) ||
+    /(?:ஒரு|இரண்டு|மூன்று|நான்கு|ஐந்து|\d+)\s*(?:அன்றாட\s+|எளிய\s+|நடைமுறை\s+)*(?:உதாரணம்|உதாரணங்கள்|உதாரணங்களுடன்|உதாரணத்துடன்|உதாரணத்தை|எடுத்துக்காட்டு|எடுத்துக்காட்டுகள்|எடுத்துக்காட்டுகளுடன்|எடுத்துக்காட்டுடன்)/.test(
+      prompt
+    ) ||
+    /(?:உதாரணங்கள்|உதாரணங்களுடன்|எடுத்துக்காட்டுகள்|எடுத்துக்காட்டுகளுடன்)/.test(prompt)
+  );
 }
 
 function parseTamilIntroPrompt(original: string): {
@@ -226,14 +245,19 @@ function parseTamilIntroPrompt(original: string): {
   if (subject.length < 2 || subject.length > 60) return null;
   const modifiers = (match[2] ?? '').trim();
 
-  // Only rewrite when NO explicit foreign output language, exact sentence/word limit,
+  // Only rewrite when NO explicit foreign output language, exact sentence/word/example limit,
   // exclusion, or extra named detail would be dropped by a rewrite.
   const hasOutputLangOverride = /(ஆங்கிலத்தில்|english|இந்தியில்|hindi|பிரெஞ்சில்|french)/i.test(modifiers);
   const hasStrictLimit = hasStrictLengthCap(modifiers);
-  const hasExclusion = /(வேண்டாம்|கூடாது|தவிர)/.test(modifiers);
+  const hasExampleSpec = hasExplicitExampleRequirement(modifiers);
+  const hasExclusion = /(வேண்டாம்|கூடாது|தவிர|இல்லாமல்)/.test(modifiers);
   const hasExtraSentences = modifiers.includes('.');
   const safeToRewrite =
-    !hasOutputLangOverride && !hasStrictLimit && !hasExclusion && !hasExtraSentences;
+    !hasOutputLangOverride &&
+    !hasStrictLimit &&
+    !hasExampleSpec &&
+    !hasExclusion &&
+    !hasExtraSentences;
 
   return {
     subject,
@@ -436,11 +460,15 @@ function buildEnglishEducationRefinement(original: string, primaryTask: TaskCate
   const lower = original.toLowerCase();
   const isChild = hasChildAudience(original);
   const strictCap = hasStrictLengthCap(original);
+  const explicitExamples = hasExplicitExampleRequirement(original);
   const isBroadHelp = /^help me understand\s+[a-z][a-z\s]{1,30}[.!?]?$/i.test(original.trim());
 
   if (primaryTask === 'spiritual_philosophical_cultural') {
     if (strictCap) {
       return `${original}\n\nKeep the explanation clear, respectful, and strictly within the requested sentence or word limit.`;
+    }
+    if (explicitExamples) {
+      return `${original}\n\nKeep the explanation clear, respectful, and follow the requested example count and audience level.`;
     }
     if (isChild) {
       return `${original}\n\nUse simple, age-appropriate language and one relatable everyday example while keeping the explanation respectful and clear.`;
@@ -456,8 +484,16 @@ function buildEnglishEducationRefinement(original: string, primaryTask: TaskCate
     return `Help me understand ${topic} from the basics. Explain core concepts in plain language with one simple everyday example each, list a logical learning order, and end with 2–3 quick practice questions.`;
   }
 
+  if (strictCap && explicitExamples) {
+    return `${original}\n\n${isChild ? 'Use plain, age-appropriate language,' : 'Use plain language,'} follow the exact requested example count, and stay strictly within the requested sentence or word limit.`;
+  }
+
   if (strictCap) {
     return `${original}\n\n${isChild ? 'Use plain, age-appropriate language and stay' : 'Use plain language and stay'} strictly within the requested sentence or word limit.`;
+  }
+
+  if (explicitExamples) {
+    return `${original}\n\n${isChild ? 'Use plain, age-appropriate language and' : 'Use plain language and'} follow the exact requested example count and exclusions without adding or dropping examples.`;
   }
 
   if (isChild) {
@@ -481,6 +517,7 @@ function getLanguageMatchedTaskGuidance(
   const isTamil = script === 'ta';
   const isMixed = script === 'mixed_ta_en';
   const strictCap = hasStrictLengthCap(original);
+  const explicitExamples = hasExplicitExampleRequirement(original);
   const requestedOutputLang = detectRequestedOutputLanguage(original);
 
   if (isTamil) {
@@ -491,13 +528,16 @@ function getLanguageMatchedTaskGuidance(
     const limitClause = strictCap
       ? ' குறிப்பிட்ட வாக்கியம் அல்லது சொல் எண்ணிக்கை வரம்பை மீற வேண்டாம்.'
       : '';
+    const exampleClause = explicitExamples
+      ? ' குறிப்பிடப்பட்டுள்ள உதாரண எண்ணிக்கையை மாற்றாமல் அப்படியே பின்பற்றவும்.'
+      : '';
 
     switch (primaryTask) {
       case 'spiritual_philosophical_cultural':
-        return `பதிலைத் தெளிவாகவும், மரியாதையுடனும், ${outputLangClause} வழங்கவும்.${limitClause}`;
+        return `பதிலைத் தெளிவாகவும், மரியாதையுடனும், ${outputLangClause} வழங்கவும்.${exampleClause}${limitClause}`;
       case 'learning_education':
-        return strictCap
-          ? `கருத்தை ${outputLangClause} தெளிவாக விளக்கவும்.${limitClause}`
+        return strictCap || explicitExamples
+          ? `கருத்தை ${outputLangClause} தெளிவாக விளக்கவும்.${exampleClause}${limitClause}`
           : `கருத்தை ${outputLangClause} படிப்படியாக, ஒரு அன்றாட உதாரணத்துடன் விளக்கவும்.`;
       case 'creative_work':
         return `இயல்பான, எளிதில் புரியும் நடையில் ${outputLangClause} நேரடியாகப் பயன்படுத்தக்கூடிய வகையில் எழுதவும்.${limitClause}`;
@@ -523,7 +563,7 @@ function getLanguageMatchedTaskGuidance(
       case 'comparison_decision_support':
         return 'குறிப்பிட்ட முன்னுரிமைகளை அடிப்படையாகக் கொண்டு தெளிவான ஒப்பீட்டை வழங்கி, நிபந்தனைக்குட்பட்ட பரிந்துரையுடன் முடிக்கவும்.';
       default:
-        return `கேள்விக்கு நேரடியாகவும், தெளிவாகவும், ${outputLangClause} சுருக்கமாகப் பதிலளிக்கவும்.${limitClause}`;
+        return `கேள்விக்கு நேரடியாகவும், தெளிவாகவும், ${outputLangClause} சுருக்கமாகப் பதிலளிக்கவும்.${exampleClause}${limitClause}`;
     }
   }
 
@@ -532,7 +572,9 @@ function getLanguageMatchedTaskGuidance(
       case 'coding_debugging':
         return 'சாத்தியமான காரணங்கள் மற்றும் சரிசெய்யும் படிகளை தெளிவாகக் கூறுக. Technical terms, code மற்றும் names-ஐ English-லயே வைத்திருக்கவும்.';
       case 'learning_education':
-        return 'எளிய Tamil + English நடையில், ஒரு சின்ன example-உடன் step by step விளக்குக.';
+        return explicitExamples || strictCap
+          ? 'எளிய Tamil + English நடையில், குறிப்பிடப்பட்ட எண்ணிக்கை மற்றும் வரம்புகளை மாற்றாமல் தெளிவாக விளக்குக.'
+          : 'எளிய Tamil + English நடையில், ஒரு சின்ன example-உடன் step by step விளக்குக.';
       case 'business_strategy':
       case 'planning': {
         const hasBudget = constraints.some((c) => /₹|பட்ஜெட்|budget|free|paid/i.test(c));
@@ -577,8 +619,14 @@ function getLanguageMatchedTaskGuidance(
       : 'Organise steps cleanly with realistic milestones while avoiding fabricated numbers.';
   }
   if (primaryTask === 'learning_education') {
+    if (strictCap && explicitExamples) {
+      return `${hasChildAudience(original) ? 'Use plain, age-appropriate language,' : 'Use plain language,'} follow the exact requested example count, and stay strictly within the requested sentence or word limit.`;
+    }
     if (strictCap) {
       return `${hasChildAudience(original) ? 'Use plain, age-appropriate language and stay' : 'Use plain language and stay'} strictly within the requested sentence or word limit.`;
+    }
+    if (explicitExamples) {
+      return `${hasChildAudience(original) ? 'Use plain, age-appropriate language and' : 'Use plain language and'} follow the exact requested example count without adding or dropping examples.`;
     }
     return hasChildAudience(original)
       ? 'Use plain, age-appropriate language and one relatable everyday example.'

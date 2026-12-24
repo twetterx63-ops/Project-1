@@ -501,6 +501,7 @@ export function HomePage({
             refinementDepth?: import('../../intelligence-knowledge/schemas').RefinementDepthId;
             knowledgeBaseVersion?: string;
             detectionMethod?: 'deterministic_knowledge_heuristic' | 'user_override';
+            attempts?: import('../../shared/intelligence/types').ProviderAttemptSummary[];
             error?: string;
             stopped?: boolean;
           };

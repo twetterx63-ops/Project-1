@@ -15,7 +15,7 @@
 import { analyzePromptIntent } from '../../shared/intelligence/intentAnalyzer.ts';
 import { refinePromptLocally } from '../../shared/intelligence/localRefiner.ts';
 import type { RefinementStrategyId, TargetAiProfileId } from '../../shared/intelligence/types.ts';
-import { estimateTokens } from '../managedAi.ts';
+import { estimateTokens, isGroqGptOssModel } from '../managedAi.ts';
 import {
   defaultHealthTracker,
   type MultiProviderHealthTracker,
@@ -92,20 +92,39 @@ function buildLocalFallbackSuccess(params: {
 }
 
 /**
+ * Strips raw JSON payloads, failed_generation snippets, or overly verbose
+ * upstream errors so user-facing attempt/fallback strings stay concise and safe.
+ */
+function sanitizePublicReason(raw: string | undefined, fallback: string): string {
+  const cleaned = (raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return fallback;
+  if (
+    cleaned.includes('{') ||
+    cleaned.includes('}') ||
+    /failed_generation|json_validate_failed|gsk_|cf_|bearer\s+/i.test(cleaned)
+  ) {
+    return fallback;
+  }
+  return cleaned.length > 180 ? `${cleaned.slice(0, 177)}...` : cleaned;
+}
+
+/**
  * Adaptive output token budget sized to prompt complexity so short prompts still
  * have enough room for structured JSON envelopes (improvedPrompt, explanation,
  * keyChanges, targetedAspects) without hitting premature truncation.
- * Always strictly bounded by `providerCap` (700 for Cloudflare).
+ * For Groq GPT-OSS reasoning models, reserves modest headroom inside providerCap
+ * so low-effort reasoning tokens + concise JSON both fit safely.
  */
 export function computeAdaptiveMaxOutputTokens(
   prompt: string,
-  providerCap: number
+  providerCap: number,
+  options?: { isGroqGptOss?: boolean }
 ): number {
   const est = estimateTokens(prompt);
-  if (est <= 80) return Math.min(providerCap, 480);
-  if (est <= 150) return Math.min(providerCap, 560);
-  if (est <= 400) return Math.min(providerCap, 650);
-  return Math.min(providerCap, 900);
+  const base =
+    est <= 80 ? 480 : est <= 150 ? 560 : est <= 400 ? 650 : 900;
+  const reasoningHeadroom = options?.isGroqGptOss ? 240 : 0;
+  return Math.min(providerCap, base + reasoningHeadroom);
 }
 
 function isProviderConsented(
@@ -321,7 +340,8 @@ export async function routeManagedRefinement(
     // Step 4: Reserve per-provider quota synchronously BEFORE making the HTTP call
     const adaptiveMaxOut = computeAdaptiveMaxOutputTokens(
       input.prompt,
-      provider === 'cloudflare' ? cfg.cloudflare.maxOutputTokens : cfg.groq.maxOutputTokens
+      provider === 'cloudflare' ? cfg.cloudflare.maxOutputTokens : cfg.groq.maxOutputTokens,
+      { isGroqGptOss: provider === 'groq' && isGroqGptOssModel(model) }
     );
 
     const quotaRes = quotaManager.reserve({
@@ -427,6 +447,7 @@ export async function routeManagedRefinement(
         status: 'success',
         httpStatus: response.httpStatus ?? 200,
         finishReason: response.finishReason ?? null,
+        reasoningTokens: response.reasoningTokens ?? null,
         durationMs: response.durationMs,
       });
 
@@ -441,6 +462,7 @@ export async function routeManagedRefinement(
         finishReason: response.finishReason ?? null,
         inputTokens: response.inputTokens,
         outputTokens: response.outputTokens,
+        reasoningTokens: response.reasoningTokens ?? null,
         inputTokensSource: response.inputTokensSource,
         outputTokensSource: response.outputTokensSource,
         quotaOutcome: 'reserved_committed',
@@ -462,7 +484,7 @@ export async function routeManagedRefinement(
         targetedAspects: response.data.targetedAspects,
         fallbackUsed: isFallbackAttempt,
         fallbackReason: isFallbackAttempt
-          ? `Primary provider unavailable (${lastFailureReason || 'operational error'}) — refined via ${provider === 'groq' ? 'Groq' : provider}.`
+          ? `Primary provider unavailable (${sanitizePublicReason(lastFailureReason, 'temporary provider error')}) — refined via ${provider === 'groq' ? 'Groq' : provider}.`
           : undefined,
         isNoChange: response.data.improvedPrompt.trim() === input.prompt.trim(),
         outcomeKind: response.data.improvedPrompt.trim() === input.prompt.trim() ? 'already_clear' : 'refined',
@@ -528,6 +550,19 @@ export async function routeManagedRefinement(
     const willAttemptFallback =
       isEligibleForFallback(response.errorKind) && i < providerOrder.length - 1;
 
+    const safeFailureReason = sanitizePublicReason(
+      response.message,
+      response.errorKind === 'output_truncated'
+        ? 'The AI model reached its output token limit before completing the structured response.'
+        : response.errorKind === 'invalid_output'
+          ? 'The AI model could not return a valid structured response.'
+          : response.errorKind === 'rate_limited'
+            ? 'Provider rate limit reached.'
+            : response.errorKind === 'quota_exhausted'
+              ? 'Provider daily quota exhausted.'
+              : `${provider === 'cloudflare' ? 'Cloudflare Workers AI' : 'Groq'} is temporarily unavailable.`
+    );
+
     attempts.push({
       provider,
       model: response.model,
@@ -536,7 +571,7 @@ export async function routeManagedRefinement(
       errorCode: response.errorCode,
       httpStatus: response.statusCode,
       finishReason: response.finishReason ?? null,
-      reason: response.message,
+      reason: safeFailureReason,
       durationMs: response.durationMs,
     });
 
@@ -585,14 +620,14 @@ export async function routeManagedRefinement(
         outcome: 'blocked',
         statusCode: response.statusCode,
         errorKind: response.errorKind,
-        message: response.message,
+        message: safeFailureReason,
         stopped: true,
         attempts,
       };
     }
 
     lastFailureKind = response.errorKind as typeof lastFailureKind;
-    lastFailureReason = response.message;
+    lastFailureReason = safeFailureReason;
     lastFailureStatus = response.statusCode;
   }
 
@@ -615,7 +650,7 @@ export async function routeManagedRefinement(
       statusCode: lastFailureStatus,
       errorKind: lastFailureKind,
       message:
-        lastFailureReason ||
+        sanitizePublicReason(lastFailureReason, '') ||
         'No consented external AI provider is currently available. Local refinement was not applied because AI-assisted only mode is active.',
       stopped: lastFailureKind === 'quota_exhausted' || lastFailureKind === 'rate_limited',
       attempts,
@@ -629,7 +664,7 @@ export async function routeManagedRefinement(
     strategyOverride: input.strategyOverride,
     fallbackUsed: true,
     fallbackReason: lastFailureReason
-      ? `AI temporarily unavailable — improved locally (${lastFailureReason})`
+      ? `AI temporarily unavailable — improved locally (${sanitizePublicReason(lastFailureReason, 'temporary provider error')})`
       : 'AI temporarily unavailable — improved locally.',
     attempts,
   });

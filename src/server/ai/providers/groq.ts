@@ -110,6 +110,9 @@ export async function refineWithGroqAdapter(
       data: res.data,
       inputTokens: res.inputTokens,
       outputTokens: res.outputTokens,
+      reasoningTokens: res.reasoningTokens,
+      finishReason: res.finishReason,
+      httpStatus: res.httpStatus,
       inputTokensSource: res.inputTokens !== null ? 'provider_reported' : 'estimated',
       outputTokensSource: res.outputTokens !== null ? 'provider_reported' : 'estimated',
       rateLimit: res.rateLimit,
@@ -141,35 +144,57 @@ export async function refineWithGroqAdapter(
         isDailyExhaustion: isDaily,
         retryAfterSeconds: err.rateLimit?.retryAfterSeconds ?? 60,
         rateLimit: err.rateLimit,
-        message: sanitizeErrorMessage(err.message, cfg.groqApiKey),
+        message: isDaily
+          ? 'Groq daily free-tier quota is exhausted.'
+          : sanitizeErrorMessage(err.message, cfg.groqApiKey),
         durationMs: Date.now() - startedAt,
       };
     }
 
     if (err instanceof ProviderRequestError) {
+      if (err.providerErrorCode === 'safety_refusal') {
+        return {
+          ok: false,
+          provider: 'groq',
+          model,
+          errorKind: 'safety_refusal',
+          errorCode: 'safety_refusal',
+          finishReason: err.finishReason ?? null,
+          statusCode: 400,
+          message: 'The AI provider declined to process this request under its safety policy.',
+          inputTokensHint: err.inputTokensHint ?? estInTokens,
+          outputTokensHint: err.outputTokensHint ?? null,
+          durationMs: Date.now() - startedAt,
+        };
+      }
       const msg = sanitizeErrorMessage(err.message, cfg.groqApiKey);
       const kind =
         err.code === 'invalid_key'
           ? 'auth_error'
           : err.code === 'rate_limited'
             ? 'rate_limited'
-            : err.code === 'invalid_output'
-              ? 'invalid_output'
-              : err.statusCode === 504
-                ? 'timeout'
-                : err.statusCode === 400
-                  ? 'invalid_request'
-                  : err.statusCode >= 500
-                    ? 'upstream_5xx'
-                    : 'network';
+            : err.code === 'output_truncated'
+              ? 'output_truncated'
+              : err.code === 'invalid_output'
+                ? 'invalid_output'
+                : err.statusCode === 504
+                  ? 'timeout'
+                  : err.statusCode === 400
+                    ? 'invalid_request'
+                    : err.statusCode >= 500
+                      ? 'upstream_5xx'
+                      : 'network';
       return {
         ok: false,
         provider: 'groq',
         model,
         errorKind: kind,
+        errorCode: err.providerErrorCode ?? undefined,
+        finishReason: err.finishReason ?? null,
         statusCode: err.statusCode,
         message: msg,
-        inputTokensHint: estInTokens,
+        inputTokensHint: err.inputTokensHint ?? estInTokens,
+        outputTokensHint: err.outputTokensHint ?? null,
         durationMs: Date.now() - startedAt,
       };
     }

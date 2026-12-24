@@ -51,21 +51,45 @@ export interface LLMProviderAdapter {
   generateStructuredJson<T>(params: StructuredJsonParams<T>): Promise<ProviderStructuredResult<T>>;
 }
 
+export type ProviderRequestErrorCode =
+  | 'invalid_key'
+  | 'rate_limited'
+  | 'model_unavailable'
+  | 'invalid_output'
+  | 'output_truncated'
+  | 'network'
+  | 'upstream';
+
 export class ProviderRequestError extends Error {
   readonly statusCode: 400 | 401 | 429 | 502 | 503 | 504;
-  readonly code: 'invalid_key' | 'rate_limited' | 'model_unavailable' | 'invalid_output' | 'network' | 'upstream';
+  readonly code: ProviderRequestErrorCode;
+  readonly providerErrorCode?: string | null;
+  readonly finishReason?: string | null;
+  readonly inputTokensHint?: number | null;
+  readonly outputTokensHint?: number | null;
+  readonly reasoningTokens?: number | null;
 
   constructor(
     message: string,
     options: {
       statusCode: 400 | 401 | 429 | 502 | 503 | 504;
-      code: 'invalid_key' | 'rate_limited' | 'model_unavailable' | 'invalid_output' | 'network' | 'upstream';
+      code: ProviderRequestErrorCode;
+      providerErrorCode?: string | null;
+      finishReason?: string | null;
+      inputTokensHint?: number | null;
+      outputTokensHint?: number | null;
+      reasoningTokens?: number | null;
     }
   ) {
     super(message);
     this.name = 'ProviderRequestError';
     this.statusCode = options.statusCode;
     this.code = options.code;
+    this.providerErrorCode = options.providerErrorCode;
+    this.finishReason = options.finishReason;
+    this.inputTokensHint = options.inputTokensHint;
+    this.outputTokensHint = options.outputTokensHint;
+    this.reasoningTokens = options.reasoningTokens;
   }
 }
 
@@ -341,7 +365,12 @@ export const openAiAdapter: LLMProviderAdapter = {
       return { ok: true, status: 'verified', models, errorMessage: '' };
     } catch (err) {
       const msg = sanitizeErrorMessage(err instanceof Error ? err.message : 'Connection failed.', apiKey);
-      const code = err instanceof ProviderRequestError ? (err.code === 'invalid_output' ? 'upstream' : err.code) : 'network';
+      const code =
+        err instanceof ProviderRequestError
+          ? err.code === 'invalid_output' || err.code === 'output_truncated'
+            ? 'upstream'
+            : err.code
+          : 'network';
       return { ok: false, status: 'error', models: [], errorMessage: msg, errorCode: code };
     }
   },
@@ -447,7 +476,12 @@ export const anthropicAdapter: LLMProviderAdapter = {
       return { ok: true, status: 'verified', models, errorMessage: '' };
     } catch (err) {
       const msg = sanitizeErrorMessage(err instanceof Error ? err.message : 'Connection failed.', apiKey);
-      const code = err instanceof ProviderRequestError ? (err.code === 'invalid_output' ? 'upstream' : err.code) : 'network';
+      const code =
+        err instanceof ProviderRequestError
+          ? err.code === 'invalid_output' || err.code === 'output_truncated'
+            ? 'upstream'
+            : err.code
+          : 'network';
       return { ok: false, status: 'error', models: [], errorMessage: msg, errorCode: code };
     }
   },
@@ -543,7 +577,12 @@ export const geminiByokAdapter: LLMProviderAdapter = {
       return { ok: true, status: 'verified', models, errorMessage: '' };
     } catch (err) {
       const msg = sanitizeErrorMessage(err instanceof Error ? err.message : 'Connection failed.', apiKey);
-      const code = err instanceof ProviderRequestError ? (err.code === 'invalid_output' ? 'upstream' : err.code) : 'network';
+      const code =
+        err instanceof ProviderRequestError
+          ? err.code === 'invalid_output' || err.code === 'output_truncated'
+            ? 'upstream'
+            : err.code
+          : 'network';
       return { ok: false, status: 'error', models: [], errorMessage: msg, errorCode: code };
     }
   },

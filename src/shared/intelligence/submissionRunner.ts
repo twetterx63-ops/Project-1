@@ -18,6 +18,7 @@ import { computeTokenEstimateSummary } from './tokenEstimator';
 import type {
   PolicySummarySnapshot,
   PromptIntelligenceResult,
+  ProviderAttemptSummary,
   RefinementStrategyId,
   TargetAiProfileId,
 } from './types';
@@ -49,6 +50,7 @@ export interface ExternalRefineResponsePayload {
   refinementDepth?: RefinementDepthId;
   knowledgeBaseVersion?: string;
   detectionMethod?: 'deterministic_knowledge_heuristic' | 'user_override';
+  attempts?: ProviderAttemptSummary[];
 }
 
 export interface SubmissionExecutionInput {
@@ -114,6 +116,60 @@ function isAbortError(err: unknown): boolean {
   return false;
 }
 
+function sanitizeClientReason(raw: string | undefined, fallback: string): string {
+  const cleaned = (raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return fallback;
+  if (
+    cleaned.includes('{') ||
+    cleaned.includes('}') ||
+    /failed_generation|json_validate_failed|gsk_|cf_|bearer\s+/i.test(cleaned)
+  ) {
+    return fallback;
+  }
+  return cleaned.length > 180 ? `${cleaned.slice(0, 177)}...` : cleaned;
+}
+
+function sanitizeAttempts(attempts?: ProviderAttemptSummary[]): ProviderAttemptSummary[] | undefined {
+  if (!Array.isArray(attempts) || attempts.length === 0) return undefined;
+  return attempts.map((a) => ({
+    provider: a.provider,
+    model: a.model,
+    status: a.status,
+    errorKind: a.errorKind,
+    errorCode: a.errorCode,
+    httpStatus: a.httpStatus,
+    finishReason: a.finishReason ?? null,
+    reasoningTokens: typeof a.reasoningTokens === 'number' ? a.reasoningTokens : null,
+    reason: a.reason
+      ? sanitizeClientReason(
+          a.reason,
+          a.errorKind === 'output_truncated'
+            ? 'Reached output token limit before completing the response.'
+            : a.errorKind === 'invalid_output'
+              ? 'Could not return a valid structured response.'
+              : 'Temporary provider error.'
+        )
+      : undefined,
+    durationMs: a.durationMs,
+  }));
+}
+
+function formatProvenanceEngineLabel(provider?: string, model?: string): string | undefined {
+  if (!provider || provider === 'unknown') return undefined;
+  const lowModel = (model ?? '').toLowerCase();
+  if (provider === 'cloudflare') {
+    if (lowModel.includes('gemma-4')) return 'Gemma 4 / Cloudflare';
+    return model ? `${model} / Cloudflare` : 'Cloudflare';
+  }
+  if (provider === 'groq') {
+    if (lowModel.includes('gpt-oss-120b')) return 'GPT-OSS 120B / Groq';
+    if (lowModel.includes('gpt-oss-20b')) return 'GPT-OSS 20B / Groq';
+    return model ? `${model} / Groq` : 'Groq';
+  }
+  if (provider === 'local') return 'Local';
+  return model ? `${model} / ${provider}` : provider;
+}
+
 function buildLocalResultCard(params: {
   id: string;
   promptText: string;
@@ -121,6 +177,8 @@ function buildLocalResultCard(params: {
   strategyOverride: RefinementStrategyId | 'auto';
   policyCheck: PolicySummarySnapshot | null;
   provenanceReason?: string;
+  fallbackUsed?: boolean;
+  providerAttempts?: ProviderAttemptSummary[];
   nowIso: string;
 }): PromptIntelligenceResult {
   const local = refinePromptLocally(params.promptText, {
@@ -164,6 +222,9 @@ function buildLocalResultCard(params: {
     outcomeKind: local.outcomeKind,
     refinementProvider: 'local',
     refinementModel: 'deterministic-local',
+    fallbackUsed: Boolean(params.fallbackUsed),
+    fallbackReason: params.fallbackUsed ? params.provenanceReason : undefined,
+    providerAttempts: params.providerAttempts,
     tokenTelemetry: {
       originalPromptEstimatedTokens: local.tokenEstimate.originalEstimatedTokens,
       refinedPromptEstimatedTokens: local.tokenEstimate.refinedEstimatedTokens,
@@ -335,6 +396,8 @@ export async function executePromptSubmission(
     return { outcome: 'cancelled' };
   }
 
+  const sanitizedAttempts = sanitizeAttempts(refinePayload.attempts);
+
   if (refinePayload.status === 429 || refinePayload.stopped) {
     if (input.preference === 'auto') {
       return {
@@ -347,6 +410,8 @@ export async function executePromptSubmission(
           policyCheck: existingPolicyCheck,
           provenanceReason:
             'Usage limit reached — stopped external request without switching models and refined locally instead.',
+          fallbackUsed: true,
+          providerAttempts: sanitizedAttempts,
           nowIso,
         }),
         rateLimited: true,
@@ -357,7 +422,7 @@ export async function executePromptSubmission(
       outcome: 'notice',
       status: 'rate_limited',
       text:
-        refinePayload.error ||
+        sanitizeClientReason(refinePayload.error, '') ||
         'Usage limit reached. Requests stopped automatically without switching models. No local substitute was applied because AI only mode is active.',
       offerLocalAction: true,
       rateLimited: true,
@@ -376,6 +441,8 @@ export async function executePromptSubmission(
           policyCheck: existingPolicyCheck,
           provenanceReason:
             'External AI is temporarily unavailable — refined locally in your browser without retrying or switching providers.',
+          fallbackUsed: true,
+          providerAttempts: sanitizedAttempts,
           nowIso,
         }),
         rateLimited: false,
@@ -385,7 +452,7 @@ export async function executePromptSubmission(
     return {
       outcome: 'notice',
       status: 'error',
-      text: `${refinePayload.error || 'Could not refine prompt right now.'} This attempt was not counted as a successful refinement. No local substitute was applied because AI only mode is active.`,
+      text: `${sanitizeClientReason(refinePayload.error, 'Could not refine prompt right now.')} This attempt was not counted as a successful refinement. No local substitute was applied because AI only mode is active.`,
       offerLocalAction: true,
       rateLimited: false,
     };
@@ -395,14 +462,14 @@ export async function executePromptSubmission(
   const localAnalysis = preAnalysis;
   const tokenEstimate = computeTokenEstimateSummary(promptText, improved);
   const actualProvider = refinePayload.refinementProvider || 'unknown';
-  const displayProvider =
-    actualProvider === 'cloudflare'
-      ? 'Cloudflare Workers AI'
-      : actualProvider === 'groq'
-        ? 'Groq'
-        : actualProvider === 'local'
-          ? 'Local'
-          : actualProvider;
+  const safeFallbackReason = refinePayload.fallbackReason
+    ? sanitizeClientReason(
+        refinePayload.fallbackReason,
+        actualProvider === 'local'
+          ? 'AI temporarily unavailable — improved locally.'
+          : 'Primary provider unavailable — refined using backup provider.'
+      )
+    : undefined;
 
   // If the server itself fell back cleanly to local deterministic refinement
   if (actualProvider === 'local') {
@@ -415,8 +482,10 @@ export async function executePromptSubmission(
         strategyOverride: input.strategyOverride,
         policyCheck: existingPolicyCheck,
         provenanceReason:
-          refinePayload.fallbackReason ||
+          safeFallbackReason ||
           'AI temporarily unavailable — improved locally without retrying.',
+        fallbackUsed: Boolean(refinePayload.fallbackUsed),
+        providerAttempts: sanitizedAttempts,
         nowIso,
       }),
       rateLimited: false,
@@ -432,13 +501,15 @@ export async function executePromptSubmission(
       improvedPrompt: improved,
       provenance: 'ai_refined',
       provenanceLabel: 'AI-generated refinement',
-      refinementEngineLabel: refinePayload.refinementModel
-        ? `${displayProvider} (${refinePayload.refinementModel})`
-        : displayProvider,
+      refinementEngineLabel: formatProvenanceEngineLabel(
+        actualProvider,
+        refinePayload.refinementModel
+      ),
       refinementProvider: actualProvider,
       refinementModel: refinePayload.refinementModel,
       fallbackUsed: Boolean(refinePayload.fallbackUsed),
-      fallbackReason: refinePayload.fallbackReason,
+      fallbackReason: safeFallbackReason,
+      providerAttempts: sanitizedAttempts,
       tokenTelemetry: {
         originalPromptEstimatedTokens: tokenEstimate.originalEstimatedTokens,
         refinedPromptEstimatedTokens: tokenEstimate.refinedEstimatedTokens,

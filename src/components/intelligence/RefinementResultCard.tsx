@@ -144,6 +144,23 @@ export function RefinementResultCard({
         computePromptFingerprint(result.originalPrompt)
     : false;
 
+  const actualEngineLabel = (() => {
+    if (result.provenance !== 'ai_refined') return '';
+    if (result.refinementEngineLabel) return result.refinementEngineLabel;
+    const provider = (result.refinementProvider ?? '').toLowerCase();
+    const model = (result.refinementModel ?? '').toLowerCase();
+    if (provider === 'cloudflare') {
+      if (model.includes('gemma-4')) return 'Gemma 4 / Cloudflare';
+      return result.refinementModel ? `${result.refinementModel} / Cloudflare` : 'Cloudflare';
+    }
+    if (provider === 'groq') {
+      if (model.includes('gpt-oss-120b')) return 'GPT-OSS 120B / Groq';
+      if (model.includes('gpt-oss-20b')) return 'GPT-OSS 20B / Groq';
+      return result.refinementModel ? `${result.refinementModel} / Groq` : 'Groq';
+    }
+    return '';
+  })();
+
   const friendlyStatusLabel = result.isContradictory
     ? 'Contradictory instructions'
     : result.outcomeKind === 'missing_information'
@@ -153,9 +170,11 @@ export function RefinementResultCard({
         : result.isNoChange
           ? 'Your prompt is already clear'
           : result.provenance === 'ai_refined'
-            ? 'Improved with AI'
+            ? actualEngineLabel
+              ? `Improved with AI · ${actualEngineLabel}`
+              : 'Improved with AI'
             : result.provenanceReason && /unavailable|limit|could not be reached/i.test(result.provenanceReason)
-              ? 'AI temporarily unavailable — improved locally'
+              ? 'Improved locally'
               : 'Improved locally';
 
   return (
@@ -543,6 +562,45 @@ export function RefinementResultCard({
             </div>
             {result.fallbackReason && (
               <p className="text-[11.5px] text-[#8690A2]">{result.fallbackReason}</p>
+            )}
+            {result.providerAttempts && result.providerAttempts.length > 0 && (
+              <div className="pt-1.5 space-y-1">
+                <p className="text-[11px] font-medium text-[#8690A2]">Provider attempt order</p>
+                <ol className="space-y-1 text-[11.5px]">
+                  {result.providerAttempts.map((attempt, idx) => (
+                    <li
+                      key={`${attempt.provider}-${idx}`}
+                      className="rounded-md bg-[#171A21] px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5"
+                    >
+                      <span className="text-[#E8ECF3]">
+                        {idx + 1}. {attempt.provider === 'cloudflare' ? 'Cloudflare Workers AI' : 'Groq'}
+                        {attempt.model ? (
+                          <span className="text-[#8690A2] font-mono text-[11px]"> · {attempt.model}</span>
+                        ) : null}
+                      </span>
+                      <span
+                        className={
+                          attempt.status === 'success'
+                            ? 'text-emerald-300 font-medium'
+                            : attempt.status === 'failed'
+                              ? 'text-amber-300 font-medium'
+                              : 'text-[#8690A2]'
+                        }
+                      >
+                        {attempt.status === 'success'
+                          ? 'Succeeded'
+                          : attempt.status === 'failed'
+                            ? 'Failed'
+                            : 'Skipped'}
+                        {attempt.durationMs ? ` (${attempt.durationMs}ms)` : ''}
+                      </span>
+                      {attempt.reason && attempt.status !== 'success' && (
+                        <p className="w-full text-[11px] text-[#8690A2]">{attempt.reason}</p>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              </div>
             )}
           </div>
 

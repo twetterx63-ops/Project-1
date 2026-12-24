@@ -111,9 +111,9 @@ function extractConstraintAndRequirementItems(prompt: string): {
     arr.push(clean);
   };
 
-  // Explicit length limits (digits, word numbers, and Tamil word/sentence limits)
+  // Explicit length limits & counts (digits, word numbers, and Tamil word/sentence/example limits)
   const lengthMatches = prompt.match(
-    /(?:in\s+exactly|under|at most|max(?:imum)?|exactly|limit to|in)\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s*(?:bullet\s+points?|words?|sentences?|bullets?|lines?|paragraphs?|points?|minutes?|questions?|names?|risks?|options?)|\d+[-\s]?(?:line|sentence|word|day|week|minute)\b|one sentence|two sentences|three sections|short|brief|concise|சுருக்கமாக|முக்கியமான\s*\d+\s*புள்ளிகளாக|\d+\s*வார்த்தைகளுக்குள்|\d+\s*வார்த்தைகளில்|(?:ஒரு|இரண்டு|மூன்று|நான்கு|ஐந்து|\d+)\s*வாக்கியங்களில்|\d+\s*sentences?\s*max/gi
+    /(?:in\s+exactly|under|at most|max(?:imum)?|exactly|limit to|in|at least|with|using)\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s*(?:everyday\s+|real[-\s]?world\s+|simple\s+|short\s+|clear\s+|concrete\s+|practical\s+)*(?:bullet\s+points?|words?|sentences?|bullets?|lines?|paragraphs?|points?|minutes?|questions?|names?|risks?|options?|examples?)|(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:everyday\s+|real[-\s]?world\s+|simple\s+|short\s+|clear\s+|concrete\s+)*examples?\b|\d+[-\s]?(?:line|sentence|word|day|week|minute)\b|one sentence|two sentences|three sections|short|brief|concise|சுருக்கமாக|முக்கியமான\s*\d+\s*புள்ளிகளாக|\d+\s*(?:வார்த்தைகளுக்குள்|வார்த்தைகளில்|சொற்களுக்குள்|சொற்களில்)|(?:ஒரு|இரண்டு|மூன்று|நான்கு|ஐந்து|\d+)\s*வாக்கியங்களில்|(?:ஒரு|இரண்டு|மூன்று|நான்கு|ஐந்து|\d+)\s*(?:அன்றாட\s+|எளிய\s+|நடைமுறை\s+)*(?:உதாரணங்கள்|உதாரணங்களுடன்|உதாரணத்தை|உதாரணம்|எடுத்துக்காட்டுகள்|எடுத்துக்காட்டுகளுடன்|எடுத்துக்காட்டு)|\d+\s*sentences?\s*max/gi
   );
   if (lengthMatches) {
     for (const m of lengthMatches) pushUnique(constraints, m);
@@ -121,7 +121,7 @@ function extractConstraintAndRequirementItems(prompt: string): {
 
   // Budget, skill, and exclusion constraints (prefer fuller phrase over substring)
   const budgetExclusions = prompt.match(
-    /(?:strict\s+)?₹\s*[\d,]+(?:\s*(?:total|budget|per person|incremental budget))?|under\s+₹\s*[\d,]+(?:\s*total(?:\s*per person)?)?|(?:a\s+)?zero[-\s]?(?:budget|latency|cost|downtime|third[-\s]?party services)|no paid (?:ads|tools|upgrades?)|no coding experience|\bfree\b(?=\s+[a-z][a-z\s-]{2,35}\bapp\b)|without adding\s+(?:any\s+)?[a-z][a-z0-9\s-]{1,28}|without changing\s+the\s+[a-z][a-z0-9\s-]{1,24}|without (?:redis|cloud sync|external dependencies|paid|changing|losing|claiming)|do not (?:add|include|expose|claim|use)|don't\s+[a-z\s]{2,28}|avoid\s+[a-z\s]{2,28}|using only (?:the )?[a-z\s]{3,24}|பட்ஜெட் இல்லை|[A-Za-z][A-Za-z0-9._-]*-ஐ மாற்ற வேண்டாம்|paid tools வேண்டாம்|extra packages? எதுவும் install பண்ணாமல்|உள் பெயர்களைச் சேர்க்க வேண்டாம்|வெளிப்படுத்த வேண்டாம்|[\u0B80-\u0BFF]+\s+வேண்டாம்/gi
+    /(?:strict\s+)?₹\s*[\d,]+(?:\s*(?:total|budget|per person|incremental budget))?|under\s+₹\s*[\d,]+(?:\s*total(?:\s*per person)?)?|(?:a\s+)?zero[-\s]?(?:budget|latency|cost|downtime|third[-\s]?party services)|no paid (?:ads|tools|upgrades?)|no examples?\b|no coding experience|\bfree\s+tools?\b|\bfree\b(?=\s+[a-z][a-z\s-]{2,35}\bapp\b)|without examples?\b|without adding\s+(?:any\s+)?[a-z][a-z0-9\s-]{1,28}|without changing\s+the\s+[a-z][a-z0-9\s-]{1,24}|without (?:redis|cloud sync|external dependencies|paid|changing|losing|claiming)|do not (?:add|include|expose|claim|use)|don't\s+[a-z\s]{2,28}|avoid\s+[a-z\s]{2,28}|using only (?:the )?[a-z\s]{3,24}|பட்ஜெட் இல்லை|இலவச\s+கருவிகள்|[A-Za-z][A-Za-z0-9._-]*-ஐ மாற்ற வேண்டாம்|paid tools வேண்டாம்|extra packages? எதுவும் install பண்ணாமல்|உள் பெயர்களைச் சேர்க்க வேண்டாம்|வெளிப்படுத்த வேண்டாம்|உதாரண(?:ம்|ங்கள்)\s*(?:வேண்டாம்|இல்லாமல்)|[\u0B80-\u0BFF]+\s+வேண்டாம்/gi
   );
   if (budgetExclusions) {
     for (const m of budgetExclusions) pushUnique(constraints, m);

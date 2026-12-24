@@ -126,6 +126,7 @@ export interface ProviderAttemptAudit {
   errorCode?: number | string;
   httpStatus?: number;
   finishReason?: string | null;
+  reasoningTokens?: number | null;
   reason?: string;
   durationMs?: number;
 }
@@ -146,6 +147,7 @@ export interface SafeProviderTelemetryEvent {
   finishReason: string | null;
   inputTokens: number | null;
   outputTokens: number | null;
+  reasoningTokens?: number | null;
   inputTokensSource: 'provider_reported' | 'estimated' | 'none';
   outputTokensSource: 'provider_reported' | 'estimated' | 'none';
   quotaOutcome: 'reserved_committed' | 'failed_upstream' | 'failed_before_send' | 'daily_exhausted' | 'skipped' | 'none';

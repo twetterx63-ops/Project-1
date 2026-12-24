@@ -206,8 +206,6 @@ export async function refineWithCloudflare(params: ProviderCallRequest & {
     if (!res.ok) {
       const rawErr = await res.text().catch(() => '');
       const parsedErr = extractCloudflareErrorInfo(rawErr);
-      const safeDetail = sanitizeErrorMessage(parsedErr.message || `HTTP ${res.status}`, apiToken)
-        .replaceAll(accountId, '[REDACTED]');
 
       if (parsedErr.isDailyExhaustion) {
         return {
@@ -234,7 +232,7 @@ export async function refineWithCloudflare(params: ProviderCallRequest & {
           statusCode: 429,
           retryAfterSeconds,
           errorCode: parsedErr.code,
-          message: `Cloudflare Workers AI rate limit reached. ${safeDetail}`.trim(),
+          message: `Cloudflare Workers AI rate limit reached. Retry after ${retryAfterSeconds}s.`,
           durationMs: Date.now() - startedAt,
         };
       }
@@ -260,7 +258,7 @@ export async function refineWithCloudflare(params: ProviderCallRequest & {
           errorKind: 'invalid_request',
           statusCode: res.status,
           errorCode: parsedErr.code,
-          message: `Cloudflare rejected the request format: ${safeDetail}`,
+          message: 'Cloudflare Workers AI could not accept the request format.',
           durationMs: Date.now() - startedAt,
         };
       }

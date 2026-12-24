@@ -283,7 +283,9 @@ test('refineWithGroq enforces max_tokens, parses JSON output, strips gsk_* secre
   });
 
   assert.equal(calls, 1);
-  assert.equal(seenBody?.['max_tokens'], 650);
+  assert.equal(seenBody?.['max_completion_tokens'], 650);
+  assert.equal(seenBody?.['max_tokens'], undefined);
+  assert.equal(seenBody?.['reasoning_effort'], undefined);
   assert.equal(result.inputTokens, 140);
   assert.equal(result.outputTokens, 85);
   assert.equal(result.data.improvedPrompt, VALID_REFINE_PAYLOAD.improvedPrompt);

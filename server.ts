@@ -2220,6 +2220,7 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
               finishReason: event.finishReason,
               inputTokens: event.inputTokens,
               outputTokens: event.outputTokens,
+              reasoningTokens: event.reasoningTokens ?? null,
               inputTokensSource: event.inputTokensSource,
               outputTokensSource: event.outputTokensSource,
               quotaOutcome: event.quotaOutcome,

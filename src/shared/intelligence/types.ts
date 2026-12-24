@@ -150,6 +150,19 @@ export interface PolicySummarySnapshot {
   executionLocation?: 'local_browser' | 'server';
 }
 
+export interface ProviderAttemptSummary {
+  provider: 'cloudflare' | 'groq';
+  model: string;
+  status: 'success' | 'failed' | 'skipped';
+  errorKind?: string;
+  errorCode?: number | string;
+  httpStatus?: number;
+  finishReason?: string | null;
+  reasoningTokens?: number | null;
+  reason?: string;
+  durationMs?: number;
+}
+
 export interface PromptIntelligenceResult {
   id: string;
   originalPrompt: string;
@@ -184,6 +197,7 @@ export interface PromptIntelligenceResult {
   refinementModel?: string;
   fallbackUsed?: boolean;
   fallbackReason?: string;
+  providerAttempts?: ProviderAttemptSummary[];
   tokenTelemetry?: ProviderTokenTelemetry;
   clarificationQuestions?: string[];
   contextBreakdown?: ContextBreakdown;

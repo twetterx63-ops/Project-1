@@ -24,6 +24,9 @@ import {
   FileText,
   Sparkles,
   Laptop,
+  ChevronDown,
+  ChevronUp,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { PageId, ProviderId } from '../../types';
 import { authFetch } from '../../lib/firebase';
@@ -199,6 +202,9 @@ interface PersonalAiHubPageProps {
   isAuthenticated: boolean;
   userName?: string;
   userEmail?: string;
+  initialPrompt?: string;
+  initialAction?: string;
+  onClearInitialPrompt?: () => void;
   onOpenAuth: () => void;
   onRetryAuth?: () => void;
   onNavigate: (page: PageId) => void;
@@ -254,6 +260,9 @@ export function PersonalAiHubPage({
   isAuthenticated,
   userName,
   userEmail,
+  initialPrompt,
+  initialAction,
+  onClearInitialPrompt,
   onOpenAuth,
   onRetryAuth,
   onNavigate,
@@ -268,10 +277,10 @@ export function PersonalAiHubPage({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
 
-  // Prompt Studio controls (PolicyGuard AI managed free-tier is default)
+  // Prompt Intelligence controls (Project 1 AI managed free-tier is default)
   const [studioMode, setStudioMode] = useState<StudioMode>('managed');
-  const [promptInput, setPromptInput] = useState(EXAMPLE_PROMPT);
-  const [action, setAction] = useState('improve');
+  const [promptInput, setPromptInput] = useState(initialPrompt || EXAMPLE_PROMPT);
+  const [action, setAction] = useState(initialAction || 'improve');
   const [style, setStyle] = useState('simple');
   const [managedModel, setManagedModel] = useState('');
   const [ollamaModel, setOllamaModel] = useState('');
@@ -294,6 +303,7 @@ export function PersonalAiHubPage({
   const [copied, setCopied] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
   const [switchingDefault, setSwitchingDefault] = useState(false);
+  const [advancedEngineOpen, setAdvancedEngineOpen] = useState(false);
 
   const isLive = isAuthenticated && authStatus === 'authenticated';
 
@@ -301,6 +311,15 @@ export function PersonalAiHubPage({
   useEffect(() => {
     refinementProviderRef.current = refinementProvider;
   }, [refinementProvider]);
+
+  useEffect(() => {
+    if (initialPrompt && initialPrompt.trim().length > 0) {
+      setPromptInput(initialPrompt);
+      if (initialAction) setAction(initialAction);
+      onClearInitialPrompt?.();
+      window.setTimeout(() => editorRef.current?.focus(), 60);
+    }
+  }, [initialPrompt, initialAction, onClearInitialPrompt]);
 
   const loadHub = useCallback(async () => {
     if (!isLive) {
@@ -367,7 +386,7 @@ export function PersonalAiHubPage({
         setHistoryList(hData.history ?? []);
       }
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Unable to load your Personal AI Hub.');
+      setLoadError(err instanceof Error ? err.message : 'Unable to load Prompt Intelligence.');
     } finally {
       setLoading(false);
     }
@@ -501,21 +520,15 @@ export function PersonalAiHubPage({
         );
         return;
       }
-      if (!managedModel) {
-        setStudioError(
-          'Discover and select a verified free-tier Groq model first (no unverified default model is assumed).'
-        );
-        return;
-      }
       if (!aiConsent) {
         setStudioError(
-          `Please confirm consent to send this prompt to Groq (free-tier model: ${managedModel}).`
+          `Please confirm consent to send this prompt to Groq${managedModel ? ` (model: ${managedModel})` : ''}.`
         );
         return;
       }
       reqMode = 'managed';
       reqRefProvider = 'groq';
-      reqRefModel = managedModel;
+      reqRefModel = managedModel || 'auto';
     } else if (studioMode === 'ollama') {
       if (!managedAi?.ollama.available) {
         setStudioError('Local Ollama is disabled in this environment.');
@@ -596,7 +609,7 @@ export function PersonalAiHubPage({
       );
       await loadHub();
     } catch (err) {
-      setStudioError(err instanceof Error ? err.message : 'Network error reaching PolicyGuard API.');
+      setStudioError(err instanceof Error ? err.message : 'Network error reaching Project 1 API.');
     } finally {
       setRunning(false);
     }
@@ -668,11 +681,12 @@ export function PersonalAiHubPage({
             )}
           </div>
           <h1 className="text-2xl sm:text-[26px] font-semibold tracking-tight text-white mt-1.5">
-            {isLive ? `Welcome back, ${greetingName}` : 'Personal AI Hub'}
+            Prompt Intelligence
           </h1>
           <p className="text-sm text-slate-400 mt-1 max-w-2xl">
-            Refine everyday instructions into clear prompts, check potential policy risks, and track
-            recorded AI API spending with your own connected provider keys.
+            {isLive ? `Welcome back, ${greetingName}. ` : ''}
+            Describe the work and turn rough instructions into clear, structured prompts using
+            Project 1 AI (free tier when configured) or the offline Manual Prompt Builder.
           </p>
         </div>
 
@@ -690,7 +704,7 @@ export function PersonalAiHubPage({
           <button
             type="button"
             onClick={() => onNavigate('settings')}
-            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg border border-[#1C2942] bg-[#0B1222] hover:bg-[#10192D] text-xs font-medium text-slate-200 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg border border-[#353B46] bg-[#20242D] hover:bg-[#252A35] text-xs font-medium text-slate-200 whitespace-nowrap"
           >
             <Settings className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
             <span>Provider settings</span>
@@ -709,16 +723,16 @@ export function PersonalAiHubPage({
 
       {isLive && loadError && (
         <ErrorBanner
-          title="Could not load Personal AI Hub"
+          title="Could not load Prompt Intelligence"
           message={loadError}
           onRetry={() => void loadHub()}
         />
       )}
 
-      {/* B. PolicyGuard AI (Default Free-Tier Experience) & AI Access Selector */}
+      {/* B. Project 1 AI (Default Free-Tier Experience) & AI Access Selector */}
       <section
-        aria-label="PolicyGuard AI status and access options"
-        className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-4 sm:p-5 space-y-3"
+        aria-label="Project 1 AI status and access options"
+        className="rounded-xl border border-[#353B46] bg-[#20242D] p-4 sm:p-5 space-y-3"
       >
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start gap-3 min-w-0">
@@ -727,7 +741,7 @@ export function PersonalAiHubPage({
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="font-semibold text-white">PolicyGuard AI</span>
+                <span className="font-semibold text-white">Project 1 AI</span>
                 <span className="text-slate-600" aria-hidden="true">·</span>
                 <span className="text-slate-300">
                   Groq (Free-tier dev access)
@@ -755,7 +769,7 @@ export function PersonalAiHubPage({
                 ) : managedAi.status === 'needs_model_discovery' ? (
                   <span className="inline-flex items-center gap-1 text-amber-400 font-medium">
                     <Info className="h-3 w-3" aria-hidden="true" />
-                    Discover models to start
+                    Auto-resolves on first request
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 text-red-400 font-medium">
@@ -790,7 +804,7 @@ export function PersonalAiHubPage({
                   const m = conn?.defaultModel || conn?.availableModels[0]?.id || '';
                   if (m) void handleSwitchWorkspaceDefault(p, m);
                 }}
-                className="h-9 rounded-lg border border-[#1C2942] bg-[#060B16] px-2.5 text-xs text-slate-100 focus:border-blue-500 focus:outline-none"
+                className="h-9 rounded-lg border border-[#353B46] bg-[#101217] px-2.5 text-xs text-slate-100 focus:border-blue-500 focus:outline-none"
               >
                 {verifiedProviders.map((conn) => (
                   <option key={conn.provider} value={conn.provider}>
@@ -802,7 +816,7 @@ export function PersonalAiHubPage({
             <button
               type="button"
               onClick={() => onNavigate('settings')}
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg border border-[#1C2942] bg-[#080E1C] hover:bg-[#10192D] text-xs font-medium text-slate-200 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg border border-[#353B46] bg-[#171A21] hover:bg-[#252A35] text-xs font-medium text-slate-200 whitespace-nowrap"
             >
               <KeyRound className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
               <span>Manage AI connections</span>
@@ -810,7 +824,7 @@ export function PersonalAiHubPage({
           </div>
         </div>
 
-        <div className="pt-2.5 border-t border-[#17233A] flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+        <div className="pt-2.5 border-t border-[#2E3440] flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
           <span>
             Separate from your personal ChatGPT, Claude, or Google AI Pro subscriptions. Free-tier
             quotas are shared at the organisation level and are <strong className="text-slate-400 font-medium">not</strong> unlimited
@@ -827,20 +841,26 @@ export function PersonalAiHubPage({
       {/* C. Prompt Engineering Studio — PRIMARY FEATURE */}
       <section
         aria-labelledby="prompt-studio-heading"
-        className="rounded-xl border border-[#243B64] bg-[#0B1222] p-5 sm:p-6 space-y-5"
+        className="rounded-xl border border-[#243B64] bg-[#20242D] p-5 sm:p-6 space-y-5"
       >
-        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pb-4 border-b border-[#17233A]">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pb-4 border-b border-[#2E3440]">
           <div>
             <div className="flex items-center gap-2">
               <Wand2 className="h-4 w-4 text-blue-400" aria-hidden="true" />
               <h2 id="prompt-studio-heading" className="text-lg font-semibold text-white">
-                Prompt Engineering Studio
+                Prompt Workspace
               </h2>
             </div>
             <p className="text-xs text-slate-400 mt-1 max-w-2xl leading-relaxed">
-              Write what you want in plain English. Improve clarity, context, constraints, and
-              structure using your connected refinement model — without automatically sending the
-              prompt to the target model.
+              Advanced prompt workspace. For quick day-to-day refinement, you can work directly from the{' '}
+              <button
+                type="button"
+                onClick={() => onNavigate('overview')}
+                className="text-[#6E9BF2] hover:text-[#8FB2F6] underline underline-offset-2"
+              >
+                Home composer
+              </button>
+              .
             </p>
           </div>
           <button
@@ -849,15 +869,41 @@ export function PersonalAiHubPage({
               setPromptInput(EXAMPLE_PROMPT);
               editorRef.current?.focus();
             }}
-            className="text-xs font-medium text-blue-400 hover:text-blue-300 whitespace-nowrap self-start"
+            className="text-xs font-medium text-[#6E9BF2] hover:text-[#8FB2F6] whitespace-nowrap self-start"
           >
             Load example prompt
           </button>
         </div>
 
+        {/* Collapsible Advanced engine & mode settings */}
+        <div className="rounded-lg border border-[#353B46] bg-[#171A21] overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setAdvancedEngineOpen((v) => !v)}
+            aria-expanded={advancedEngineOpen}
+            className="w-full px-4 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-[#20242D] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#5687ED]"
+          >
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs min-w-0">
+              <SlidersHorizontal className="h-3.5 w-3.5 text-[#5687ED] shrink-0" aria-hidden="true" />
+              <span className="font-medium text-[#E8ECF3]">Advanced engine settings</span>
+              <span className="text-[#8690A2]">·</span>
+              <span className="text-[#A9B1C0] truncate">
+                Mode: {studioMode === 'managed' ? 'Project 1 AI (Free tier)' : studioMode === 'manual' ? 'Manual Builder' : studioMode === 'ollama' ? 'Local Ollama' : 'BYOK'}
+                {studioMode === 'managed' && managedAi?.configuredModel ? ` · ${managedAi.configuredModel}` : ''}
+              </span>
+            </div>
+            {advancedEngineOpen ? (
+              <ChevronUp className="h-4 w-4 text-[#A9B1C0] shrink-0" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="h-4 w-4 text-[#A9B1C0] shrink-0" aria-hidden="true" />
+            )}
+          </button>
+
+          {advancedEngineOpen && (
+          <div className="p-4 pt-3 border-t border-[#2E3440] space-y-4">
         {/* Three Refinement Modes Switcher (+ optional dev-only Ollama) */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex flex-wrap items-center p-1 rounded-lg bg-[#080E1C] border border-[#1C2942]" role="tablist" aria-label="Refinement mode">
+          <div className="inline-flex flex-wrap items-center p-1 rounded-lg bg-[#101217] border border-[#353B46]" role="tablist" aria-label="Refinement mode">
             <button
               type="button"
               role="tab"
@@ -871,7 +917,7 @@ export function PersonalAiHubPage({
               }`}
             >
               <Sparkles className="h-3.5 w-3.5 text-blue-400" aria-hidden="true" />
-              <span>PolicyGuard AI (Free tier)</span>
+              <span>Project 1 AI (Free tier)</span>
             </button>
             <button
               type="button"
@@ -932,6 +978,9 @@ export function PersonalAiHubPage({
             Zero silent fallback across providers or modes.
           </span>
         </div>
+          </div>
+          )}
+        </div>
 
         {studioMode === 'manual' ? (
           <ManualPromptBuilder
@@ -942,9 +991,10 @@ export function PersonalAiHubPage({
           />
         ) : (
         <>
-        {/* Independent Refinement Model vs Target Destination selectors */}
+        {/* Independent Refinement Model vs Target Destination selectors (shown when advanced panel is open) */}
+        {advancedEngineOpen && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="rounded-lg border border-[#1C2942] bg-[#080E1C] p-3.5 space-y-2.5">
+          <div className="rounded-lg border border-[#353B46] bg-[#171A21] p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-white">
                 {studioMode === 'managed'
@@ -954,15 +1004,9 @@ export function PersonalAiHubPage({
                     : 'Refinement Model (Your BYOK Key)'}
               </span>
               {studioMode === 'managed' && isLive && managedAi?.configured && (
-                <button
-                  type="button"
-                  disabled={discoveringManaged}
-                  onClick={() => void handleDiscoverManagedModels('groq')}
-                  className="inline-flex items-center gap-1 text-[11px] text-blue-400 hover:text-blue-300 disabled:opacity-50"
-                >
-                  <RefreshCw className={`h-3 w-3 ${discoveringManaged ? 'animate-spin' : ''}`} aria-hidden="true" />
-                  <span>Discover models</span>
-                </button>
+                <span className="text-[11px] text-slate-400">
+                  Managed automatically
+                </span>
               )}
               {studioMode === 'ollama' && isLive && managedAi?.ollama.available && (
                 <button
@@ -1004,7 +1048,7 @@ export function PersonalAiHubPage({
                 </p>
               ) : managedAi.singleModelMode && managedAi.configuredModel ? (
                 <div className="space-y-1.5">
-                  <div className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] px-2.5 py-2 text-xs font-mono text-slate-100 flex items-center justify-between gap-2">
+                  <div className="w-full rounded-lg border border-[#353B46] bg-[#101217] px-2.5 py-2 text-xs font-mono text-slate-100 flex items-center justify-between gap-2">
                     <span className="truncate">{managedAi.configuredModel}</span>
                     <span className="text-[10.5px] font-sans text-emerald-400 shrink-0">
                       Primary model (locked)
@@ -1032,7 +1076,7 @@ export function PersonalAiHubPage({
                       setManagedModel(e.target.value);
                       setActiveIdemKey('');
                     }}
-                    className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] px-2.5 py-2 text-xs font-mono text-slate-100 focus:border-blue-500 focus:outline-none"
+                    className="w-full rounded-lg border border-[#353B46] bg-[#101217] px-2.5 py-2 text-xs font-mono text-slate-100 focus:border-blue-500 focus:outline-none"
                   >
                     {!managedModel && <option value="">Select allowlisted Groq model…</option>}
                     {Array.from(
@@ -1058,8 +1102,9 @@ export function PersonalAiHubPage({
                 </div>
               ) : (
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  Click <strong>Discover models</strong> to fetch active models from Groq and filter
-                  them against PolicyGuard’s verified free-tier allowlist.
+                  An eligible Groq model is resolved automatically when you submit an authorised
+                  request. Manual troubleshooting discovery is available in{' '}
+                  <strong>Settings &gt; AI Providers &gt; Developer Information</strong>.
                 </p>
               )
             ) : studioMode === 'ollama' ? (
@@ -1071,7 +1116,7 @@ export function PersonalAiHubPage({
                     setOllamaModel(e.target.value);
                     setActiveIdemKey('');
                   }}
-                  className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] px-2.5 py-2 text-xs font-mono text-slate-100 focus:border-blue-500 focus:outline-none"
+                  className="w-full rounded-lg border border-[#353B46] bg-[#101217] px-2.5 py-2 text-xs font-mono text-slate-100 focus:border-blue-500 focus:outline-none"
                 >
                   {Array.from(
                     new Set([
@@ -1095,7 +1140,7 @@ export function PersonalAiHubPage({
                   aria-label="Refinement provider"
                   value={refinementProvider}
                   onChange={(e) => handleChangeRefinementProvider(e.target.value as ProviderId)}
-                  className="rounded-lg border border-[#1C2942] bg-[#060B16] px-2.5 py-2 text-xs text-slate-100 focus:border-blue-500 focus:outline-none"
+                  className="rounded-lg border border-[#353B46] bg-[#101217] px-2.5 py-2 text-xs text-slate-100 focus:border-blue-500 focus:outline-none"
                 >
                   {verifiedProviders.map((conn) => (
                     <option key={conn.provider} value={conn.provider}>
@@ -1110,7 +1155,7 @@ export function PersonalAiHubPage({
                     setRefinementModel(e.target.value);
                     setActiveIdemKey('');
                   }}
-                  className="rounded-lg border border-[#1C2942] bg-[#060B16] px-2.5 py-2 text-xs font-mono text-slate-100 focus:border-blue-500 focus:outline-none"
+                  className="rounded-lg border border-[#353B46] bg-[#101217] px-2.5 py-2 text-xs font-mono text-slate-100 focus:border-blue-500 focus:outline-none"
                 >
                   {(activeRefinementConn?.availableModels ?? []).map((m) => (
                     <option key={m.id} value={m.id}>
@@ -1141,7 +1186,7 @@ export function PersonalAiHubPage({
             )}
           </div>
 
-          <div className="rounded-lg border border-[#1C2942] bg-[#080E1C] p-3.5 space-y-2.5">
+          <div className="rounded-lg border border-[#353B46] bg-[#171A21] p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-white">Target Destination</span>
               <div className="inline-flex items-center text-[11px] gap-2">
@@ -1169,7 +1214,7 @@ export function PersonalAiHubPage({
                   aria-label="Generic target profile"
                   value={targetProfileId}
                   onChange={(e) => setTargetProfileId(e.target.value)}
-                  className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] px-2.5 py-2 text-xs text-slate-100 focus:border-blue-500 focus:outline-none"
+                  className="w-full rounded-lg border border-[#353B46] bg-[#101217] px-2.5 py-2 text-xs text-slate-100 focus:border-blue-500 focus:outline-none"
                 >
                   {targetProfiles.map((p) => (
                     <option key={p.id} value={p.id}>
@@ -1192,7 +1237,7 @@ export function PersonalAiHubPage({
                     const c = verifiedProviders.find((x) => x.provider === p);
                     setTargetModel(c?.defaultModel || c?.availableModels[0]?.id || '');
                   }}
-                  className="rounded-lg border border-[#1C2942] bg-[#060B16] px-2.5 py-2 text-xs text-slate-100 focus:border-blue-500 focus:outline-none"
+                  className="rounded-lg border border-[#353B46] bg-[#101217] px-2.5 py-2 text-xs text-slate-100 focus:border-blue-500 focus:outline-none"
                 >
                   {verifiedProviders.map((conn) => (
                     <option key={conn.provider} value={conn.provider}>
@@ -1204,7 +1249,7 @@ export function PersonalAiHubPage({
                   aria-label="Target verified model"
                   value={targetModel}
                   onChange={(e) => setTargetModel(e.target.value)}
-                  className="rounded-lg border border-[#1C2942] bg-[#060B16] px-2.5 py-2 text-xs font-mono text-slate-100 focus:border-blue-500 focus:outline-none"
+                  className="rounded-lg border border-[#353B46] bg-[#101217] px-2.5 py-2 text-xs font-mono text-slate-100 focus:border-blue-500 focus:outline-none"
                 >
                   {(targetConnectedConn?.availableModels ?? []).map((m) => (
                     <option key={m.id} value={m.id}>
@@ -1216,6 +1261,7 @@ export function PersonalAiHubPage({
             )}
           </div>
         </div>
+        )}
 
         {/* Prompt Editor */}
         <div>
@@ -1232,7 +1278,7 @@ export function PersonalAiHubPage({
               setActiveIdemKey('');
             }}
             placeholder="Describe what you want the AI to do in natural language..."
-            className="w-full rounded-xl border border-[#1C2942] bg-[#060B16] px-4 py-3 text-sm text-white placeholder:text-slate-500 leading-relaxed focus:border-blue-500 focus:outline-none resize-y"
+            className="w-full rounded-xl border border-[#353B46] bg-[#101217] px-4 py-3 text-sm text-white placeholder:text-slate-500 leading-relaxed focus:border-blue-500 focus:outline-none resize-y"
           />
           <div className="flex items-center justify-between text-[11px] text-slate-500 mt-1">
             <span>
@@ -1260,7 +1306,7 @@ export function PersonalAiHubPage({
                   className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
                     active
                       ? 'border-blue-500/70 bg-blue-600/20 text-blue-200'
-                      : 'border-[#1C2942] bg-[#080E1C] text-slate-300 hover:border-[#2A3E63] hover:text-white'
+                      : 'border-[#353B46] bg-[#171A21] text-slate-300 hover:border-[#2A3E63] hover:text-white'
                   }`}
                 >
                   {opt.label}
@@ -1274,7 +1320,7 @@ export function PersonalAiHubPage({
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-medium text-slate-400">Style:</span>
-            <div className="inline-flex flex-wrap items-center p-1 rounded-lg bg-[#080E1C] border border-[#1C2942]">
+            <div className="inline-flex flex-wrap items-center p-1 rounded-lg bg-[#171A21] border border-[#353B46]">
               {PROMPT_STYLE_OPTIONS.map((s) => {
                 const active = style === s.id;
                 return (
@@ -1308,13 +1354,13 @@ export function PersonalAiHubPage({
         </div>
 
         {/* Consent & Privacy Transparency Bar + Primary CTA */}
-        <div className="rounded-lg border border-[#1C2942] bg-[#080E1C] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="rounded-lg border border-[#353B46] bg-[#171A21] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <label className="flex items-start gap-2.5 text-xs text-slate-300 leading-relaxed cursor-pointer">
             <input
               type="checkbox"
               checked={aiConsent}
               onChange={(e) => setAiConsent(e.target.checked)}
-              className="mt-0.5 h-4 w-4 rounded border-[#243452] bg-[#060B16] accent-blue-600 shrink-0"
+              className="mt-0.5 h-4 w-4 rounded border-[#3F4654] bg-[#101217] accent-blue-600 shrink-0"
             />
             <span>
               {studioMode === 'managed' ? (
@@ -1322,7 +1368,7 @@ export function PersonalAiHubPage({
                   I consent to sending this prompt externally to{' '}
                   <strong className="text-white font-medium">Groq</strong>{' '}
                   {managedModel ? `(${managedModel})` : '(allowlisted free-tier model)'} via
-                  PolicyGuard’s free-tier dev connection. No paid fallback or billing upgrade is enabled.
+                  Project 1’s free-tier dev connection. No paid fallback or billing upgrade is enabled.
                 </>
               ) : studioMode === 'ollama' ? (
                 <>
@@ -1393,7 +1439,7 @@ export function PersonalAiHubPage({
 
         {/* Result Panel */}
         {result && (
-          <div className="pt-4 border-t border-[#17233A] space-y-4">
+          <div className="pt-4 border-t border-[#2E3440] space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-white">Refined Prompt Result</h3>
@@ -1413,7 +1459,7 @@ export function PersonalAiHubPage({
                 <button
                   type="button"
                   onClick={() => setCompareMode((v) => !v)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#243452] bg-[#080E1C] hover:bg-[#10192D] text-xs font-medium text-slate-200"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#3F4654] bg-[#171A21] hover:bg-[#252A35] text-xs font-medium text-slate-200"
                 >
                   {compareMode ? (
                     <>
@@ -1430,7 +1476,7 @@ export function PersonalAiHubPage({
                 <button
                   type="button"
                   onClick={() => void handleCopy(editedImproved)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#243452] bg-[#080E1C] hover:bg-[#10192D] text-xs font-medium text-slate-200"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#3F4654] bg-[#171A21] hover:bg-[#252A35] text-xs font-medium text-slate-200"
                 >
                   {copied ? (
                     <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
@@ -1457,13 +1503,13 @@ export function PersonalAiHubPage({
 
             {compareMode ? (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                <div className="rounded-lg border border-[#1C2942] bg-[#060B16] p-4 space-y-2">
+                <div className="rounded-lg border border-[#353B46] bg-[#101217] p-4 space-y-2">
                   <p className="text-xs font-medium text-slate-400">Original prompt</p>
                   <pre className="text-xs text-slate-300 whitespace-pre-wrap font-sans leading-relaxed">
                     {result.originalPrompt}
                   </pre>
                 </div>
-                <div className="rounded-lg border border-[#1C2942] bg-[#060B16] p-4 space-y-2">
+                <div className="rounded-lg border border-[#353B46] bg-[#101217] p-4 space-y-2">
                   <p className="text-xs font-medium text-blue-300">Improved prompt (highlighted additions)</p>
                   <div className="space-y-0.5 text-xs leading-relaxed">
                     {buildLineDiff(result.originalPrompt, editedImproved).map((line) => (
@@ -1491,7 +1537,7 @@ export function PersonalAiHubPage({
                   rows={6}
                   value={editedImproved}
                   onChange={(e) => setEditedImproved(e.target.value)}
-                  className="w-full rounded-xl border border-[#243452] bg-[#060B16] px-4 py-3 text-sm text-white leading-relaxed focus:border-blue-500 focus:outline-none resize-y"
+                  className="w-full rounded-xl border border-[#3F4654] bg-[#101217] px-4 py-3 text-sm text-white leading-relaxed focus:border-blue-500 focus:outline-none resize-y"
                 />
                 {result.promptStored && editedImproved.trim() !== result.improvedPrompt.trim() && (
                   <button
@@ -1508,7 +1554,7 @@ export function PersonalAiHubPage({
             )}
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2">
-              <div className="rounded-lg border border-[#1C2942] bg-[#080E1C] p-4 space-y-1.5">
+              <div className="rounded-lg border border-[#353B46] bg-[#171A21] p-4 space-y-1.5">
                 <p className="text-xs font-semibold text-white">Why these changes help</p>
                 <p className="text-xs text-slate-300 leading-relaxed">{result.explanation}</p>
                 {result.targetedAspects.length > 0 && (
@@ -1518,7 +1564,7 @@ export function PersonalAiHubPage({
                 )}
               </div>
 
-              <div className="rounded-lg border border-[#1C2942] bg-[#080E1C] p-4 space-y-1.5">
+              <div className="rounded-lg border border-[#353B46] bg-[#171A21] p-4 space-y-1.5">
                 <p className="text-xs font-semibold text-white">Key changes</p>
                 <ul className="space-y-1 text-xs text-slate-300 list-disc list-inside">
                   {result.keyChanges.map((change, idx) => (
@@ -1591,7 +1637,7 @@ export function PersonalAiHubPage({
               key={item.label}
               type="button"
               onClick={item.onClick}
-              className="rounded-xl border border-[#1C2942] bg-[#0B1222] hover:bg-[#10192D] hover:border-[#2A3E63] p-3.5 text-left transition-colors space-y-1.5"
+              className="rounded-xl border border-[#353B46] bg-[#20242D] hover:bg-[#252A35] hover:border-[#2A3E63] p-3.5 text-left transition-colors space-y-1.5"
             >
               <Icon className="h-4 w-4 text-blue-400" aria-hidden="true" />
               <p className="text-xs font-semibold text-white">{item.label}</p>
@@ -1604,8 +1650,8 @@ export function PersonalAiHubPage({
       {/* E. Compact Personal AI Activity + Recent History */}
       <section className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         {/* Compact Insights */}
-        <div className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#17233A]">
+        <div className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#2E3440]">
             <h2 className="text-[15px] font-semibold text-white">Personal AI Activity</h2>
             <button
               type="button"
@@ -1640,7 +1686,7 @@ export function PersonalAiHubPage({
               }
             />
           ) : (
-            <div className="divide-y divide-[#17233A] text-sm">
+            <div className="divide-y divide-[#2E3440] text-sm">
               <div className="flex items-center justify-between py-2.5">
                 <span className="text-xs text-slate-400">Completed assessments</span>
                 <span className="font-mono tabular-nums font-medium text-white">
@@ -1677,9 +1723,9 @@ export function PersonalAiHubPage({
         <section
           ref={historyRef}
           aria-label="Recent prompt history"
-          className="xl:col-span-2 rounded-xl border border-[#1C2942] bg-[#0B1222] p-5 space-y-3"
+          className="xl:col-span-2 rounded-xl border border-[#353B46] bg-[#20242D] p-5 space-y-3"
         >
-          <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#17233A]">
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#2E3440]">
             <div>
               <h2 className="text-[15px] font-semibold text-white">Recent Prompt History</h2>
               <p className="text-xs text-slate-400 mt-0.5">
@@ -1698,8 +1744,8 @@ export function PersonalAiHubPage({
             <EmptyState
               compact
               icon={<History className="h-4 w-4" aria-hidden="true" />}
-              title="No prompt history in Demo Environment"
-              description="Sign in to run Prompt Studio refinements and manage your private prompt history."
+              title="No prompt history in Preview Mode"
+              description="Sign in to run Prompt Intelligence refinements and manage your private prompt history."
             />
           ) : historyList.length === 0 ? (
             <EmptyState
@@ -1709,7 +1755,7 @@ export function PersonalAiHubPage({
               description="Connect a personal API key and run your first prompt improvement above."
             />
           ) : (
-            <div className="divide-y divide-[#17233A]">
+            <div className="divide-y divide-[#2E3440]">
               {historyList.slice(0, 6).map((item) => (
                 <div key={item.id} className="py-3 flex items-start justify-between gap-3">
                   <div className="min-w-0 space-y-1">
@@ -1768,7 +1814,7 @@ export function PersonalAiHubPage({
                           });
                           setEditedImproved(item.improvedPrompt);
                         }}
-                        className="px-2.5 py-1 rounded-md border border-[#243452] text-[11px] text-slate-200 hover:bg-[#10192D]"
+                        className="px-2.5 py-1 rounded-md border border-[#3F4654] text-[11px] text-slate-200 hover:bg-[#252A35]"
                       >
                         Load
                       </button>

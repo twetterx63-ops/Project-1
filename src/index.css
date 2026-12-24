@@ -6,25 +6,48 @@
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
   --font-tamil: "Noto Sans Tamil", "Plus Jakarta Sans", ui-sans-serif, sans-serif;
 
-  --color-canvas: #060B16;
-  --color-surface: #0B1222;
-  --color-surface-raised: #10192D;
-  --color-surface-hover: #142038;
-  --color-line: #1C2942;
-  --color-line-subtle: #141F35;
+  /* Stage 1B Consumer Dark-Mode Design System Tokens */
+  --color-p1-bg: #101217;
+  --color-p1-sidebar: #171A21;
+  --color-p1-surface: #20242D;
+  --color-p1-surface-hover: #282D38;
+  --color-p1-surface-active: #2E3442;
+  --color-p1-border: #353B46;
+  --color-p1-border-subtle: #282D37;
+  --color-p1-accent: #5687ED;
+  --color-p1-accent-hover: #4778DF;
+  --color-p1-accent-solid: #3B6CD4;
+  --color-p1-text: #E8ECF3;
+  --color-p1-text-secondary: #A9B1C0;
+  --color-p1-text-muted: #8690A2;
+
+  /* Back-compatible semantic aliases */
+  --color-canvas: #101217;
+  --color-surface: #20242D;
+  --color-surface-raised: #282D38;
+  --color-surface-hover: #2E3442;
+  --color-line: #353B46;
+  --color-line-subtle: #282D37;
 }
 
 :root {
   color-scheme: dark;
+  --p1-bg: #101217;
+  --p1-sidebar: #171A21;
+  --p1-surface: #20242D;
+  --p1-border: #353B46;
+  --p1-accent: #5687ED;
+  --p1-text: #E8ECF3;
 }
 
 html,
 body {
   font-family: var(--font-sans);
-  background-color: #060B16;
-  color: #F1F5F9;
+  background-color: #101217;
+  color: #E8ECF3;
   margin: 0;
   padding: 0;
+  -webkit-font-smoothing: antialiased;
 }
 
 .font-tamil {
@@ -35,28 +58,28 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Refined dark scrollbars */
+/* Refined calm dark scrollbars */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #060B16;
+  background: #101217;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #1C2942;
+  background: #353B46;
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #2A3C5E;
+  background: #474F5E;
 }
 
-/* Focus accessibility */
+/* Visible accessible focus states */
 :focus-visible {
-  outline: 2px solid #3B82F6;
+  outline: 2px solid #5687ED;
   outline-offset: 2px;
 }
 

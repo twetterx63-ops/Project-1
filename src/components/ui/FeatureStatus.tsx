@@ -18,27 +18,47 @@ export const FEATURE_STATUS_MAP: Record<
   overview: {
     status: 'available',
     label: 'Available',
-    detail: 'Personal AI Hub and Prompt Engineering Studio powered by your BYOK keys.',
+    detail: 'Project 1 home workspace with prompt launcher and live account summary.',
+  },
+  'prompt-intelligence': {
+    status: 'available',
+    label: 'Available',
+    detail: 'Prompt refinement via Project 1 AI (Groq free tier when configured) and offline Manual Prompt Builder.',
+  },
+  'prompt-history': {
+    status: 'available',
+    label: 'Available',
+    detail: 'Saved prompt refinements persisted to your private account.',
+  },
+  'important-prompts': {
+    status: 'coming-soon',
+    label: 'Planned',
+    detail: 'Prompt pinning and reusable collections are planned for a future update.',
+  },
+  knowledge: {
+    status: 'coming-soon',
+    label: 'Planned',
+    detail: 'Private Personal & Project Knowledge Base is planned for a future update.',
   },
   analytics: {
     status: 'available',
     label: 'Available',
-    detail: 'Backed by PostgreSQL overview API when signed in.',
+    detail: 'Backed by your saved workspace activity when signed in.',
   },
   policy: {
     status: 'available',
     label: 'Available',
-    detail: 'Deterministic rules plus consent-gated Gemini review.',
+    detail: 'Deterministic rules plus optional consent-gated AI review.',
   },
   library: {
     status: 'coming-soon',
     label: 'Coming Soon',
-    detail: 'Reference portals only; Stage 3 Policy Library is not yet implemented.',
+    detail: 'Reference portals only; Policy Library is not yet available.',
   },
   usage: {
     status: 'beta',
     label: 'Beta',
-    detail: 'Manual entry and CSV import persisted to PostgreSQL; live provider billing sync is not yet available.',
+    detail: 'Unified model activity plus manual API entry and CSV import; live provider billing sync is not available.',
   },
   agents: {
     status: 'beta',
@@ -48,12 +68,12 @@ export const FEATURE_STATUS_MAP: Record<
   logs: {
     status: 'available',
     label: 'Available',
-    detail: 'Workspace audit trail stored in PostgreSQL.',
+    detail: 'Private workspace activity history.',
   },
   projects: {
     status: 'available',
     label: 'Available',
-    detail: 'Project creation, limits, and budget tracking in PostgreSQL.',
+    detail: 'Organise work into projects with optional advanced settings.',
   },
   integrations: {
     status: 'coming-soon',

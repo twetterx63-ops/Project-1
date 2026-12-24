@@ -161,7 +161,7 @@ export function ManualPromptBuilder({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `policyguard-manual-prompt.${ext}`;
+    link.download = `project-1-manual-prompt.${ext}`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -185,7 +185,7 @@ export function ManualPromptBuilder({
 
   return (
     <div className="space-y-5">
-      <div className="rounded-lg border border-[#1C2942] bg-[#080E1C] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+      <div className="rounded-lg border border-[#353B46] bg-[#171A21] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2 text-slate-200">
           <FileText className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
           <span className="font-semibold">Manual / template-based builder</span>
@@ -216,7 +216,7 @@ export function ManualPromptBuilder({
                 id="manual-role"
                 value={rolePreset}
                 onChange={(e) => setRolePreset(e.target.value)}
-                className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2 text-xs text-slate-100 focus:border-blue-500 focus:outline-none"
+                className="w-full rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2 text-xs text-slate-100 focus:border-blue-500 focus:outline-none"
               >
                 {ROLE_TEMPLATES.map((r) => (
                   <option key={r.id} value={r.id}>
@@ -234,7 +234,7 @@ export function ManualPromptBuilder({
                 id="manual-format"
                 value={outputFormatId}
                 onChange={(e) => setOutputFormatId(e.target.value)}
-                className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2 text-xs text-slate-100 focus:border-blue-500 focus:outline-none"
+                className="w-full rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2 text-xs text-slate-100 focus:border-blue-500 focus:outline-none"
               >
                 {OUTPUT_FORMATS.map((f) => (
                   <option key={f.id} value={f.id}>
@@ -256,7 +256,7 @@ export function ManualPromptBuilder({
                 value={customRole}
                 onChange={(e) => setCustomRole(e.target.value)}
                 placeholder="e.g., Act as a backend architect reviewing API reliability."
-                className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2 text-xs text-slate-100 focus:border-blue-500 focus:outline-none"
+                className="w-full rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2 text-xs text-slate-100 focus:border-blue-500 focus:outline-none"
               />
             </div>
           )}
@@ -285,7 +285,7 @@ export function ManualPromptBuilder({
               value={goal}
               onChange={(e) => setGoal(e.target.value)}
               placeholder="State clearly what you want the model to produce..."
-              className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2.5 text-xs text-white leading-relaxed focus:border-blue-500 focus:outline-none resize-y"
+              className="w-full rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2.5 text-xs text-white leading-relaxed focus:border-blue-500 focus:outline-none resize-y"
             />
           </div>
 
@@ -299,7 +299,7 @@ export function ManualPromptBuilder({
               value={context}
               onChange={(e) => setContext(e.target.value)}
               placeholder="Relevant background, stack, input material, or examples (avoid secrets/PII)..."
-              className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2 text-xs text-white leading-relaxed focus:border-blue-500 focus:outline-none resize-y"
+              className="w-full rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2 text-xs text-white leading-relaxed focus:border-blue-500 focus:outline-none resize-y"
             />
           </div>
 
@@ -314,7 +314,7 @@ export function ManualPromptBuilder({
                 value={constraints}
                 onChange={(e) => setConstraints(e.target.value)}
                 placeholder="Boundaries, word limits, things to avoid..."
-                className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2 text-xs text-white leading-relaxed focus:border-blue-500 focus:outline-none resize-y"
+                className="w-full rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2 text-xs text-white leading-relaxed focus:border-blue-500 focus:outline-none resize-y"
               />
             </div>
 
@@ -328,9 +328,9 @@ export function ManualPromptBuilder({
                 value={audience}
                 onChange={(e) => setAudience(e.target.value)}
                 placeholder="e.g., Non-technical founder, concise tone"
-                className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2 text-xs text-slate-100 focus:border-blue-500 focus:outline-none mb-2"
+                className="w-full rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2 text-xs text-slate-100 focus:border-blue-500 focus:outline-none mb-2"
               />
-              <div className="rounded-lg border border-[#17233A] bg-[#080E1C] p-2.5 space-y-1.5">
+              <div className="rounded-lg border border-[#2E3440] bg-[#171A21] p-2.5 space-y-1.5">
                 <p className="text-[11px] font-medium text-slate-300">
                   Prompt quality checklist ({checkedIds.length}/{CHECKLIST_ITEMS.length})
                 </p>
@@ -366,7 +366,7 @@ export function ManualPromptBuilder({
             <button
               type="button"
               onClick={() => setCompareMode((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#1C2942] bg-[#080E1C] text-[11px] text-slate-300 hover:text-white"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#353B46] bg-[#171A21] text-[11px] text-slate-300 hover:text-white"
             >
               {compareMode ? (
                 <>
@@ -384,13 +384,13 @@ export function ManualPromptBuilder({
 
           {compareMode ? (
             <div className="grid grid-cols-1 gap-3 flex-1">
-              <div className="rounded-lg border border-[#1C2942] bg-[#060B16] p-3">
+              <div className="rounded-lg border border-[#353B46] bg-[#101217] p-3">
                 <p className="text-[11px] font-medium text-slate-500 mb-1.5">Original draft</p>
                 <pre className="text-xs text-slate-300 whitespace-pre-wrap font-sans leading-relaxed max-h-40 overflow-y-auto">
                   {initialDraft.trim() || '(Empty initial draft)'}
                 </pre>
               </div>
-              <div className="rounded-lg border border-emerald-500/30 bg-[#060B16] p-3">
+              <div className="rounded-lg border border-emerald-500/30 bg-[#101217] p-3">
                 <p className="text-[11px] font-medium text-emerald-400 mb-1.5">Manual structured output</p>
                 <pre className="text-xs text-slate-100 whitespace-pre-wrap font-sans leading-relaxed max-h-64 overflow-y-auto">
                   {assembledPrompt || 'Fill in fields to assemble a structured prompt.'}
@@ -398,7 +398,7 @@ export function ManualPromptBuilder({
               </div>
             </div>
           ) : (
-            <pre className="flex-1 min-h-[260px] rounded-xl border border-[#1C2942] bg-[#060B16] p-4 text-xs text-slate-100 whitespace-pre-wrap font-sans leading-relaxed overflow-y-auto">
+            <pre className="flex-1 min-h-[260px] rounded-xl border border-[#353B46] bg-[#101217] p-4 text-xs text-slate-100 whitespace-pre-wrap font-sans leading-relaxed overflow-y-auto">
               {assembledPrompt || 'Fill in fields to assemble a structured prompt.'}
             </pre>
           )}
@@ -408,7 +408,7 @@ export function ManualPromptBuilder({
               type="button"
               disabled={!assembledPrompt}
               onClick={() => void handleCopy()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#243452] bg-[#080E1C] hover:bg-[#10192D] disabled:opacity-40 text-xs font-medium text-slate-200"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#3F4654] bg-[#171A21] hover:bg-[#252A35] disabled:opacity-40 text-xs font-medium text-slate-200"
             >
               {copied ? (
                 <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
@@ -421,7 +421,7 @@ export function ManualPromptBuilder({
               type="button"
               disabled={!assembledPrompt}
               onClick={() => handleExport('md')}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#243452] bg-[#080E1C] hover:bg-[#10192D] disabled:opacity-40 text-xs font-medium text-slate-200"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#3F4654] bg-[#171A21] hover:bg-[#252A35] disabled:opacity-40 text-xs font-medium text-slate-200"
             >
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Export .md</span>
@@ -430,7 +430,7 @@ export function ManualPromptBuilder({
               type="button"
               disabled={!assembledPrompt}
               onClick={() => handleExport('txt')}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#243452] bg-[#080E1C] hover:bg-[#10192D] disabled:opacity-40 text-xs font-medium text-slate-200"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#3F4654] bg-[#171A21] hover:bg-[#252A35] disabled:opacity-40 text-xs font-medium text-slate-200"
             >
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
               <span>.txt</span>

@@ -104,8 +104,8 @@ export async function getOrCreateSessionContext(
         .insert(workspaces)
         .values({
           ownerUserId: user.id,
-          name: 'My PolicyGuard Workspace',
-          description: 'Private workspace for AI policy checks, usage tracking, and governance.',
+          name: 'My Project 1 Workspace',
+          description: 'Private workspace for AI prompts, policy checks, and efficiency insights.',
         })
         .returning();
       workspace = created[0];

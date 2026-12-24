@@ -45,13 +45,13 @@ const SLIDES: SlideItem[] = [
     tamilTitle: 'ஏன் இந்த மென்பொருள் தேவை?',
     englishTitle: 'Why is this software needed?',
     tamilSimple:
-      'இன்று பல மென்பொருள் நிறுவனங்களும், கடைகளும், தனியார் பணியாளர்களும் ChatGPT, Claude, Gemini போன்ற AI கருவிகளை வேலைக்காகப் பயன்படுத்துகிறார்கள். ஆனால், தவறான கேள்வியோ அல்லது தனிப்பட்ட தகவல்களோ தெரியாமல் அனுப்பப்பட்டால் சிக்கல் வரலாம்; செலவும் திடீரென்று உயர்ந்துவிடும். PolicyGuard அனைத்தையும் ஒரே இடத்தில் பாதுகாப்பாகப் பார்க்க உதவும் ஒரு உதவியாளர்.',
+      'இன்று பல மென்பொருள் நிறுவனங்களும், கடைகளும், தனியார் பணியாளர்களும் ChatGPT, Claude, Gemini போன்ற AI கருவிகளை வேலைக்காகப் பயன்படுத்துகிறார்கள். ஆனால், தவறான கேள்வியோ அல்லது தனிப்பட்ட தகவல்களோ தெரியாமல் அனுப்பப்பட்டால் சிக்கல் வரலாம்; செலவும் திடீரென்று உயர்ந்துவிடும். Project 1 அனைத்தையும் ஒரே இடத்தில் பாதுகாப்பாகப் பார்க்க உதவும் ஒரு உதவியாளர்.',
     tamilAnalogy:
       'எளிய உதாரணம்: வீட்டில் பல மின்சாதனங்கள் இருக்கும்போது ஒரு பொதுவான மெயின் ஸ்விட்ச் போர்டு இருப்பது போல, பல AI கருவிகளுக்கான ஒரு பாதுகாப்பான கட்டுப்பாட்டுப் பலகை இது.',
     englishSimple:
       'Developers, freelancers, and startups now use multiple AI tools like OpenAI, Claude, and Gemini every day. Without a single place to review rules, spending, and automated actions, mistakes and surprise bills happen easily.',
     englishAnalogy:
-      'Simple example: Just like a home has one main electrical board to see and manage power safely, PolicyGuard is one calm dashboard for responsible AI usage.',
+      'Simple example: Just like a home has one main electrical board to see and manage power safely, Project 1 is one calm dashboard for responsible AI usage.',
     visualType: 'hero',
   },
   {
@@ -60,11 +60,11 @@ const SLIDES: SlideItem[] = [
     tamilTitle: 'AI நிறுவனங்களின் விதிமுறைகளை எப்படிப் புரிந்துகொள்ள உதவுகிறது?',
     englishTitle: 'How does it help understand AI provider rules?',
     tamilSimple:
-      'ஒவ்வொரு AI நிறுவனமும் சில விதிமுறைகளை வைத்திருக்கிறது (உதாரணம்: மற்றவர்களின் ரகசிய எண்கள், பாஸ்வேர்டுகள் அல்லது தவறான தகவல்களை அனுப்பக்கூடாது). ஒரு செய்தியை அனுப்பும் முன், PolicyGuard அதைச் சரிபார்த்து, அதில் ஏதேனும் ஆபத்து உள்ளதா என்று எளிய முறையில் காட்டும்; பாதுகாப்பான மாற்று வாக்கியத்தையும் பரிந்துரைக்கும்.',
+      'ஒவ்வொரு AI நிறுவனமும் சில விதிமுறைகளை வைத்திருக்கிறது (உதாரணம்: மற்றவர்களின் ரகசிய எண்கள், பாஸ்வேர்டுகள் அல்லது தவறான தகவல்களை அனுப்பக்கூடாது). ஒரு செய்தியை அனுப்பும் முன், Project 1 அதைச் சரிபார்த்து, அதில் ஏதேனும் ஆபத்து உள்ளதா என்று எளிய முறையில் காட்டும்; பாதுகாப்பான மாற்று வாக்கியத்தையும் பரிந்துரைக்கும்.',
     tamilAnalogy:
       'எளிய உதாரணம்: ஒரு முக்கிய கடிதத்தை தபாலில் போடும் முன், முகவரியும் தகவலும் சரியாக உள்ளதா என்று சரிபார்த்து உதவுவது போன்றது.',
     englishSimple:
-      'Each AI company has usage guidelines about privacy, secrets, copyright, and safety. PolicyGuard checks a sample prompt against clear rules, flags potential risk (Low, Medium, or High), explains why, and suggests a safer wording.',
+      'Each AI company has usage guidelines about privacy, secrets, copyright, and safety. Project 1 checks a sample prompt against clear rules, flags potential risk (Low, Medium, or High), explains why, and suggests a safer wording.',
     englishAnalogy:
       'Simple example: Like a helpful proofreader who checks your letter for private details before you mail it—and links back to the official rule pages.',
     visualType: 'rules',
@@ -79,7 +79,7 @@ const SLIDES: SlideItem[] = [
     tamilAnalogy:
       'எளிய உதாரணம்: வீட்டில் மின்சார மீட்டர் எவ்வளவு யூனிட் ஓடுகிறது என்று காட்டுவது போல, இது AI செலவு மீட்டர். (இது நிறுவனங்களின் அனுமதி பெற்ற API கணக்குகளுக்கு மட்டுமே வேலை செய்யும்.)',
     englishSimple:
-      'Teams pay AI providers based on usage. PolicyGuard groups authorised API usage by provider, model, and project, and shows friendly alerts when spending passes 50%, 75%, or 90% of a monthly budget.',
+      'Teams pay AI providers based on usage. Project 1 groups authorised API usage by provider, model, and project, and shows friendly alerts when spending passes 50%, 75%, or 90% of a monthly budget.',
     englishAnalogy:
       'Simple example: Like an electricity meter for a home or shop—giving early warnings before the monthly bill becomes a surprise.',
     visualType: 'meter',
@@ -94,7 +94,7 @@ const SLIDES: SlideItem[] = [
     tamilAnalogy:
       'எளிய உதாரணம்: வீட்டில் வேலை செய்ய வரும் புதிய உதவியாளரிடம் “இந்த அலமாரியை மட்டும் திறக்கலாம், பூட்டிய பெட்டியைத் தொடக்கூடாது” என்று சொல்வது போல.',
     englishSimple:
-      'Modern coding agents can read files, edit code, install packages, and run commands. PolicyGuard logs what authorised agents try to do and helps teams review sensitive actions before allowing them.',
+      'Modern coding agents can read files, edit code, install packages, and run commands. Project 1 logs what authorised agents try to do and helps teams review sensitive actions before allowing them.',
     englishAnalogy:
       'Simple example: Like setting clear house rules for a helpful assistant—knowing which rooms they can tidy and asking permission before touching anything sensitive.',
     visualType: 'guard',
@@ -124,7 +124,7 @@ const SLIDES: SlideItem[] = [
     tamilAnalogy:
       'எளிய உதாரணம்: மொபைல் ரீசார்ஜ் அல்லது டிவி சேனல் மாதக் கட்டணம் போல, வாடிக்கையாளர்கள் தேவைக்கு ஏற்ப மாதந்தோறும் கட்டணம் செலுத்துவார்கள்.',
     englishSimple:
-      'PolicyGuard is designed as a monthly subscription SaaS product. Proposed discussion tiers are Starter (₹499/mo), Professional (₹999/mo), and Business (₹2,999/mo). Actual profit equals revenue minus hosting, support, and operating costs.',
+      'Project 1 is designed as a monthly subscription SaaS product. Proposed discussion tiers are Starter (₹499/mo), Professional (₹999/mo), and Business (₹2,999/mo). Actual profit equals revenue minus hosting, support, and operating costs.',
     englishAnalogy:
       'Simple example: Like a monthly phone or broadband plan—simple recurring tiers based on team size and features.',
     visualType: 'revenue',
@@ -184,7 +184,7 @@ export function ExplainPolicyGuardPage() {
   const renderVisual = () => {
     if (slide.visualType === 'hero') {
       return (
-        <div className="relative rounded-xl overflow-hidden border border-[#1C2942] bg-[#080E1C] h-56 sm:h-64">
+        <div className="relative rounded-xl overflow-hidden border border-[#353B46] bg-[#171A21] h-56 sm:h-64">
           {!imgFailed ? (
             <img
               src={HERO_ILLUSTRATION}
@@ -198,9 +198,9 @@ export function ExplainPolicyGuardPage() {
               <ShieldCheck className="h-16 w-16 text-blue-400" />
             </div>
           )}
-          <div className="absolute inset-0 bg-gradient-to-t from-[#060B16]/85 via-transparent to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#101217]/85 via-transparent to-transparent" />
           <div className="absolute bottom-4 left-5 right-5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-200">
-            <span className="font-medium">PolicyGuard · Understand. Monitor. Govern.</span>
+            <span className="font-medium">Project 1 · Your Intelligence Layer for AI.</span>
             <span className="text-slate-300">OpenAI · Claude · Gemini</span>
           </div>
         </div>
@@ -209,9 +209,9 @@ export function ExplainPolicyGuardPage() {
 
     if (slide.visualType === 'rules') {
       return (
-        <div className="rounded-xl border border-[#1C2942] bg-[#080E1C] p-5 sm:p-6">
+        <div className="rounded-xl border border-[#353B46] bg-[#171A21] p-5 sm:p-6">
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
-            <div className="flex-1 rounded-lg border border-[#243452] bg-[#0B1222] p-4">
+            <div className="flex-1 rounded-lg border border-[#3F4654] bg-[#20242D] p-4">
               <p className="text-xs text-slate-400 font-tamil">1. நீங்கள் எழுதும் செய்தி</p>
               <p className="text-sm font-medium text-white mt-1">Your draft prompt</p>
               <p className="text-xs text-slate-400 mt-2">
@@ -220,7 +220,7 @@ export function ExplainPolicyGuardPage() {
             </div>
             <ArrowRight className="h-5 w-5 text-blue-400 shrink-0 self-center rotate-90 sm:rotate-0" />
             <div className="flex-1 rounded-lg border border-blue-500/40 bg-[#101C36] p-4">
-              <p className="text-xs text-blue-300 font-tamil">2. PolicyGuard சரிபார்ப்பு</p>
+              <p className="text-xs text-blue-300 font-tamil">2. Project 1 சரிபார்ப்பு</p>
               <p className="text-sm font-medium text-white mt-1">Rule check & hint</p>
               <p className="text-xs text-amber-300 mt-2 inline-flex items-center gap-1">
                 <AlertTriangle className="h-3.5 w-3.5" />
@@ -243,7 +243,7 @@ export function ExplainPolicyGuardPage() {
 
     if (slide.visualType === 'meter') {
       return (
-        <div className="rounded-xl border border-[#1C2942] bg-[#080E1C] p-5 sm:p-6 space-y-4">
+        <div className="rounded-xl border border-[#353B46] bg-[#171A21] p-5 sm:p-6 space-y-4">
           <div className="flex items-center justify-between text-xs">
             <span className="text-slate-300 font-tamil">மாத செலவு எச்சரிக்கை மீட்டர் (உதாரணம்)</span>
             <span className="font-mono tabular-nums text-white">Budget Alert Meter</span>
@@ -269,22 +269,22 @@ export function ExplainPolicyGuardPage() {
 
     if (slide.visualType === 'guard') {
       return (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 rounded-xl border border-[#1C2942] bg-[#080E1C] p-5">
-          <div className="rounded-lg border border-emerald-500/30 bg-[#0B1222] p-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 rounded-xl border border-[#353B46] bg-[#171A21] p-5">
+          <div className="rounded-lg border border-emerald-500/30 bg-[#20242D] p-4">
             <CheckCircle2 className="h-5 w-5 text-emerald-400" />
             <p className="text-sm font-semibold text-white mt-2">Allow · அனுமதி</p>
             <p className="text-xs text-slate-400 mt-1 font-tamil">
               சாதாரண கோப்புகளைப் படிப்பது போன்ற பாதுகாப்பான செயல்.
             </p>
           </div>
-          <div className="rounded-lg border border-amber-500/30 bg-[#0B1222] p-4">
+          <div className="rounded-lg border border-amber-500/30 bg-[#20242D] p-4">
             <AlertTriangle className="h-5 w-5 text-amber-400" />
             <p className="text-sm font-semibold text-white mt-2">Review · சரிபார்</p>
             <p className="text-xs text-slate-400 mt-1 font-tamil">
               புதிய மென்பொருள் நிறுவுவதற்கு முன் மனித ஒப்புதல்.
             </p>
           </div>
-          <div className="rounded-lg border border-red-500/30 bg-[#0B1222] p-4">
+          <div className="rounded-lg border border-red-500/30 bg-[#20242D] p-4">
             <Ban className="h-5 w-5 text-red-400" />
             <p className="text-sm font-semibold text-white mt-2">Block · நிறுத்து</p>
             <p className="text-xs text-slate-400 mt-1 font-tamil">
@@ -297,7 +297,7 @@ export function ExplainPolicyGuardPage() {
 
     if (slide.visualType === 'benefits') {
       return (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 rounded-xl border border-[#1C2942] bg-[#080E1C] p-5">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 rounded-xl border border-[#353B46] bg-[#171A21] p-5">
           {[
             { icon: ShieldCheck, color: 'text-blue-400', ta: 'பாதுகாப்பு', en: 'Safer prompts', desc: 'Fewer accidental leaks' },
             { icon: Wallet, color: 'text-violet-400', ta: 'செலவு கட்டுப்பாடு', en: 'Cost clarity', desc: 'No sudden bill surprises' },
@@ -305,7 +305,7 @@ export function ExplainPolicyGuardPage() {
           ].map((b) => {
             const BIcon = b.icon;
             return (
-              <div key={b.en} className="rounded-lg border border-[#1C2942] bg-[#0B1222] p-4">
+              <div key={b.en} className="rounded-lg border border-[#353B46] bg-[#20242D] p-4">
                 <BIcon className={`h-5 w-5 ${b.color}`} />
                 <p className="text-sm font-semibold text-white mt-2 font-tamil">{b.ta}</p>
                 <p className="text-xs text-slate-300 mt-0.5">{b.en}</p>
@@ -319,13 +319,13 @@ export function ExplainPolicyGuardPage() {
 
     if (slide.visualType === 'revenue') {
       return (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 rounded-xl border border-[#1C2942] bg-[#080E1C] p-5">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 rounded-xl border border-[#353B46] bg-[#171A21] p-5">
           {[
             { name: 'Starter', price: '₹499 / mo', ta: 'தனிநபர் / சிறிய தொடக்கம்' },
             { name: 'Professional', price: '₹999 / mo', ta: 'சிறு குழுக்கள் / Startups' },
             { name: 'Business', price: '₹2,999 / mo', ta: 'பெரிய அலுவலகக் குழுக்கள்' },
           ].map((t) => (
-            <div key={t.name} className="rounded-lg border border-[#1C2942] bg-[#0B1222] p-4">
+            <div key={t.name} className="rounded-lg border border-[#353B46] bg-[#20242D] p-4">
               <p className="text-xs text-slate-400">{t.name} (Proposed)</p>
               <p className="text-xl font-semibold font-mono tabular-nums text-white mt-1">
                 {t.price}
@@ -339,8 +339,8 @@ export function ExplainPolicyGuardPage() {
 
     if (slide.visualType === 'costs') {
       return (
-        <div className="rounded-xl border border-[#1C2942] bg-[#080E1C] p-5 grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-          <div className="rounded-lg border border-emerald-500/25 bg-[#0B1222] p-4">
+        <div className="rounded-xl border border-[#353B46] bg-[#171A21] p-5 grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+          <div className="rounded-lg border border-emerald-500/25 bg-[#20242D] p-4">
             <p className="text-sm font-semibold text-emerald-300 font-tamil">தேவையான சிறிய செலவுகள்</p>
             <ul className="mt-2 space-y-1.5 text-slate-300">
               <li>• Domain & Cloud Server hosting</li>
@@ -348,7 +348,7 @@ export function ExplainPolicyGuardPage() {
               <li>• Basic accounting / legal setup</li>
             </ul>
           </div>
-          <div className="rounded-lg border border-[#1C2942] bg-[#0B1222] p-4">
+          <div className="rounded-lg border border-[#353B46] bg-[#20242D] p-4">
             <p className="text-sm font-semibold text-slate-200 font-tamil">தேவையில்லாத பெரிய செலவுகள்</p>
             <ul className="mt-2 space-y-1.5 text-slate-400">
               <li>• No shop / warehouse rent</li>
@@ -361,7 +361,7 @@ export function ExplainPolicyGuardPage() {
     }
 
     return (
-      <div className="rounded-xl border border-[#1C2942] bg-[#080E1C] p-5">
+      <div className="rounded-xl border border-[#353B46] bg-[#171A21] p-5">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           {[
             { step: '01', ta: 'கருத்து அறிதல்', en: 'Talk to 10–20 teams' },
@@ -369,7 +369,7 @@ export function ExplainPolicyGuardPage() {
             { step: '03', ta: 'முன்னோட்ட சோதனை', en: '3–5 team pilot' },
             { step: '04', ta: 'கட்டண உறுதி', en: 'Confirm willingness to pay' },
           ].map((item) => (
-            <div key={item.step} className="rounded-lg border border-[#1C2942] bg-[#0B1222] p-4">
+            <div key={item.step} className="rounded-lg border border-[#353B46] bg-[#20242D] p-4">
               <span className="font-mono text-xs text-blue-400">{item.step}</span>
               <p className="text-sm font-semibold text-white mt-1.5 font-tamil">{item.ta}</p>
               <p className="text-xs text-slate-400 mt-1">{item.en}</p>
@@ -389,7 +389,7 @@ export function ExplainPolicyGuardPage() {
             Simple slideshow · Tamil & English · Keyboard arrows supported
           </p>
           <h1 className="text-2xl sm:text-[26px] font-semibold tracking-tight text-white mt-1">
-            Explain PolicyGuard
+            About Project 1
           </h1>
           <p className="text-sm text-slate-400 mt-1 font-tamil">
             குடும்பத்தினர் மற்றும் புதிய பார்வையாளர்களுக்கு எளிய தமிழ் & ஆங்கில விளக்கம்
@@ -397,7 +397,7 @@ export function ExplainPolicyGuardPage() {
         </div>
 
         <div
-          className="inline-flex items-center p-1 rounded-lg bg-[#0B1222] border border-[#1C2942] self-start sm:self-auto"
+          className="inline-flex items-center p-1 rounded-lg bg-[#20242D] border border-[#353B46] self-start sm:self-auto"
           role="tablist"
           aria-label="Presentation language"
         >
@@ -423,10 +423,10 @@ export function ExplainPolicyGuardPage() {
       </div>
 
       {/* Main Slide Card */}
-      <section className="rounded-2xl border border-[#1C2942] bg-[#0B1222] p-6 sm:p-8 space-y-6">
+      <section className="rounded-2xl border border-[#353B46] bg-[#20242D] p-6 sm:p-8 space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="h-10 w-10 rounded-lg bg-[#101C36] border border-[#243452] flex items-center justify-center shrink-0">
+            <div className="h-10 w-10 rounded-lg bg-[#101C36] border border-[#3F4654] flex items-center justify-center shrink-0">
               <Icon className="h-5 w-5 text-blue-400" aria-hidden="true" />
             </div>
             <span className="text-xs font-mono tabular-nums text-slate-400">
@@ -482,7 +482,7 @@ export function ExplainPolicyGuardPage() {
               <p className="text-[15.5px] sm:text-[16px] text-slate-100 leading-[1.8]">
                 {slide.tamilSimple}
               </p>
-              <p className="text-[13.5px] text-blue-200/90 leading-[1.7] pt-3 border-t border-[#17233A]">
+              <p className="text-[13.5px] text-blue-200/90 leading-[1.7] pt-3 border-t border-[#2E3440]">
                 {slide.tamilAnalogy}
               </p>
             </div>
@@ -491,7 +491,7 @@ export function ExplainPolicyGuardPage() {
           {(lang === 'both' || lang === 'en') && (
             <div className="space-y-3">
               <p className="text-[15px] text-slate-200 leading-[1.75]">{slide.englishSimple}</p>
-              <p className="text-[13.5px] text-slate-400 leading-[1.65] pt-3 border-t border-[#17233A]">
+              <p className="text-[13.5px] text-slate-400 leading-[1.65] pt-3 border-t border-[#2E3440]">
                 {slide.englishAnalogy}
               </p>
             </div>
@@ -499,12 +499,12 @@ export function ExplainPolicyGuardPage() {
         </div>
 
         {/* Slide Controls */}
-        <div className="flex items-center justify-between gap-4 pt-6 border-t border-[#17233A]">
+        <div className="flex items-center justify-between gap-4 pt-6 border-t border-[#2E3440]">
           <button
             type="button"
             disabled={index === 0}
             onClick={() => setIndex((i) => Math.max(0, i - 1))}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-[#243452] bg-[#080E1C] text-sm font-medium text-slate-200 hover:bg-[#10192D] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-[#3F4654] bg-[#171A21] text-sm font-medium text-slate-200 hover:bg-[#252A35] disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
           >
             <ChevronLeft className="h-4 w-4" />
             <span>Previous</span>
@@ -536,7 +536,7 @@ export function ExplainPolicyGuardPage() {
             className={`text-left p-3.5 rounded-xl border transition-colors ${
               idx === index
                 ? 'border-blue-500/60 bg-[#101C36] text-white'
-                : 'border-[#1C2942] bg-[#0B1222] text-slate-400 hover:bg-[#10192D] hover:text-slate-200'
+                : 'border-[#353B46] bg-[#20242D] text-slate-400 hover:bg-[#252A35] hover:text-slate-200'
             }`}
           >
             <p className="text-[11px] font-mono tabular-nums text-blue-400">0{s.number}</p>

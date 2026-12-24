@@ -15,7 +15,7 @@ import {
 export const WORKSPACES: Workspace[] = [
   {
     id: 'ws-core',
-    name: 'PolicyGuard Demo',
+    name: 'Project 1 Demo',
     role: 'Primary Workspace',
     description: 'Product engineering & customer support workflows',
     spendMultiplier: 1,

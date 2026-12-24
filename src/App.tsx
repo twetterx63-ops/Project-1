@@ -25,12 +25,18 @@ import {
 import { createInitialDemoPolicyHistory } from './utils/policyEngine';
 import { auth, authFetch, logOut } from './lib/firebase';
 import { Sidebar } from './components/layout/Sidebar';
-import { TopBar } from './components/layout/TopBar';
+import { TopBar, type TopBarProjectOption } from './components/layout/TopBar';
 import { AuthModal } from './components/auth/AuthModal';
 import { ToastStack } from './components/ui/Toast';
 import { AuthViewStatus } from './components/ui/FeatureStatus';
+import { resolveProviderStatus, type RawManagedAiStatus } from './utils/providerStatus';
+import type { TargetAiProfileId } from './utils/targetAi';
 import { OverviewPage } from './components/pages/OverviewPage';
+import { HomePage } from './components/pages/HomePage';
 import { PersonalAiHubPage } from './components/pages/PersonalAiHubPage';
+import { PromptHistoryPage } from './components/pages/PromptHistoryPage';
+import { ImportantPromptsPage } from './components/pages/ImportantPromptsPage';
+import { KnowledgeFilesPage } from './components/pages/KnowledgeFilesPage';
 import { PolicyIntelligencePage } from './components/pages/PolicyIntelligencePage';
 import { PolicyLibraryPage } from './components/pages/PolicyLibraryPage';
 import { UsageIntelligencePage } from './components/pages/UsageIntelligencePage';
@@ -73,19 +79,23 @@ interface SessionContext {
 }
 
 const QUICK_PAGES: { id: PageId; label: string; description: string }[] = [
-  { id: 'overview', label: 'Personal AI Hub', description: 'BYOK Prompt Engineering Studio, defaults & recent history' },
-  { id: 'policy', label: 'Policy Intelligence', description: 'Deterministic rules + consent-gated Gemini review' },
-  { id: 'analytics', label: 'Governance Analytics', description: 'KPI summary, expenditure & workspace checklist' },
-  { id: 'library', label: 'Policy Library', description: 'Verified official provider policy portals' },
-  { id: 'usage', label: 'AI Usage Intelligence', description: 'CSV import, manual records, pricing & budgets' },
-  { id: 'agents', label: 'Agent Governance', description: 'Workspace rules & simulated approval queue' },
-  { id: 'projects', label: 'Projects', description: 'Manage projects & budget attribution' },
-  { id: 'logs', label: 'Activity Logs', description: 'Persistent audit trail & CSV export' },
-  { id: 'integrations', label: 'Integrations', description: 'Simulated provider & agent connections' },
+  { id: 'overview', label: 'Chat', description: 'Project 1 workspace for prompt improvement and local checks' },
+  { id: 'projects', label: 'Projects', description: 'Organise your work in personal projects' },
+  { id: 'prompt-history', label: 'Prompt History', description: 'Personal library of saved prompt refinements' },
+  { id: 'usage', label: 'AI Intelligence', description: 'Prompt activity, model usage, and optional API records' },
+  { id: 'policy', label: 'Policy Intelligence', description: 'Deterministic risk checks and consent-gated review' },
+  { id: 'settings', label: 'Settings', description: 'Account, AI preferences, privacy, retention, and system info' },
+  { id: 'prompt-intelligence', label: 'Prompt Intelligence', description: 'Full prompt refinement studio and offline Manual Builder' },
+  { id: 'knowledge', label: 'Knowledge Files', description: 'Document storage (not yet available)' },
+  { id: 'important-prompts', label: 'Important Prompts', description: 'Pinned prompts (not yet available)' },
+  { id: 'analytics', label: 'Analytics Overview', description: 'Workspace summary and checklist' },
+  { id: 'library', label: 'Policy Library', description: 'Official provider policy portals' },
+  { id: 'agents', label: 'Agent Governance', description: 'Workspace rules and simulated approval queue' },
+  { id: 'logs', label: 'Activity Logs', description: 'Workspace activity history and CSV export' },
+  { id: 'integrations', label: 'Integrations', description: 'Simulated provider connections' },
   { id: 'reports', label: 'Reports', description: 'Downloadable workspace CSV reports' },
-  { id: 'settings', label: 'Settings', description: 'Privacy, retention, plan quotas & data deletion' },
-  { id: 'explain', label: 'Explain PolicyGuard', description: 'Parent-friendly Tamil & English slideshow' },
-  { id: 'business', label: 'Business Model', description: 'Proposed plans & revenue calculator' },
+  { id: 'explain', label: 'About Project 1', description: 'Interactive product guide (Tamil & English)' },
+  { id: 'business', label: 'Business Model', description: 'Proposed plans and revenue calculator' },
 ];
 
 export default function App() {
@@ -117,6 +127,43 @@ export default function App() {
     prompt: string;
     provider: ProviderId;
   } | null>(null);
+  const [promptIntelPrefill, setPromptIntelPrefill] = useState<{
+    prompt: string;
+    action?: string;
+  } | null>(null);
+  const [chatResetKey, setChatResetKey] = useState(0);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [projectsList, setProjectsList] = useState<TopBarProjectOption[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<number | null>(null);
+  const [managedAiSummary, setManagedAiSummary] = useState<RawManagedAiStatus | null>(null);
+  const [sessionRateLimited, setSessionRateLimited] = useState(false);
+  const [defaultTargetAi, setDefaultTargetAi] = useState<TargetAiProfileId>(() => {
+    try {
+      const saved = window.localStorage.getItem('p1_default_target_ai');
+      if (
+        saved === 'auto' ||
+        saved === 'generic' ||
+        saved === 'openai' ||
+        saved === 'anthropic' ||
+        saved === 'gemini' ||
+        saved === 'grok'
+      ) {
+        return saved;
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    return 'auto';
+  });
+
+  const handleSetDefaultTargetAi = (val: TargetAiProfileId) => {
+    setDefaultTargetAi(val);
+    try {
+      window.localStorage.setItem('p1_default_target_ai', val);
+    } catch {
+      // Ignore storage access errors
+    }
+  };
 
   const pushToast = useCallback(
     (title: string, description?: string, tone: ToastMessage['tone'] = 'info') => {
@@ -165,18 +212,65 @@ export default function App() {
         setSelectedWorkspace({
           id: `ws-${data.workspace.id}`,
           name: data.workspace.name,
-          description: 'Private PostgreSQL workspace',
+          description: 'Private account workspace',
           role: 'Owner',
           spendMultiplier: 1,
         });
       }
     } catch {
       const message =
-        'Signed in locally, but could not reach the PolicyGuard API. Try retrying.';
+        'Signed in locally, but could not reach the Project 1 API. Try retrying.';
       setAuthError(message);
       pushToast('Session sync interrupted', message, 'warning');
     }
   }, [pushToast]);
+
+  const loadSidebarWorkspaceData = useCallback(async () => {
+    if (!auth.currentUser) {
+      setProjectsList([]);
+      setActiveProjectId(null);
+      setManagedAiSummary(null);
+      return;
+    }
+    try {
+      const [projRes, sumRes] = await Promise.all([
+        authFetch('/api/projects'),
+        authFetch('/api/hub/summary'),
+      ]);
+      if (projRes.ok) {
+        const pData = (await projRes.json()) as { projects?: TopBarProjectOption[] };
+        setProjectsList(Array.isArray(pData.projects) ? pData.projects : []);
+      }
+      if (sumRes.ok) {
+        const sData = (await sumRes.json()) as {
+          managedAi?: {
+            status?: string;
+            configuredModel?: string;
+            resolvedModel?: string;
+            resolutionSource?: 'explicit_env' | 'auto_discovered' | 'none';
+            discoveryVerified?: boolean;
+            inferenceVerified?: boolean;
+            isGroqManagedProvider?: boolean;
+            modelsDiscoveredAt?: string | null;
+          };
+        };
+        if (sData.managedAi) {
+          setManagedAiSummary({
+            status: sData.managedAi.status || 'not_configured',
+            configuredModel: sData.managedAi.configuredModel || '',
+            resolvedModel: sData.managedAi.resolvedModel || sData.managedAi.configuredModel || '',
+            resolutionSource: sData.managedAi.resolutionSource,
+            discoveryVerified: sData.managedAi.discoveryVerified,
+            inferenceVerified: sData.managedAi.inferenceVerified,
+            isGroqManagedProvider: sData.managedAi.isGroqManagedProvider,
+            modelsDiscoveredAt: sData.managedAi.modelsDiscoveredAt ?? null,
+          });
+        }
+      }
+    } catch {
+      // Quietly degrade when API unavailable
+    }
+  }, []);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
@@ -184,14 +278,19 @@ export default function App() {
       setAuthReady(true);
       if (user) {
         void refreshSession();
+        void loadSidebarWorkspaceData();
       } else {
         setSession(null);
         setAuthError('');
         setSelectedWorkspace(WORKSPACES[0]);
+        setProjectsList([]);
+        setActiveProjectId(null);
+        setManagedAiSummary(null);
+        setSessionRateLimited(false);
       }
     });
     return () => unsubscribe();
-  }, [refreshSession]);
+  }, [refreshSession, loadSidebarWorkspaceData]);
 
   // Global Ctrl+K / Cmd+K search shortcut
   useEffect(() => {
@@ -326,6 +425,12 @@ export default function App() {
   ).length;
   const pendingReviewsCount = agentActivities.filter((a) => a.status === 'Review').length;
 
+  const resolvedTopBarProvider = resolveProviderStatus({
+    isLive: authStatus === 'authenticated' && isAuthenticated,
+    managedAi: managedAiSummary,
+    sessionRateLimited,
+  });
+
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const matchedPages = QUICK_PAGES.filter(
@@ -348,10 +453,17 @@ export default function App() {
   }, [searchQuery, activityLogs]);
 
   return (
-    <div className="min-h-screen flex bg-[#060B16] text-slate-100">
+    <div className="min-h-screen flex bg-[#101217] text-[#E8ECF3]">
       <Sidebar
         activePage={activePage}
         onSelectPage={handleSelectPage}
+        onNewChat={() => {
+          setChatResetKey((k) => k + 1);
+          handleSelectPage('overview');
+        }}
+        onOpenQuickSearch={() => setSearchOpen(true)}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         pendingReviews={isAuthenticated ? 0 : pendingReviewsCount}
@@ -362,13 +474,18 @@ export default function App() {
         <TopBar
           activePage={activePage}
           onSelectPage={handleSelectPage}
-          workspaces={isAuthenticated ? [selectedWorkspace] : WORKSPACES}
-          selectedWorkspace={selectedWorkspace}
-          onSelectWorkspace={(ws) => {
-            setSelectedWorkspace(ws);
-            pushToast(`Switched workspace to ${ws.name}`, ws.description, 'info');
-          }}
-          alerts={RECENT_POLICY_ALERTS}
+          projects={projectsList}
+          activeProjectId={activeProjectId}
+          onSelectProject={setActiveProjectId}
+          activeProviderLabel={
+            resolvedTopBarProvider.state === 'Provider available' && managedAiSummary?.configuredModel
+              ? `Groq · ${managedAiSummary.configuredModel}`
+              : resolvedTopBarProvider.state
+          }
+          activeProviderState={resolvedTopBarProvider.state}
+          activeProviderDetail={resolvedTopBarProvider.detail}
+          sidebarCollapsed={sidebarCollapsed}
+          onExpandSidebar={() => setSidebarCollapsed(false)}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onOpenSearch={() => setSearchOpen(true)}
           authStatus={authStatus}
@@ -383,14 +500,46 @@ export default function App() {
           onSignOut={() => void handleSignOut()}
         />
 
-        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 max-w-[1480px] w-full mx-auto">
+        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-4 sm:py-5 max-w-[1480px] w-full mx-auto">
           {activePage === 'overview' && (
+            <HomePage
+              authStatus={authStatus}
+              authError={authError}
+              isAuthenticated={isAuthenticated}
+              activeProject={projectsList.find((p) => p.id === activeProjectId) ?? null}
+              managedAi={managedAiSummary}
+              sessionRateLimited={sessionRateLimited}
+              onSessionRateLimited={() => setSessionRateLimited(true)}
+              defaultTargetAi={defaultTargetAi}
+              chatResetKey={chatResetKey}
+              onRefreshWorkspaceData={() => void loadSidebarWorkspaceData()}
+              onOpenAuth={() => setAuthModalOpen(true)}
+              onRetryAuth={() => void refreshSession()}
+              onNavigate={handleSelectPage}
+              onLaunchPromptIntelligence={(prompt, action) => {
+                if (prompt) {
+                  setPromptIntelPrefill({ prompt, action });
+                }
+                handleSelectPage('prompt-intelligence');
+              }}
+              onSendToPolicyIntelligence={(prompt, provider) => {
+                setStudioPrefill({ prompt, provider });
+                handleSelectPage('policy');
+              }}
+              onNotify={pushToast}
+            />
+          )}
+
+          {activePage === 'prompt-intelligence' && (
             <PersonalAiHubPage
               authStatus={authStatus}
               authError={authError}
               isAuthenticated={isAuthenticated}
               userName={session?.user.displayName || firebaseUser?.displayName || ''}
               userEmail={session?.user.email || firebaseUser?.email || ''}
+              initialPrompt={promptIntelPrefill?.prompt}
+              initialAction={promptIntelPrefill?.action}
+              onClearInitialPrompt={() => setPromptIntelPrefill(null)}
               onOpenAuth={() => setAuthModalOpen(true)}
               onRetryAuth={() => void refreshSession()}
               onNavigate={handleSelectPage}
@@ -400,6 +549,28 @@ export default function App() {
               }}
               onNotify={pushToast}
             />
+          )}
+
+          {activePage === 'prompt-history' && (
+            <PromptHistoryPage
+              authStatus={authStatus}
+              isAuthenticated={isAuthenticated}
+              onOpenAuth={() => setAuthModalOpen(true)}
+              onNavigate={handleSelectPage}
+              onOpenInPromptIntelligence={(prompt) => {
+                setPromptIntelPrefill({ prompt, action: 'improve' });
+                handleSelectPage('prompt-intelligence');
+              }}
+              onNotify={pushToast}
+            />
+          )}
+
+          {activePage === 'important-prompts' && (
+            <ImportantPromptsPage onNavigate={handleSelectPage} />
+          )}
+
+          {activePage === 'knowledge' && (
+            <KnowledgeFilesPage onNavigate={handleSelectPage} />
           )}
 
           {activePage === 'analytics' && (
@@ -506,15 +677,19 @@ export default function App() {
               workspace={selectedWorkspace}
               monthlyBudget={monthlyBudget}
               onChangeBudget={setMonthlyBudget}
+              defaultTargetAi={defaultTargetAi}
+              onChangeDefaultTargetAi={handleSetDefaultTargetAi}
               onResetDemo={handleResetDemo}
               isAuthenticated={isAuthenticated}
               displayName={session?.user.displayName ?? ''}
+              userEmail={session?.user.email || firebaseUser?.email || ''}
               aiConsentDefault={session?.user.aiConsentDefault ?? false}
               storePromptContent={session?.user.storePromptContent ?? false}
               promptRetentionDays={session?.user.promptRetentionDays ?? 30}
               subscription={session?.subscription ?? null}
               onOpenAuth={() => setAuthModalOpen(true)}
               onRefreshSession={() => void refreshSession()}
+              onNavigate={handleSelectPage}
               onDataDeleted={() => {
                 void refreshSession();
                 handleSelectPage('overview');
@@ -550,22 +725,22 @@ export default function App() {
             aria-modal="true"
             aria-label="Quick search"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xl rounded-xl border border-[#243452] bg-[#0B1222] shadow-2xl shadow-black/60 overflow-hidden"
+            className="w-full max-w-xl rounded-xl border border-[#353B46] bg-[#20242D] shadow-2xl shadow-black/60 overflow-hidden"
           >
-            <div className="flex items-center gap-3 px-4 py-3 border-b border-[#17233A]">
-              <Search className="h-4 w-4 text-slate-400 shrink-0" />
+            <div className="flex items-center gap-3 px-4 py-3 border-b border-[#2E3440]">
+              <Search className="h-4 w-4 text-[#8690A2] shrink-0" />
               <input
                 type="text"
                 autoFocus
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search pages, agents, projects, or logs..."
-                className="flex-1 bg-transparent text-sm text-white placeholder:text-slate-500 focus:outline-none"
+                placeholder="Search workspace pages and tools..."
+                className="flex-1 bg-transparent text-[14px] text-[#E8ECF3] placeholder:text-[#8690A2] focus:outline-none"
               />
               <button
                 type="button"
                 onClick={() => setSearchOpen(false)}
-                className="text-slate-400 hover:text-white p-1"
+                className="text-[#A9B1C0] hover:text-[#E8ECF3] p-1"
                 aria-label="Close search"
               >
                 <X className="h-4 w-4" />
@@ -574,9 +749,9 @@ export default function App() {
 
             <div className="max-h-96 overflow-y-auto p-2 space-y-3">
               <div>
-                <p className="px-2.5 py-1 text-[11px] font-medium text-slate-500">Pages</p>
+                <p className="px-2.5 py-1 text-[12px] font-medium text-[#8690A2]">Pages</p>
                 {searchResults.matchedPages.length === 0 ? (
-                  <p className="px-2.5 py-2 text-xs text-slate-400">No matching pages.</p>
+                  <p className="px-2.5 py-2 text-[13px] text-[#A9B1C0]">No matching pages.</p>
                 ) : (
                   searchResults.matchedPages.map((p) => (
                     <button
@@ -587,21 +762,21 @@ export default function App() {
                         setSearchOpen(false);
                         setSearchQuery('');
                       }}
-                      className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg text-left hover:bg-[#10192D] transition-colors"
+                      className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg text-left hover:bg-[#282D38] transition-colors"
                     >
                       <div>
-                        <p className="text-sm font-medium text-white">{p.label}</p>
-                        <p className="text-xs text-slate-400">{p.description}</p>
+                        <p className="text-[14px] font-medium text-[#E8ECF3]">{p.label}</p>
+                        <p className="text-[12.5px] text-[#A9B1C0]">{p.description}</p>
                       </div>
-                      <ArrowRight className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+                      <ArrowRight className="h-3.5 w-3.5 text-[#8690A2] shrink-0" />
                     </button>
                   ))
                 )}
               </div>
 
               {searchResults.matchedLogs.length > 0 && (
-                <div className="pt-2 border-t border-[#17233A]">
-                  <p className="px-2.5 py-1 text-[11px] font-medium text-slate-500">
+                <div className="pt-2 border-t border-[#2E3440]">
+                  <p className="px-2.5 py-1 text-[12px] font-medium text-[#8690A2]">
                     Matching activity logs
                   </p>
                   {searchResults.matchedLogs.map((log) => (
@@ -613,10 +788,10 @@ export default function App() {
                         setSearchOpen(false);
                         setSearchQuery('');
                       }}
-                      className="w-full px-3 py-2 rounded-lg text-left hover:bg-[#10192D] transition-colors"
+                      className="w-full px-3 py-2 rounded-lg text-left hover:bg-[#282D38] transition-colors"
                     >
-                      <p className="text-xs font-medium text-slate-200 truncate">{log.activity}</p>
-                      <p className="text-[11px] text-slate-500 mt-0.5">
+                      <p className="text-[13px] font-medium text-[#E8ECF3] truncate">{log.activity}</p>
+                      <p className="text-[12px] text-[#8690A2] mt-0.5">
                         {log.user} · {log.project} · {log.risk} risk
                       </p>
                     </button>

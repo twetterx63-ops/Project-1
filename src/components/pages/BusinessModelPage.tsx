@@ -160,7 +160,7 @@ export function BusinessModelPage() {
         <div className="flex flex-wrap items-center gap-3">
           {/* Monthly / Annual (20% off) toggle */}
           <div
-            className="inline-flex items-center p-1 rounded-lg bg-[#0B1222] border border-[#1C2942]"
+            className="inline-flex items-center p-1 rounded-lg bg-[#20242D] border border-[#353B46]"
             role="tablist"
             aria-label="Billing cycle"
           >
@@ -201,7 +201,7 @@ export function BusinessModelPage() {
             className={`inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
               includeGst
                 ? 'border-blue-500/60 bg-blue-500/15 text-blue-200'
-                : 'border-[#1C2942] bg-[#0B1222] text-slate-300 hover:text-white'
+                : 'border-[#353B46] bg-[#20242D] text-slate-300 hover:text-white'
             }`}
           >
             <span
@@ -233,7 +233,7 @@ export function BusinessModelPage() {
               className={`rounded-xl border p-6 flex flex-col justify-between ${
                 plan.highlighted
                   ? 'border-blue-500/60 bg-[#0F1B33]'
-                  : 'border-[#1C2942] bg-[#0B1222]'
+                  : 'border-[#353B46] bg-[#20242D]'
               }`}
             >
               <div>
@@ -269,7 +269,7 @@ export function BusinessModelPage() {
                   </p>
                 </div>
 
-                <ul className="mt-5 pt-5 border-t border-[#1C2942] space-y-2.5 text-[13px] text-slate-300">
+                <ul className="mt-5 pt-5 border-t border-[#353B46] space-y-2.5 text-[13px] text-slate-300">
                   {plan.features.map((feat) => (
                     <li key={feat} className="flex items-start gap-2.5">
                       <Check className="h-4 w-4 text-blue-400 shrink-0 mt-0.5" aria-hidden="true" />
@@ -279,7 +279,7 @@ export function BusinessModelPage() {
                 </ul>
               </div>
 
-              <p className="mt-6 pt-3 border-t border-[#1C2942]/70 text-[11.5px] text-slate-500">
+              <p className="mt-6 pt-3 border-t border-[#353B46]/70 text-[11.5px] text-slate-500">
                 Illustrative plan for product discussion only
               </p>
             </div>
@@ -289,8 +289,8 @@ export function BusinessModelPage() {
 
       {/* Interactive Calculator */}
       <section className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-        <div className="xl:col-span-5 rounded-xl border border-[#1C2942] bg-[#0B1222] p-5 space-y-6">
-          <div className="pb-4 border-b border-[#17233A]">
+        <div className="xl:col-span-5 rounded-xl border border-[#353B46] bg-[#20242D] p-5 space-y-6">
+          <div className="pb-4 border-b border-[#2E3440]">
             <h2 className="text-[15px] font-semibold text-white">Interactive Revenue Calculator</h2>
             <p className="text-xs text-slate-400 mt-0.5">
               Ex-GST subscription revenue ({billingCycle === 'annual' ? 'Annual 20% discount applied' : 'Monthly list prices'})
@@ -324,8 +324,8 @@ export function BusinessModelPage() {
                   onClick={() => setCustomers(count)}
                   className={`px-2.5 py-1 rounded-md text-xs font-mono tabular-nums border transition-colors ${
                     customers === count
-                      ? 'border-blue-500/70 bg-[#13203A] text-white'
-                      : 'border-[#1C2942] bg-[#080E1C] text-slate-400 hover:text-slate-200'
+                      ? 'border-blue-500/70 bg-[#282D38] text-white'
+                      : 'border-[#353B46] bg-[#171A21] text-slate-400 hover:text-slate-200'
                   }`}
                 >
                   {count}
@@ -335,7 +335,7 @@ export function BusinessModelPage() {
           </div>
 
           {/* Plan mix sliders */}
-          <div className="space-y-4 pt-4 border-t border-[#17233A]">
+          <div className="space-y-4 pt-4 border-t border-[#2E3440]">
             <p className="text-xs font-medium text-slate-300">Assumed plan mix</p>
 
             <div>
@@ -389,7 +389,7 @@ export function BusinessModelPage() {
           </div>
 
           {/* Current projection output */}
-          <div className="pt-4 border-t border-[#17233A] grid grid-cols-2 gap-4">
+          <div className="pt-4 border-t border-[#2E3440] grid grid-cols-2 gap-4">
             <div>
               <p className="text-[11.5px] text-slate-400">Illustrative monthly revenue</p>
               <p className="text-2xl font-semibold font-mono tabular-nums text-white mt-1">
@@ -422,7 +422,7 @@ export function BusinessModelPage() {
               {showRoundingTip && (
                 <div
                   role="tooltip"
-                  className="absolute bottom-full left-0 mb-2 w-72 rounded-lg border border-[#243452] bg-[#0E172A] px-3 py-2 text-[11.5px] text-slate-300 shadow-lg shadow-black/50 z-20 leading-relaxed"
+                  className="absolute bottom-full left-0 mb-2 w-72 rounded-lg border border-[#3F4654] bg-[#0E172A] px-3 py-2 text-[11.5px] text-slate-300 shadow-lg shadow-black/50 z-20 leading-relaxed"
                 >
                   Customer counts per plan are rounded to whole numbers ({current.starterCount} Starter,{' '}
                   {current.proCount} Pro, {current.businessCount} Business). Blended average equals
@@ -434,9 +434,9 @@ export function BusinessModelPage() {
         </div>
 
         {/* Milestones chart & table */}
-        <div className="xl:col-span-7 rounded-xl border border-[#1C2942] bg-[#0B1222] p-5 flex flex-col justify-between space-y-5">
+        <div className="xl:col-span-7 rounded-xl border border-[#353B46] bg-[#20242D] p-5 flex flex-col justify-between space-y-5">
           <div>
-            <div className="pb-4 border-b border-[#17233A]">
+            <div className="pb-4 border-b border-[#2E3440]">
               <h2 className="text-[15px] font-semibold text-white">
                 Illustrative Monthly Revenue Milestones
               </h2>
@@ -462,7 +462,7 @@ export function BusinessModelPage() {
                   <Tooltip
                     contentStyle={{
                       backgroundColor: '#0E172A',
-                      border: '1px solid #243452',
+                      border: '1px solid #3F4654',
                       borderRadius: '8px',
                       fontSize: '12px',
                       color: '#F1F5F9',
@@ -476,22 +476,22 @@ export function BusinessModelPage() {
             </div>
           </div>
 
-          <div className="overflow-x-auto border-t border-[#17233A] pt-2">
+          <div className="overflow-x-auto border-t border-[#2E3440] pt-2">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-[#17233A] text-xs font-medium text-slate-400">
+                <tr className="border-b border-[#2E3440] text-xs font-medium text-slate-400">
                   <th className="py-2.5 px-3">Customer milestone</th>
                   <th className="py-2.5 px-3 text-right">Monthly revenue</th>
                   <th className="py-2.5 px-3 text-right">Annualised revenue</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#17233A] text-[13px] font-mono tabular-nums">
+              <tbody className="divide-y divide-[#2E3440] text-[13px] font-mono tabular-nums">
                 {milestones.map((row) => (
                   <tr
                     key={row.count}
                     onClick={() => setCustomers(row.count)}
                     className={`cursor-pointer transition-colors ${
-                      row.count === customers ? 'bg-[#13203A] text-white' : 'hover:bg-[#10192D]/80 text-slate-300'
+                      row.count === customers ? 'bg-[#282D38] text-white' : 'hover:bg-[#252A35]/80 text-slate-300'
                     }`}
                   >
                     <td className="py-2.5 px-3 font-sans font-medium">{row.label}</td>
@@ -506,12 +506,12 @@ export function BusinessModelPage() {
       </section>
 
       {/* Collapsible Rough Cost & Net Margin Estimator */}
-      <section className="rounded-xl border border-[#1C2942] bg-[#0B1222] overflow-hidden">
+      <section className="rounded-xl border border-[#353B46] bg-[#20242D] overflow-hidden">
         <button
           type="button"
           onClick={() => setEstimatorOpen((v) => !v)}
           aria-expanded={estimatorOpen}
-          className="w-full flex items-center justify-between gap-4 px-5 py-4 text-left hover:bg-[#10192D]/70 transition-colors"
+          className="w-full flex items-center justify-between gap-4 px-5 py-4 text-left hover:bg-[#252A35]/70 transition-colors"
         >
           <div className="flex items-start gap-3">
             <Calculator className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
@@ -532,7 +532,7 @@ export function BusinessModelPage() {
         </button>
 
         {estimatorOpen && (
-          <div className="px-5 pb-5 pt-4 border-t border-[#17233A] grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="px-5 pb-5 pt-4 border-t border-[#2E3440] grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-7 space-y-5">
               <div>
                 <div className="flex justify-between text-xs mb-1.5">
@@ -598,7 +598,7 @@ export function BusinessModelPage() {
               </div>
             </div>
 
-            <div className="lg:col-span-5 rounded-lg border border-[#1C2942] bg-[#080E1C] p-4 flex flex-col justify-between space-y-3">
+            <div className="lg:col-span-5 rounded-lg border border-[#353B46] bg-[#171A21] p-4 flex flex-col justify-between space-y-3">
               <div className="space-y-2.5 text-xs">
                 <div className="flex justify-between text-slate-300">
                   <span>Hypothetical gross revenue (ex-GST)</span>
@@ -616,7 +616,7 @@ export function BusinessModelPage() {
                   <span>Support &amp; marketing</span>
                   <span className="font-mono tabular-nums">-{formatINR(supportMarketingCost)}</span>
                 </div>
-                <div className="pt-2.5 border-t border-[#1C2942] flex justify-between text-sm font-semibold">
+                <div className="pt-2.5 border-t border-[#353B46] flex justify-between text-sm font-semibold">
                   <span className="text-white">Est. monthly net margin</span>
                   <span
                     className={`font-mono tabular-nums ${
@@ -628,7 +628,7 @@ export function BusinessModelPage() {
                 </div>
               </div>
 
-              <p className="text-[11px] text-slate-500 leading-relaxed pt-2 border-t border-[#17233A]">
+              <p className="text-[11px] text-slate-500 leading-relaxed pt-2 border-t border-[#2E3440]">
                 Rough illustrative estimate only—excludes team salaries, income taxes, refunds,
                 churn, and legal/compliance costs. Not guaranteed profit or financial advice.
               </p>

@@ -23,27 +23,27 @@ export function ToastStack({ toasts, onDismiss }: ToastStackProps) {
           ) : toast.tone === 'danger' ? (
             <ShieldAlert className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
           ) : (
-            <Info className="h-4 w-4 text-blue-400 shrink-0 mt-0.5" />
+            <Info className="h-4 w-4 text-[#5687ED] shrink-0 mt-0.5" />
           );
 
         return (
           <div
             key={toast.id}
             role="status"
-            className="pointer-events-auto flex items-start gap-3 rounded-lg border border-[#243452] bg-[#0E172A] px-4 py-3 text-slate-100 shadow-lg shadow-black/40"
+            className="pointer-events-auto flex items-start gap-3 rounded-xl border border-[#353B46] bg-[#20242D] px-4 py-3 text-[#E8ECF3] shadow-lg shadow-black/45"
           >
             {icon}
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium text-white leading-snug">{toast.title}</p>
+              <p className="text-sm font-medium text-[#E8ECF3] leading-snug">{toast.title}</p>
               {toast.description && (
-                <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">{toast.description}</p>
+                <p className="text-xs text-[#A9B1C0] mt-0.5 leading-relaxed">{toast.description}</p>
               )}
             </div>
             <button
               type="button"
               onClick={() => onDismiss(toast.id)}
               aria-label="Dismiss notification"
-              className="text-slate-400 hover:text-white transition-colors p-0.5 shrink-0"
+              className="text-[#8690A2] hover:text-[#E8ECF3] transition-colors p-0.5 shrink-0"
             >
               <X className="h-3.5 w-3.5" />
             </button>

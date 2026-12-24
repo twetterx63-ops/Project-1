@@ -22,13 +22,21 @@ import {
   LogIn,
   Trash2,
   GitBranch,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { AssessmentSeverity, PolicyAnalysisResult, ProviderId } from '../../types';
 import { EXAMPLE_PROMPTS } from '../../utils/policyEngine';
 import { providerDisplayName, providerShortName } from '../../utils/format';
+import { getPasteShortcutHint } from '../../utils/platform';
 import { authFetch } from '../../lib/firebase';
 import { ProviderMark } from '../ui/ProviderMark';
 import { SeverityIndicator } from '../ui/RiskIndicator';
+import {
+  computePromptFingerprint,
+  isPolicyResultStale,
+  shouldApplyAsyncResult,
+  shouldApplySaferRewrite,
+} from '../../shared/intelligence';
 
 interface PolicyIntelligencePageProps {
   history: PolicyAnalysisResult[];
@@ -97,6 +105,7 @@ type EnhancedResult = PolicyAnalysisResult & {
   geminiSummary?: string;
   aiConsentUsed?: boolean;
   promptStored?: boolean;
+  sourcePromptFingerprint?: string;
   findingClasses?: Record<string, string>;
   findingSources?: Record<string, 'deterministic' | 'gemini_contextual'>;
 };
@@ -264,7 +273,7 @@ function createEmptyResult(provider: ProviderId, promptPreview: string): Enhance
     severity: 'Low',
     riskScore: 0,
     category: 'Ready to assess',
-    explanation: 'Click Analyse Policy Risks to run server-side deterministic assessment.',
+    explanation: 'Click Check Risks to run server-side deterministic assessment.',
     recommendedAction: 'Review flagged categories and official provider portals before deployment.',
     saferAlternative: promptPreview,
     conceptualDifferences: [],
@@ -332,9 +341,14 @@ export function PolicyIntelligencePage({
   const [compareMode, setCompareMode] = useState<'side-by-side' | 'stacked'>('side-by-side');
   const [copiedOriginal, setCopiedOriginal] = useState(false);
   const [copiedSafer, setCopiedSafer] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   const resultsRef = useRef<HTMLDivElement>(null);
-  const initialPreviewRanRef = useRef(false);
+  const assessmentRequestIdRef = useRef(0);
+  const saferRewriteRequestIdRef = useRef(0);
+  const hasUserInteractedRef = useRef(false);
 
   useEffect(() => {
     setAiConsent(aiConsentDefault);
@@ -342,11 +356,15 @@ export function PolicyIntelligencePage({
 
   useEffect(() => {
     if (prefillPrompt && prefillPrompt.trim()) {
+      hasUserInteractedRef.current = true;
       setPromptText(prefillPrompt);
       if (prefillProvider) {
         setProvider(prefillProvider);
       }
+      setSaferMeta(null);
       setApiError('');
+      // Clear any previous mismatched assessment so stale results are never shown for prefilled input
+      setResult(createEmptyResult(prefillProvider ?? provider, prefillPrompt));
       onClearPrefill?.();
       onNotify(
         'Prompt loaded from Studio',
@@ -354,7 +372,7 @@ export function PolicyIntelligencePage({
         'info'
       );
     }
-  }, [prefillPrompt, prefillProvider, onClearPrefill, onNotify]);
+  }, [prefillPrompt, prefillProvider, provider, onClearPrefill, onNotify]);
 
   const loadDbHistory = useCallback(async () => {
     if (!isAuthenticated) return;
@@ -370,9 +388,14 @@ export function PolicyIntelligencePage({
       const data = (await res.json()) as { assessments: ServerAssessment[] };
       const mapped = (data.assessments ?? []).map((item) => mapServerToResult(item, false));
       setDbHistory(mapped);
-      if (mapped.length > 0) {
-        setResult(mapped[0]);
-      }
+      // Do NOT blindly overwrite an active result or editor prompt with the newest saved record.
+      // Saved assessments remain accessible in Assessment History and only auto-load on fresh untouched view.
+      setResult((prev) => {
+        if (prev.id !== 'init-placeholder' || hasUserInteractedRef.current) {
+          return prev;
+        }
+        return mapped[0] ?? prev;
+      });
     } catch {
       setHistoryError('Network error while loading assessment history.');
     } finally {
@@ -386,28 +409,8 @@ export function PolicyIntelligencePage({
     } else {
       setDbHistory([]);
       setHistoryError('');
-      // Run one server-side deterministic preview on first mount in signed-out mode
-      if (!initialPreviewRanRef.current) {
-        initialPreviewRanRef.current = true;
-        void (async () => {
-          try {
-            const res = await fetch('/api/assessments/preview', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ provider: 'openai', promptText: initialPrompt }),
-            });
-            if (res.ok) {
-              const body = (await res.json()) as { preview: ServerAssessment };
-              const mapped = mapServerToResult(body.preview, true);
-              setResult(mapped);
-            }
-          } catch {
-            // Keep placeholder silently if offline on initial mount
-          }
-        })();
-      }
     }
-  }, [isAuthenticated, loadDbHistory, initialPrompt]);
+  }, [isAuthenticated, loadDbHistory]);
 
   useEffect(() => {
     setExpandedFindingIds(result.findings[0] ? [result.findings[0].id] : []);
@@ -431,6 +434,12 @@ export function PolicyIntelligencePage({
       return;
     }
 
+    hasUserInteractedRef.current = true;
+    const requestId = ++assessmentRequestIdRef.current;
+    // Invalidate any in-flight safer-prompt rewrite tied to an older assessment
+    saferRewriteRequestIdRef.current += 1;
+    const submittedFingerprint = computePromptFingerprint(trimmed);
+
     setApiError('');
     setSubmitting(true);
 
@@ -445,13 +454,17 @@ export function PolicyIntelligencePage({
           }),
         });
         const body = await res.json().catch(() => ({}));
+        if (!shouldApplyAsyncResult(assessmentRequestIdRef.current, requestId)) return;
         if (!res.ok) {
           const msg = body?.error || 'Server preview assessment failed. Please retry.';
           setApiError(msg);
           onNotify('Preview error', msg, 'danger');
           return;
         }
-        const mapped = mapServerToResult(body.preview as ServerAssessment, true);
+        const mapped: EnhancedResult = {
+          ...mapServerToResult(body.preview as ServerAssessment, true),
+          sourcePromptFingerprint: submittedFingerprint,
+        };
         setResult(mapped);
         onRecordAnalysis(mapped);
         const tone =
@@ -478,6 +491,7 @@ export function PolicyIntelligencePage({
         }),
       });
       const body = await res.json().catch(() => ({}));
+      if (!shouldApplyAsyncResult(assessmentRequestIdRef.current, requestId)) return;
       if (!res.ok) {
         const msg = body?.error || 'Assessment failed. Please check your input and retry.';
         setApiError(msg);
@@ -485,7 +499,10 @@ export function PolicyIntelligencePage({
         return;
       }
 
-      const mapped = mapServerToResult(body.assessment as ServerAssessment, false);
+      const mapped: EnhancedResult = {
+        ...mapServerToResult(body.assessment as ServerAssessment, false),
+        sourcePromptFingerprint: submittedFingerprint,
+      };
       setResult(mapped);
       setDbHistory((prev) => [mapped, ...prev.filter((item) => item.id !== mapped.id)]);
       onRefreshSession?.();
@@ -506,35 +523,43 @@ export function PolicyIntelligencePage({
         tone
       );
     } catch (err) {
+      if (!shouldApplyAsyncResult(assessmentRequestIdRef.current, requestId)) return;
       const msg = err instanceof Error ? err.message : 'Network error during assessment.';
       setApiError(msg);
       onNotify('Assessment error', msg, 'danger');
     } finally {
-      setSubmitting(false);
+      if (shouldApplyAsyncResult(assessmentRequestIdRef.current, requestId)) {
+        setSubmitting(false);
+      }
     }
   };
 
   const handleSelectTemplate = (example: (typeof EXAMPLE_PROMPTS)[number]) => {
+    hasUserInteractedRef.current = true;
     setProvider(example.provider);
     setPromptText(example.prompt);
+    setSaferMeta(null);
     if (!isAuthenticated) {
       void runAssessment(example.provider, example.prompt, {
         notifyLabel: `Loaded "${example.pillLabel}" (${example.label})`,
       });
     } else {
+      // Clear mismatched prior assessment so the template never pairs with another prompt's result
+      setResult(createEmptyResult(example.provider, example.prompt));
       onNotify(
         `Loaded template: ${example.pillLabel}`,
-        'Review consent settings, then click Analyse Policy Risks to save to your workspace.',
+        'Review consent settings, then click Check Risks to save to your workspace.',
         'info'
       );
     }
   };
 
   const handlePaste = async () => {
+    const pasteHint = getPasteShortcutHint();
     if (!navigator.clipboard || !navigator.clipboard.readText) {
       onNotify(
         'Paste directly into editor',
-        'Clipboard read is restricted in this browser view. Press Ctrl+V / Cmd+V in the prompt box.',
+        `Clipboard read is restricted in this browser view. Press ${pasteHint} in the prompt box.`,
         'info'
       );
       return;
@@ -550,7 +575,7 @@ export function PolicyIntelligencePage({
     } catch {
       onNotify(
         'Clipboard access blocked',
-        'Click inside the prompt box and press Ctrl+V / Cmd+V to paste.',
+        `Click inside the prompt box and press ${pasteHint} to paste.`,
         'info'
       );
     }
@@ -573,8 +598,10 @@ export function PolicyIntelligencePage({
 
   const handleReassessSafer = () => {
     const revised = result.saferAlternative;
+    const matchingProvider = result.provider;
+    setProvider(matchingProvider);
     setPromptText(revised);
-    void runAssessment(provider, revised, {
+    void runAssessment(matchingProvider, revised, {
       notifyLabel: 'Reassessed safer prompt',
       parentAssessmentId: isAuthenticated ? result.dbId ?? null : null,
     });
@@ -599,11 +626,15 @@ export function PolicyIntelligencePage({
       return;
     }
 
+    const targetDbId = result.dbId;
+    const targetResultId = result.id;
+    const rewriteRequestId = ++saferRewriteRequestIdRef.current;
+
     setGeneratingSafer(true);
     setApiError('');
     try {
       const trimmedEditor = promptText.trim();
-      const res = await authFetch(`/api/assessments/${result.dbId}/safer-prompt`, {
+      const res = await authFetch(`/api/assessments/${targetDbId}/safer-prompt`, {
         method: 'POST',
         body: JSON.stringify({
           aiConsent: true,
@@ -612,6 +643,7 @@ export function PolicyIntelligencePage({
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (saferRewriteRequestIdRef.current !== rewriteRequestId) return;
         const msg = body?.error || 'Could not generate AI safer prompt.';
         setApiError(msg);
         onNotify('Rewrite failed', msg, 'danger');
@@ -619,26 +651,44 @@ export function PolicyIntelligencePage({
       }
 
       const updatedAlt = body.saferAlternative as string;
-      setResult((prev) => ({ ...prev, saferAlternative: updatedAlt }));
+      // Update the specific history row regardless, but only mutate active result if it still matches
       setDbHistory((prev) =>
-        prev.map((item) => (item.id === result.id ? { ...item, saferAlternative: updatedAlt } : item))
+        prev.map((item) => (item.id === targetResultId ? { ...item, saferAlternative: updatedAlt } : item))
       );
-      setSaferMeta({
-        explanation: body.explanation ?? '',
-        keyChanges: Array.isArray(body.keyChanges) ? body.keyChanges : [],
-        engineUsed: body.engineUsed ?? 'gemini',
+      setResult((prev) => {
+        if (
+          !shouldApplySaferRewrite({
+            targetDbId,
+            currentDbId: prev.dbId,
+            targetRequestId: rewriteRequestId,
+            currentRequestId: saferRewriteRequestIdRef.current,
+          })
+        ) {
+          return prev;
+        }
+        return { ...prev, saferAlternative: updatedAlt };
       });
-      onNotify(
-        'Safer prompt refined',
-        'Generated via consent-gated Gemini rewriting. Review carefully before use.',
-        'success'
-      );
+      if (saferRewriteRequestIdRef.current === rewriteRequestId) {
+        setSaferMeta({
+          explanation: body.explanation ?? '',
+          keyChanges: Array.isArray(body.keyChanges) ? body.keyChanges : [],
+          engineUsed: body.engineUsed ?? 'gemini',
+        });
+        onNotify(
+          'Safer prompt refined',
+          'Generated via consent-gated Gemini rewriting. Review carefully before use.',
+          'success'
+        );
+      }
     } catch (err) {
+      if (saferRewriteRequestIdRef.current !== rewriteRequestId) return;
       const msg = err instanceof Error ? err.message : 'Network error generating safer prompt.';
       setApiError(msg);
       onNotify('Rewrite failed', msg, 'danger');
     } finally {
-      setGeneratingSafer(false);
+      if (saferRewriteRequestIdRef.current === rewriteRequestId) {
+        setGeneratingSafer(false);
+      }
     }
   };
 
@@ -662,7 +712,7 @@ export function PolicyIntelligencePage({
         }
         return remaining;
       });
-      onNotify('Assessment deleted', 'Removed from your private PostgreSQL workspace.', 'info');
+      onNotify('Assessment deleted', 'Removed from your private workspace.', 'info');
     } catch {
       setHistoryError('Network error while deleting assessment.');
     } finally {
@@ -677,11 +727,32 @@ export function PolicyIntelligencePage({
   };
 
   const handleViewHistoryItem = (item: EnhancedResult) => {
+    hasUserInteractedRef.current = true;
+    saferRewriteRequestIdRef.current += 1;
     setProvider(item.provider);
-    setPromptText(item.prompt);
+    if (item.promptStored !== false) {
+      setPromptText(item.prompt);
+    }
     setResult(item);
+    setSaferMeta(null);
     resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
+
+  const isResultStale = isPolicyResultStale({
+    resultId: result.id,
+    resultPrompt: result.prompt,
+    resultProvider: result.provider,
+    resultPromptStored: result.promptStored,
+    sourcePromptFingerprint: result.sourcePromptFingerprint,
+    editorPrompt: promptText,
+    editorProvider: provider,
+  });
+
+  useEffect(() => {
+    if (isResultStale && saferMeta) {
+      setSaferMeta(null);
+    }
+  }, [isResultStale, saferMeta]);
 
   const radius = 28;
   const circumference = 2 * Math.PI * radius;
@@ -700,7 +771,7 @@ export function PolicyIntelligencePage({
                 onClick={onNavigateHome}
                 className="hover:text-white transition-colors"
               >
-                PolicyGuard
+                Project 1
               </button>
               <span aria-hidden="true" className="text-slate-600">
                 /
@@ -709,46 +780,46 @@ export function PolicyIntelligencePage({
             </nav>
 
             <div className="flex flex-wrap items-center gap-3">
-              <h1 className="text-2xl sm:text-[28px] font-semibold tracking-tight text-white">
+              <h1 className="text-2xl sm:text-[28px] font-semibold tracking-tight text-[#E8ECF3]">
                 Policy Intelligence
               </h1>
               {isAuthenticated ? (
-                <span className="inline-flex items-center px-2 py-0.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 text-[11px] font-semibold tracking-wide text-emerald-300">
-                  LIVE WORKSPACE
+                <span className="inline-flex items-center px-2 py-0.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 text-[11px] font-medium text-emerald-300">
+                  Signed in
                 </span>
               ) : (
-                <span className="inline-flex items-center px-2 py-0.5 rounded-md border border-amber-500/40 bg-amber-500/10 text-[11px] font-semibold tracking-wide text-amber-300">
-                  DEMO MODE
+                <span className="inline-flex items-center px-2 py-0.5 rounded-md border border-[#353B46] bg-[#20242D] text-[11px] font-medium text-[#A9B1C0]">
+                  Preview
                 </span>
               )}
             </div>
 
-            <p className="text-sm text-slate-400 max-w-2xl">
+            <p className="text-sm text-[#A9B1C0] max-w-2xl">
               Assess AI prompts and workflows with deterministic rules across 12 risk categories and
               optional, consent-gated contextual AI review.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-400 shrink-0">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[#A9B1C0] shrink-0">
             {isAuthenticated && assessmentsUsed !== undefined && monthlyAssessmentLimit !== undefined && (
               <>
                 <div>
-                  <span className="text-slate-500 capitalize">{planTier || 'Starter'} quota</span>
-                  <p className="font-mono tabular-nums text-slate-200 mt-0.5">
+                  <span className="text-[#8690A2] capitalize">{planTier || 'Starter'} quota</span>
+                  <p className="font-mono tabular-nums text-[#E8ECF3] mt-0.5">
                     {assessmentsUsed} / {monthlyAssessmentLimit} used
                   </p>
                 </div>
-                <div className="h-7 w-px bg-[#1C2942] hidden sm:block" aria-hidden="true" />
+                <div className="h-7 w-px bg-[#353B46] hidden sm:block" aria-hidden="true" />
               </>
             )}
             <div>
-              <span className="text-slate-500">Selected provider</span>
-              <p className="text-slate-200 font-medium mt-0.5">{providerDisplayName(provider)}</p>
+              <span className="text-[#8690A2]">Selected provider</span>
+              <p className="text-[#E8ECF3] font-medium mt-0.5">{providerDisplayName(provider)}</p>
             </div>
-            <div className="h-7 w-px bg-[#1C2942] hidden sm:block" aria-hidden="true" />
+            <div className="h-7 w-px bg-[#353B46] hidden sm:block" aria-hidden="true" />
             <div>
-              <span className="text-slate-500">Last assessment</span>
-              <p className="font-mono tabular-nums text-slate-200 mt-0.5">
+              <span className="text-[#8690A2]">Last assessment</span>
+              <p className="font-mono tabular-nums text-[#E8ECF3] mt-0.5">
                 {result.dateLabel} · {result.timestamp}
               </p>
             </div>
@@ -756,13 +827,13 @@ export function PolicyIntelligencePage({
         </div>
 
         {/* Transparency banner */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-[#1C2942] bg-[#0B1222] px-4 py-2.5 text-xs text-slate-300 leading-relaxed">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-[#353B46] bg-[#20242D] px-4 py-2.5 text-xs text-[#A9B1C0] leading-relaxed">
           <div className="flex items-start gap-2.5">
-            <Info className="h-4 w-4 text-blue-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <Info className="h-4 w-4 text-[#5687ED] shrink-0 mt-0.5" aria-hidden="true" />
             <p>
               {isAuthenticated
-                ? 'Assessments are saved to your private PostgreSQL workspace. External Gemini review only runs when you explicitly check consent below. Risk scores are internal guidance—never ban or enforcement probabilities.'
-                : 'Preview mode runs deterministic rules on the server without saving to a database or calling Gemini. Sign in to persist history and enable optional consent-gated Gemini review.'}
+                ? 'Assessments are saved to your private workspace. External AI review only runs when you explicitly check consent below. Risk scores are internal guidance—never ban or enforcement probabilities.'
+                : 'Preview runs deterministic rules on the server without saving history or calling external AI. Sign in to save assessments and enable optional consent-gated review.'}
             </p>
           </div>
           {!isAuthenticated && onOpenAuth && (
@@ -788,18 +859,18 @@ export function PolicyIntelligencePage({
               type="button"
               onClick={() => setProvider(p.id)}
               aria-pressed={selected}
-              className={`group text-left rounded-xl border p-4 transition-colors flex items-start justify-between gap-3 ${
+              className={`group text-left rounded-xl border p-4 transition-colors flex items-start justify-between gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5687ED] ${
                 selected
-                  ? 'border-blue-500/75 bg-[#0F1C36]'
-                  : 'border-[#1C2942] bg-[#0B1222] hover:bg-[#10192D] hover:border-[#2A3C5E]'
+                  ? 'border-[#5687ED]/70 bg-[#262E3D]'
+                  : 'border-[#353B46] bg-[#20242D] hover:bg-[#252A35] hover:border-[#474F5E]'
               }`}
             >
               <div className="flex items-start gap-3 min-w-0">
                 <div
                   className={`h-9 w-9 rounded-lg border flex items-center justify-center shrink-0 ${
                     selected
-                      ? 'border-blue-500/40 bg-[#081226]'
-                      : 'border-[#1C2942] bg-[#080E1C]'
+                      ? 'border-[#5687ED]/40 bg-[#171A21]'
+                      : 'border-[#353B46] bg-[#171A21]'
                   }`}
                 >
                   <ProviderMark id={p.id} className="h-4.5 w-4.5" />
@@ -832,9 +903,9 @@ export function PolicyIntelligencePage({
         {/* LEFT: Prompt Assessment Workspace */}
         <section
           aria-label="Prompt editor"
-          className="xl:col-span-6 rounded-xl border border-[#1C2942] bg-[#0B1222] flex flex-col"
+          className="xl:col-span-6 rounded-xl border border-[#353B46] bg-[#20242D] flex flex-col"
         >
-          <div className="px-5 py-4 border-b border-[#17233A] flex flex-wrap items-center justify-between gap-2">
+          <div className="px-5 py-4 border-b border-[#2E3440] flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-[15px] font-semibold text-white">Prompt Assessment Editor</h2>
               <p className="text-xs text-slate-400 mt-0.5">
@@ -851,42 +922,17 @@ export function PolicyIntelligencePage({
           </div>
 
           <div className="p-5 space-y-4">
-            {/* Quick Sample Template Pills */}
-            <div className="space-y-2">
-              <p className="text-xs font-medium text-slate-300">Sample scenario templates</p>
-              <div className="flex flex-wrap gap-1.5" role="group" aria-label="Sample scenario templates">
-                {EXAMPLE_PROMPTS.map((ex) => {
-                  const active = promptText.trim() === ex.prompt.trim();
-                  return (
-                    <button
-                      key={ex.id}
-                      type="button"
-                      onClick={() => handleSelectTemplate(ex)}
-                      title={`${ex.label} (${providerDisplayName(ex.provider)})`}
-                      className={`px-2.5 py-1.5 rounded-md text-[11.5px] font-medium border transition-colors whitespace-nowrap ${
-                        active
-                          ? 'border-violet-500/70 bg-violet-500/15 text-violet-200'
-                          : 'border-[#243452] bg-[#080E1C] text-slate-300 hover:border-blue-500/50 hover:text-white'
-                      }`}
-                    >
-                      {ex.pillLabel}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
             {/* Editor Toolbar + Textarea */}
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <label htmlFor="pg-assessment-editor" className="text-xs font-medium text-slate-300">
+                <label htmlFor="pg-assessment-editor" className="text-xs font-medium text-[#E8ECF3]">
                   Prompt or workflow description
                 </label>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={handlePaste}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#1C2942] bg-[#080E1C] hover:bg-[#10192D] text-xs font-medium text-slate-300 hover:text-white transition-colors"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#353B46] bg-[#171A21] hover:bg-[#252A35] text-xs font-medium text-[#C5CCD8] hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5687ED]"
                   >
                     <ClipboardPaste className="h-3.5 w-3.5" aria-hidden="true" />
                     Paste
@@ -894,7 +940,7 @@ export function PolicyIntelligencePage({
                   <button
                     type="button"
                     onClick={() => setPromptText('')}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#1C2942] bg-[#080E1C] hover:bg-[#10192D] text-xs font-medium text-slate-300 hover:text-white transition-colors"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[#353B46] bg-[#171A21] hover:bg-[#252A35] text-xs font-medium text-[#C5CCD8] hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5687ED]"
                   >
                     <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                     Clear
@@ -909,32 +955,9 @@ export function PolicyIntelligencePage({
                 value={promptText}
                 onChange={(e) => setPromptText(e.target.value)}
                 placeholder="Paste a prompt or describe an AI workflow (do not enter real passwords, API keys, or customer personal data)..."
-                className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] px-4 py-3.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none leading-relaxed resize-y"
+                className="w-full rounded-lg border border-[#353B46] bg-[#101217] px-4 py-3.5 text-sm text-[#E8ECF3] placeholder:text-[#8690A2] focus:border-[#5687ED] focus:outline-none leading-relaxed resize-y"
               />
             </div>
-
-            {/* Explicit Consent Toggle for Gemini Contextual Analysis */}
-            {isAuthenticated && (
-              <label className="flex items-start gap-3 rounded-lg border border-[#1C2942] bg-[#080E1C] px-3.5 py-3 cursor-pointer hover:border-violet-500/50 transition-colors">
-                <input
-                  type="checkbox"
-                  checked={aiConsent}
-                  onChange={(e) => setAiConsent(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-[#2A3C5E] bg-[#060B16] text-violet-500 focus:ring-violet-500"
-                />
-                <div className="space-y-0.5 text-xs">
-                  <span className="font-medium text-slate-100 flex items-center gap-1.5">
-                    <Sparkles className="h-3.5 w-3.5 text-violet-400" />
-                    Allow optional Gemini contextual analysis
-                  </span>
-                  <p className="text-slate-400 leading-relaxed">
-                    When checked, this prompt is sent via our secure server to Google Gemini for
-                    contextual review and safer rewriting suggestions. Leave unchecked to run
-                    deterministic rules only.
-                  </p>
-                </div>
-              </label>
-            )}
 
             {apiError && (
               <div className="flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-950/20 px-3.5 py-2.5 text-xs text-red-200 leading-relaxed">
@@ -943,56 +966,124 @@ export function PolicyIntelligencePage({
               </div>
             )}
 
-            {/* Actions */}
+            {/* Primary Actions */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
               <div className="flex items-center gap-2">
-                <label htmlFor="pg-inline-provider" className="text-xs text-slate-400 whitespace-nowrap">
-                  Provider:
-                </label>
-                <select
-                  id="pg-inline-provider"
-                  value={provider}
-                  onChange={(e) => setProvider(e.target.value as ProviderId)}
-                  className="rounded-lg border border-[#1C2942] bg-[#060B16] px-2.5 py-2 text-xs font-medium text-slate-200 focus:border-blue-500 focus:outline-none"
+                <button
+                  type="button"
+                  onClick={() => setAdvancedOpen((v) => !v)}
+                  aria-expanded={advancedOpen}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#353B46] bg-[#171A21] hover:bg-[#252A35] text-xs font-medium text-[#C5CCD8] hover:text-[#E8ECF3] transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5687ED]"
                 >
-                  {PROVIDERS.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.label}
-                    </option>
-                  ))}
-                </select>
+                  <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{advancedOpen ? 'Hide options' : 'Advanced & samples'}</span>
+                  {advancedOpen ? (
+                    <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                </button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPromptText(SAFE_SAMPLE);
-                    if (!isAuthenticated) {
-                      void runAssessment(provider, SAFE_SAMPLE, {
-                        notifyLabel: 'Loaded low-risk sample',
-                      });
-                    }
-                  }}
-                  className="px-3.5 py-2.5 rounded-lg border border-[#1C2942] bg-[#080E1C] hover:bg-[#10192D] text-xs font-medium text-slate-300 hover:text-white transition-colors whitespace-nowrap"
-                >
-                  Safe example
-                </button>
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => void runAssessment(provider, promptText)}
-                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-sm font-medium text-white transition-colors whitespace-nowrap"
-                >
-                  {submitting ? (
-                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-                  )}
-                  <span>{submitting ? 'Analysing...' : 'Analyse Policy Risks'}</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void runAssessment(provider, promptText)}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#3B6CD4] hover:bg-[#4778DF] disabled:opacity-55 text-sm font-medium text-white transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5687ED]"
+              >
+                {submitting ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                )}
+                <span>{submitting ? 'Checking...' : 'Check Risks'}</span>
+              </button>
             </div>
+
+            {/* Expandable Advanced Options & Sample Scenarios */}
+            {advancedOpen && (
+              <div className="rounded-lg border border-[#353B46] bg-[#171A21] p-4 space-y-4">
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-medium text-[#E8ECF3]">Sample scenario templates</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPromptText(SAFE_SAMPLE);
+                        if (!isAuthenticated) {
+                          void runAssessment(provider, SAFE_SAMPLE, {
+                            notifyLabel: 'Loaded low-risk sample',
+                          });
+                        }
+                      }}
+                      className="text-xs font-medium text-[#5687ED] hover:text-[#7BA3F2] transition-colors whitespace-nowrap"
+                    >
+                      Load low-risk sample
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5" role="group" aria-label="Sample scenario templates">
+                    {EXAMPLE_PROMPTS.map((ex) => {
+                      const active = promptText.trim() === ex.prompt.trim();
+                      return (
+                        <button
+                          key={ex.id}
+                          type="button"
+                          onClick={() => handleSelectTemplate(ex)}
+                          title={`${ex.label} (${providerDisplayName(ex.provider)})`}
+                          className={`px-2.5 py-1.5 rounded-md text-[11.5px] font-medium border transition-colors whitespace-nowrap ${
+                            active
+                              ? 'border-[#5687ED]/70 bg-[#5687ED]/15 text-[#E8ECF3]'
+                              : 'border-[#3F4654] bg-[#20242D] text-[#C5CCD8] hover:border-[#5687ED]/50 hover:text-white'
+                          }`}
+                        >
+                          {ex.pillLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {isAuthenticated && (
+                  <label className="flex items-start gap-3 rounded-lg border border-[#353B46] bg-[#20242D] px-3.5 py-3 cursor-pointer hover:border-[#5687ED]/50 transition-colors">
+                    <input
+                      type="checkbox"
+                      checked={aiConsent}
+                      onChange={(e) => setAiConsent(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-[#3F4654] bg-[#101217] accent-[#5687ED]"
+                    />
+                    <div className="space-y-0.5 text-xs">
+                      <span className="font-medium text-[#E8ECF3] flex items-center gap-1.5">
+                        <Sparkles className="h-3.5 w-3.5 text-[#5687ED]" aria-hidden="true" />
+                        Allow optional Gemini contextual analysis
+                      </span>
+                      <p className="text-[#A9B1C0] leading-relaxed">
+                        When checked, this prompt is sent via our secure server to Google Gemini for
+                        contextual review and safer rewriting suggestions. Leave unchecked to run
+                        deterministic rules only.
+                      </p>
+                    </div>
+                  </label>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#2E3440]">
+                  <label htmlFor="pg-inline-provider" className="text-xs text-[#A9B1C0] whitespace-nowrap">
+                    Target platform override:
+                  </label>
+                  <select
+                    id="pg-inline-provider"
+                    value={provider}
+                    onChange={(e) => setProvider(e.target.value as ProviderId)}
+                    className="rounded-lg border border-[#353B46] bg-[#101217] px-2.5 py-1.5 text-xs font-medium text-[#E8ECF3] focus:border-[#5687ED] focus:outline-none"
+                  >
+                    {PROVIDERS.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
           </div>
         </section>
 
@@ -1000,9 +1091,47 @@ export function PolicyIntelligencePage({
         <section
           ref={resultsRef}
           aria-label="Assessment results"
-          className="xl:col-span-6 rounded-xl border border-[#1C2942] bg-[#0B1222] overflow-hidden flex flex-col"
+          className="xl:col-span-6 rounded-xl border border-[#353B46] bg-[#20242D] overflow-hidden flex flex-col"
         >
-          <div className="p-5 border-b border-[#17233A] space-y-4">
+          {result.id === 'init-placeholder' ? (
+            <div className="p-8 sm:p-10 text-center space-y-3 flex-1 flex flex-col items-center justify-center min-h-[280px]">
+              <div className="h-11 w-11 rounded-xl border border-[#353B46] bg-[#171A21] flex items-center justify-center">
+                <ShieldCheck className="h-5 w-5 text-[#5687ED]" aria-hidden="true" />
+              </div>
+              <h2 className="text-[16px] font-semibold text-[#E8ECF3]">
+                No assessment run yet
+              </h2>
+              <p className="text-[13px] text-[#A9B1C0] max-w-sm leading-relaxed">
+                Select a target platform and click <strong className="text-[#E8ECF3] font-medium">Check Risks</strong> to evaluate your prompt using deterministic rules across 12 risk categories.
+              </p>
+              <p className="text-[12px] text-[#8690A2]">
+                {isAuthenticated
+                  ? 'Saved assessments appear in Assessment History below.'
+                  : 'Preview results are labelled clearly and are not saved to an account.'}
+              </p>
+            </div>
+          ) : (
+            <>
+          {isResultStale && (
+            <div
+              role="status"
+              className="mx-5 mt-5 rounded-lg border border-amber-500/40 bg-amber-950/25 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-amber-200"
+            >
+              <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="leading-relaxed">
+                <p className="font-semibold text-amber-100">Outdated assessment result</p>
+                <p>
+                  This result was evaluated for{' '}
+                  <strong className="text-amber-100">{providerDisplayName(result.provider)}</strong>
+                  {result.promptStored === false
+                    ? ' (metadata-only saved prompt).'
+                    : ' and a different prompt than what is currently in the editor.'}{' '}
+                  Click <strong className="text-amber-100">Check Risks</strong> to evaluate your current editor input.
+                </p>
+              </div>
+            </div>
+          )}
+          <div className="p-5 border-b border-[#2E3440] space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-center gap-4 min-w-0">
                 <div className="relative h-16 w-16 shrink-0" aria-hidden="true">
@@ -1050,6 +1179,11 @@ export function PolicyIntelligencePage({
                         {result.engineMode === 'deterministic_plus_gemini'
                           ? 'Rules + Gemini Review'
                           : 'Deterministic Rules'}
+                      </span>
+                    )}
+                    {!isAuthenticated && (
+                      <span className="text-[11px] font-medium text-amber-200 border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 rounded-md">
+                        Preview · Not saved
                       </span>
                     )}
                     {result.revisionNumber && result.revisionNumber > 1 && (
@@ -1158,7 +1292,7 @@ export function PolicyIntelligencePage({
                                 : 'Deterministic Rule'}
                             </span>
                             {findingClass && (
-                              <span className="text-[11px] font-medium text-slate-200 px-1.5 py-0.5 rounded bg-[#080E1C] border border-[#1C2942]">
+                              <span className="text-[11px] font-medium text-slate-200 px-1.5 py-0.5 rounded bg-[#171A21] border border-[#353B46]">
                                 {FINDING_CLASS_LABELS[findingClass] ?? findingClass}
                               </span>
                             )}
@@ -1185,12 +1319,12 @@ export function PolicyIntelligencePage({
                       </button>
 
                       {isOpen && (
-                        <div className="px-4 pb-4 pt-3 border-t border-[#1C2942]/80 space-y-3 text-xs">
+                        <div className="px-4 pb-4 pt-3 border-t border-[#353B46]/80 space-y-3 text-xs">
                           <div>
                             <p className="text-slate-400 font-medium mb-1">
                               Matched text / evidence ({finding.patternLabel})
                             </p>
-                            <code className="block rounded-md bg-[#060B16] border border-[#1C2942] px-3 py-2 font-mono text-[12px] text-slate-100 break-all">
+                            <code className="block rounded-md bg-[#101217] border border-[#353B46] px-3 py-2 font-mono text-[12px] text-slate-100 break-all">
                               {finding.matchedText}
                             </code>
                           </div>
@@ -1212,7 +1346,7 @@ export function PolicyIntelligencePage({
                             </div>
                           </div>
 
-                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#1C2942]/60">
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#353B46]/60">
                             <span className="text-slate-400">
                               Category:{' '}
                               <span className="text-slate-200">{finding.policyTopic}</span>
@@ -1235,15 +1369,18 @@ export function PolicyIntelligencePage({
               </div>
             )}
           </div>
+            </>
+          )}
         </section>
       </div>
 
-      {/* 5. SAFER ALTERNATIVE WORKSPACE */}
+      {/* 5. SAFER ALTERNATIVE WORKSPACE (shown once a genuine result or preview exists) */}
+      {result.id !== 'init-placeholder' && (
       <section
         aria-label="Safer alternative workspace"
-        className="rounded-xl border border-[#1C2942] bg-[#0B1222] overflow-hidden"
+        className="rounded-xl border border-[#353B46] bg-[#20242D] overflow-hidden"
       >
-        <div className="px-5 py-4 border-b border-[#17233A] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="px-5 py-4 border-b border-[#2E3440] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
             <h2 className="text-[15px] font-semibold text-white">Safer Prompt Assistant</h2>
             <p className="text-xs text-slate-400 mt-0.5">
@@ -1257,7 +1394,7 @@ export function PolicyIntelligencePage({
               onClick={() =>
                 setCompareMode((m) => (m === 'side-by-side' ? 'stacked' : 'side-by-side'))
               }
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#1C2942] bg-[#080E1C] hover:bg-[#10192D] text-xs font-medium text-slate-200 transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#353B46] bg-[#171A21] hover:bg-[#252A35] text-xs font-medium text-slate-200 transition-colors whitespace-nowrap"
             >
               {compareMode === 'side-by-side' ? (
                 <AlignLeft className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1271,11 +1408,13 @@ export function PolicyIntelligencePage({
               <button
                 type="button"
                 onClick={() => void handleGenerateAiSaferPrompt()}
-                disabled={generatingSafer || submitting || !aiConsent}
+                disabled={generatingSafer || submitting || !aiConsent || isResultStale}
                 title={
-                  aiConsent
-                    ? 'Generate an AI-refined safer prompt with Gemini'
-                    : 'Enable Gemini consent in the editor to unlock AI rewriting'
+                  isResultStale
+                    ? 'Run Check Risks for the current editor prompt before generating a rewrite'
+                    : aiConsent
+                      ? 'Generate an AI-refined safer prompt with Gemini'
+                      : 'Enable Gemini consent in the editor to unlock AI rewriting'
                 }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-violet-500/45 bg-violet-950/30 hover:bg-violet-900/40 disabled:opacity-45 disabled:cursor-not-allowed text-xs font-medium text-violet-200 transition-colors whitespace-nowrap"
               >
@@ -1306,7 +1445,7 @@ export function PolicyIntelligencePage({
               compareMode === 'side-by-side' ? 'lg:grid-cols-2' : ''
             } gap-4`}
           >
-            <div className="rounded-lg border border-[#1C2942] bg-[#060B16] p-4 flex flex-col justify-between gap-3">
+            <div className="rounded-lg border border-[#353B46] bg-[#101217] p-4 flex flex-col justify-between gap-3">
               <div>
                 <div className="flex items-center justify-between gap-2 mb-2">
                   <span className="text-xs font-medium text-slate-400">
@@ -1381,7 +1520,7 @@ export function PolicyIntelligencePage({
               <h3 className="text-xs font-semibold text-slate-300 mb-2.5">
                 Conceptual differences highlighted
               </h3>
-              <div className="divide-y divide-[#17233A] rounded-lg border border-[#1C2942] bg-[#080E1C] overflow-hidden">
+              <div className="divide-y divide-[#2E3440] rounded-lg border border-[#353B46] bg-[#171A21] overflow-hidden">
                 {result.conceptualDifferences.map((diff, idx) => (
                   <div
                     key={`${diff.area}-${idx}`}
@@ -1408,52 +1547,71 @@ export function PolicyIntelligencePage({
           </p>
         </div>
       </section>
+      )}
 
-      {/* 6 & 7. POLICY SOURCES + ASSESSMENT HISTORY */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+      {/* 6 & 7. EXPANDABLE POLICY SOURCES + ASSESSMENT HISTORY */}
+      <div className="space-y-4">
         <section
           aria-label="Policy sources and verification"
-          className="xl:col-span-5 rounded-xl border border-[#1C2942] bg-[#0B1222] overflow-hidden"
+          className="rounded-xl border border-[#353B46] bg-[#20242D] overflow-hidden"
         >
-          <div className="px-5 py-4 border-b border-[#17233A] flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <BookOpen className="h-4 w-4 text-violet-400 shrink-0" aria-hidden="true" />
-              <div>
-                <h2 className="text-[15px] font-semibold text-white">Policy Sources</h2>
-                <p className="text-xs text-slate-400 mt-0.5">
+          <button
+            type="button"
+            onClick={() => setSourcesOpen((v) => !v)}
+            aria-expanded={sourcesOpen}
+            className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-[#252A35] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#5687ED]"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <BookOpen className="h-4 w-4 text-[#5687ED] shrink-0" aria-hidden="true" />
+              <div className="min-w-0">
+                <h2 className="text-[15px] font-semibold text-[#E8ECF3]">
+                  Policy Sources ({result.topics.length})
+                </h2>
+                <p className="text-xs text-[#A9B1C0] mt-0.5">
                   Official portals for manual review — no live auto-sync
                 </p>
               </div>
             </div>
-            {onNavigateLibrary && (
-              <button
-                type="button"
-                onClick={onNavigateLibrary}
-                className="text-xs font-medium text-blue-400 hover:text-blue-300 whitespace-nowrap"
-              >
-                Open Library
-              </button>
-            )}
-          </div>
+            <div className="flex items-center gap-3 shrink-0">
+              {sourcesOpen ? (
+                <ChevronUp className="h-4 w-4 text-[#A9B1C0]" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="h-4 w-4 text-[#A9B1C0]" aria-hidden="true" />
+              )}
+            </div>
+          </button>
 
-          <div className="divide-y divide-[#17233A]">
+          {sourcesOpen && (
+          <div className="border-t border-[#2E3440]">
+            {onNavigateLibrary && (
+              <div className="px-5 py-2.5 bg-[#171A21] border-b border-[#2E3440] flex justify-end">
+                <button
+                  type="button"
+                  onClick={onNavigateLibrary}
+                  className="text-xs font-medium text-[#5687ED] hover:text-[#7BA3F2] whitespace-nowrap"
+                >
+                  Open Policy Library
+                </button>
+              </div>
+            )}
+            <div className="divide-y divide-[#2E3440]">
             {result.topics.map((topic) => (
               <div key={topic.officialPortalUrl + topic.topic} className="p-5 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-blue-300">
+                  <span className="text-xs font-medium text-[#5687ED]">
                     {providerDisplayName(result.provider)}
                   </span>
                   <span className="text-[11px] text-amber-300">{topic.verificationStatus}</span>
                 </div>
-                <h3 className="text-sm font-semibold text-white">{topic.topic}</h3>
-                <p className="text-xs text-slate-400 leading-relaxed">{topic.description}</p>
+                <h3 className="text-sm font-semibold text-[#E8ECF3]">{topic.topic}</h3>
+                <p className="text-xs text-[#A9B1C0] leading-relaxed">{topic.description}</p>
                 <div className="pt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="text-slate-500">{topic.lastVerifiedLabel}</span>
+                  <span className="text-[#8690A2]">{topic.lastVerifiedLabel}</span>
                   <a
                     href={topic.officialPortalUrl}
                     target="_blank"
                     rel="noreferrer noopener"
-                    className="inline-flex items-center gap-1 font-medium text-blue-400 hover:text-blue-300 transition-colors whitespace-nowrap"
+                    className="inline-flex items-center gap-1 font-medium text-[#5687ED] hover:text-[#7BA3F2] transition-colors whitespace-nowrap"
                   >
                     <span>{topic.officialPortalLabel}</span>
                     <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -1461,29 +1619,43 @@ export function PolicyIntelligencePage({
                 </div>
               </div>
             ))}
+            </div>
           </div>
+          )}
         </section>
 
         <section
           aria-label="Recent assessment history"
-          className="xl:col-span-7 rounded-xl border border-[#1C2942] bg-[#0B1222] overflow-hidden"
+          className="rounded-xl border border-[#353B46] bg-[#20242D] overflow-hidden"
         >
-          <div className="px-5 py-4 border-b border-[#17233A] flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <History className="h-4 w-4 text-blue-400 shrink-0" aria-hidden="true" />
-              <div>
-                <h2 className="text-[15px] font-semibold text-white">Assessment History</h2>
-                <p className="text-xs text-slate-400 mt-0.5">
+          <button
+            type="button"
+            onClick={() => setHistoryOpen((v) => !v)}
+            aria-expanded={historyOpen}
+            className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-[#252A35] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#5687ED]"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <History className="h-4 w-4 text-[#5687ED] shrink-0" aria-hidden="true" />
+              <div className="min-w-0">
+                <h2 className="text-[15px] font-semibold text-[#E8ECF3]">
+                  Assessment History ({loadingHistory ? '...' : displayedHistory.length})
+                </h2>
+                <p className="text-xs text-[#A9B1C0] mt-0.5">
                   {isAuthenticated
-                    ? 'Persisted to your private PostgreSQL workspace'
-                    : 'Local preview history (sign in to persist)'}
+                    ? 'Saved to your private workspace'
+                    : 'Session preview history only (sign in to persist)'}
                 </p>
               </div>
             </div>
-            <span className="font-mono text-xs tabular-nums text-slate-400">
-              {loadingHistory ? 'Loading...' : `${displayedHistory.length} total`}
-            </span>
-          </div>
+            {historyOpen ? (
+              <ChevronUp className="h-4 w-4 text-[#A9B1C0] shrink-0" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="h-4 w-4 text-[#A9B1C0] shrink-0" aria-hidden="true" />
+            )}
+          </button>
+
+          {historyOpen && (
+          <div className="border-t border-[#2E3440]">
 
           {historyError && (
             <div className="mx-5 mt-4 flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-950/20 px-3.5 py-2.5 text-xs text-red-200">
@@ -1505,7 +1677,7 @@ export function PolicyIntelligencePage({
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-[#17233A] text-xs font-medium text-slate-400">
+                  <tr className="border-b border-[#2E3440] text-xs font-medium text-slate-400">
                     <th className="py-3 px-5 whitespace-nowrap">Date &amp; time</th>
                     <th className="py-3 px-4 whitespace-nowrap">Provider</th>
                     <th className="py-3 px-4 whitespace-nowrap">Risk</th>
@@ -1513,7 +1685,7 @@ export function PolicyIntelligencePage({
                     <th className="py-3 px-5 text-right whitespace-nowrap">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#17233A] text-[13px]">
+                <tbody className="divide-y divide-[#2E3440] text-[13px]">
                   {displayedHistory.slice(0, 12).map((item) => {
                     const isCurrent = item.id === result.id;
                     const isDeleting = item.dbId !== undefined && deletingId === item.dbId;
@@ -1521,7 +1693,7 @@ export function PolicyIntelligencePage({
                       <tr
                         key={item.id}
                         className={`transition-colors ${
-                          isCurrent ? 'bg-[#111E37]' : 'hover:bg-[#10192D]/80'
+                          isCurrent ? 'bg-[#111E37]' : 'hover:bg-[#252A35]/80'
                         }`}
                       >
                         <td className="py-3 px-5 font-mono text-xs tabular-nums text-slate-300 whitespace-nowrap">
@@ -1575,6 +1747,8 @@ export function PolicyIntelligencePage({
                 </tbody>
               </table>
             </div>
+          )}
+          </div>
           )}
         </section>
       </div>

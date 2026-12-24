@@ -1,26 +1,25 @@
 import {
-  LayoutDashboard,
-  ShieldCheck,
-  BookOpen,
-  BarChart3,
-  Bot,
+  Plus,
+  Search,
   FolderKanban,
-  ScrollText,
-  Plug,
-  FileSpreadsheet,
+  BarChart3,
   Settings,
-  Presentation,
-  TrendingUp,
-  Sparkles,
+  History,
+  PanelLeftClose,
   X,
 } from 'lucide-react';
 import { PageId } from '../../types';
 import { Logo } from '../ui/Logo';
+import { getShortcutHint } from '../../utils/platform';
 import { AuthViewStatus, FEATURE_STATUS_MAP } from '../ui/FeatureStatus';
 
 interface SidebarProps {
   activePage: PageId;
   onSelectPage: (page: PageId) => void;
+  onNewChat: () => void;
+  onOpenQuickSearch: () => void;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   pendingReviews: number;
@@ -30,182 +29,181 @@ interface SidebarProps {
 interface NavItem {
   id: PageId;
   label: string;
-  icon: typeof LayoutDashboard;
+  icon: typeof FolderKanban;
 }
 
-interface NavGroup {
-  label: string;
-  items: NavItem[];
-}
-
-const NAV_GROUPS: NavGroup[] = [
-  {
-    label: 'INTELLIGENCE',
-    items: [
-      { id: 'overview', label: 'Personal AI Hub', icon: Sparkles },
-      { id: 'policy', label: 'Policy Intelligence', icon: ShieldCheck },
-      { id: 'analytics', label: 'Governance Analytics', icon: LayoutDashboard },
-      { id: 'library', label: 'Policy Library', icon: BookOpen },
-    ],
-  },
-  {
-    label: 'MONITORING',
-    items: [
-      { id: 'usage', label: 'AI Usage Intelligence', icon: BarChart3 },
-      { id: 'agents', label: 'Agent Governance', icon: Bot },
-      { id: 'logs', label: 'Activity Logs', icon: ScrollText },
-    ],
-  },
-  {
-    label: 'WORKSPACE',
-    items: [
-      { id: 'projects', label: 'Projects', icon: FolderKanban },
-      { id: 'integrations', label: 'Integrations', icon: Plug },
-      { id: 'reports', label: 'Reports', icon: FileSpreadsheet },
-      { id: 'settings', label: 'Settings', icon: Settings },
-    ],
-  },
-  {
-    label: 'RESOURCES',
-    items: [
-      { id: 'explain', label: 'Explain PolicyGuard', icon: Presentation },
-      { id: 'business', label: 'Business Model', icon: TrendingUp },
-    ],
-  },
+const PRIMARY_NAV: NavItem[] = [
+  { id: 'projects', label: 'Projects', icon: FolderKanban },
+  { id: 'prompt-history', label: 'History', icon: History },
+  { id: 'usage', label: 'AI Intelligence', icon: BarChart3 },
 ];
 
-function renderNavStatusTag(id: PageId) {
-  const status = FEATURE_STATUS_MAP[id].status;
-  if (status === 'beta') {
-    return (
-      <span
-        className="text-[10px] font-medium text-amber-400/90 shrink-0"
-        title={FEATURE_STATUS_MAP[id].detail}
-      >
-        Beta
-      </span>
-    );
-  }
-  if (status === 'coming-soon') {
-    return (
-      <span
-        className="text-[10px] font-medium text-slate-500 shrink-0"
-        title={FEATURE_STATUS_MAP[id].detail}
-      >
-        Soon
-      </span>
-    );
-  }
-  return null;
-}
+const ADVANCED_TOOL_PAGES: PageId[] = [
+  'prompt-intelligence',
+  'policy',
+  'library',
+  'agents',
+  'logs',
+  'integrations',
+  'reports',
+  'knowledge',
+  'analytics',
+  'explain',
+  'business',
+];
 
 export function Sidebar({
   activePage,
   onSelectPage,
+  onNewChat,
+  onOpenQuickSearch,
+  collapsed,
+  onToggleCollapse,
   mobileOpen,
   onCloseMobile,
   pendingReviews,
   authStatus,
 }: SidebarProps) {
+  const isAdvancedToolActive = ADVANCED_TOOL_PAGES.includes(activePage);
+
   const handleSelect = (id: PageId) => {
     onSelectPage(id);
     onCloseMobile();
   };
 
+  const handleNewChat = () => {
+    onNewChat();
+    onCloseMobile();
+  };
+
+  const renderItem = (item: NavItem, highlight = false) => {
+    const Icon = item.icon;
+    const isActive = activePage === item.id || highlight;
+    const meta = FEATURE_STATUS_MAP[item.id];
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => handleSelect(item.id)}
+        aria-current={activePage === item.id ? 'page' : undefined}
+        aria-label={meta.status === 'available' ? item.label : `${item.label} (${meta.label})`}
+        className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[14px] font-medium transition-colors whitespace-nowrap ${
+          isActive
+            ? 'bg-[#282D38] text-[#E8ECF3]'
+            : 'text-[#A9B1C0] hover:bg-[#20242D] hover:text-[#E8ECF3]'
+        }`}
+      >
+        <span className="flex items-center gap-2.5 min-w-0">
+          <Icon
+            className={`h-4 w-4 shrink-0 ${isActive ? 'text-[#5687ED]' : 'text-[#8690A2]'}`}
+            aria-hidden="true"
+          />
+          <span className="truncate">{item.label}</span>
+        </span>
+        {item.id === 'settings' && pendingReviews > 0 && (
+          <span
+            className="text-[12px] tabular-nums text-amber-300 shrink-0"
+            aria-label={`${pendingReviews} pending review`}
+          >
+            {pendingReviews}
+          </span>
+        )}
+      </button>
+    );
+  };
+
   const navContent = (
-    <div className="flex h-full flex-col bg-[#080E1C] border-r border-[#17233A]">
-      <div className="flex h-16 items-center justify-between px-5 border-b border-[#17233A] shrink-0">
+    <div className="flex h-full flex-col bg-[#171A21] border-r border-[#282D37]">
+      {/* Brand header */}
+      <div className="flex h-14 items-center justify-between px-4 shrink-0">
         <button
           type="button"
-          onClick={() => handleSelect('overview')}
-          className="text-left focus-visible:outline-blue-500 rounded-md"
-          aria-label="Go to PolicyGuard Overview"
+          onClick={handleNewChat}
+          className="text-left rounded-md px-1 py-0.5 hover:opacity-90 transition-opacity"
+          aria-label="Go to Project 1 Home"
         >
-          <Logo />
+          <Logo className="h-6 w-6" />
+        </button>
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          className="hidden lg:inline-flex items-center justify-center h-8 w-8 rounded-lg text-[#A9B1C0] hover:bg-[#20242D] hover:text-[#E8ECF3] transition-colors"
+          aria-label="Collapse sidebar"
+          title="Collapse sidebar"
+        >
+          <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
         </button>
         <button
           type="button"
           onClick={onCloseMobile}
-          className="lg:hidden rounded-md p-1.5 text-slate-400 hover:bg-[#10192D] hover:text-white transition-colors"
+          className="lg:hidden rounded-lg p-1.5 text-[#A9B1C0] hover:bg-[#20242D] hover:text-[#E8ECF3] transition-colors"
           aria-label="Close navigation menu"
         >
           <X className="h-5 w-5" />
         </button>
       </div>
 
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5" aria-label="Main navigation">
-        {NAV_GROUPS.map((group) => (
-          <div key={group.label} className="space-y-0.5">
-            <p className="px-3 pb-1.5 text-[10.5px] font-semibold tracking-wider text-slate-500 uppercase">
-              {group.label}
-            </p>
-            {group.items.map((item) => {
-              const Icon = item.icon;
-              const isActive = activePage === item.id;
-              const meta = FEATURE_STATUS_MAP[item.id];
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleSelect(item.id)}
-                  aria-current={isActive ? 'page' : undefined}
-                  aria-label={
-                    meta.status === 'available'
-                      ? item.label
-                      : `${item.label} (${meta.label})`
-                  }
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13px] font-medium transition-colors whitespace-nowrap ${
-                    isActive
-                      ? 'bg-[#13203A] text-white'
-                      : 'text-slate-400 hover:bg-[#0E1729] hover:text-slate-100'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <Icon
-                      className={`h-4 w-4 shrink-0 ${
-                        isActive ? 'text-blue-400' : 'text-slate-500'
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">{item.label}</span>
-                  </span>
-                  <span className="flex items-center gap-1.5 shrink-0">
-                    {item.id === 'agents' && pendingReviews > 0 && (
-                      <span
-                        className="font-mono text-[10.5px] tabular-nums text-amber-300"
-                        aria-label={`${pendingReviews} pending review`}
-                      >
-                        {pendingReviews}
-                      </span>
-                    )}
-                    {renderNavStatusTag(item.id)}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        ))}
-      </nav>
+      {/* New Chat + Search */}
+      <div className="px-3 pt-1 pb-3 space-y-2 shrink-0">
+        <button
+          type="button"
+          onClick={handleNewChat}
+          className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-[14px] font-medium transition-colors whitespace-nowrap ${
+            activePage === 'overview'
+              ? 'bg-[#282D38] text-[#E8ECF3] hover:bg-[#2E3442]'
+              : 'bg-[#20242D] text-[#E8ECF3] hover:bg-[#282D38]'
+          }`}
+        >
+          <Plus className="h-4 w-4 text-[#5687ED] shrink-0" aria-hidden="true" />
+          <span>New Chat</span>
+        </button>
 
-      <div className="border-t border-[#17233A] px-5 py-4 shrink-0 space-y-2">
-        <div>
-          <p className="text-[12px] font-medium text-slate-200">Understand. Monitor. Govern.</p>
-          <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
-            {authStatus === 'authenticated'
-              ? 'Live Workspace · Signed in via Firebase & PostgreSQL.'
-              : authStatus === 'loading'
-                ? 'Verifying authentication session…'
-                : authStatus === 'error'
-                  ? 'Authentication error · Unable to verify session.'
-                  : 'Demo Environment · Sample data only.'}
+        <button
+          type="button"
+          onClick={() => {
+            onOpenQuickSearch();
+            onCloseMobile();
+          }}
+          className="w-full flex items-center justify-between gap-2 h-9 px-3 rounded-lg border border-[#353B46] bg-[#101217] text-[13px] text-[#8690A2] hover:text-[#E8ECF3] hover:border-[#474F5E] transition-colors"
+          aria-label="Search workspace"
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">Search</span>
+          </span>
+          <span className="text-[11px] font-medium text-[#A9B1C0] hidden sm:inline tabular-nums">
+            {getShortcutHint('K')}
+          </span>
+        </button>
+      </div>
+
+      {/* Main navigation */}
+      <nav className="flex-1 overflow-y-auto px-3 py-2 space-y-5" aria-label="Main navigation">
+        <div className="space-y-0.5">{PRIMARY_NAV.map((item) => renderItem(item))}</div>
+
+        {/* Recent Chats — compact honest empty state */}
+        <div className="pt-4 border-t border-[#282D37] space-y-1.5">
+          <p className="px-3 text-[12px] font-medium text-[#8690A2]">Recent Chats</p>
+          <p className="px-3 text-[12.5px] text-[#8690A2] leading-relaxed">
+            Saved conversations will appear here when chat history is enabled.
           </p>
         </div>
-        <div className="flex items-center gap-2.5 text-[10.5px] text-slate-500 pt-1">
-          <span className="text-emerald-400/80">Available</span>
-          <span aria-hidden="true">·</span>
-          <span className="text-amber-400/80">Beta</span>
-          <span aria-hidden="true">·</span>
-          <span>Soon</span>
+      </nav>
+
+      {/* Bottom Settings entry (includes Advanced Tools) */}
+      <div className="border-t border-[#282D37] px-3 py-2.5 space-y-1.5 shrink-0">
+        {renderItem({ id: 'settings', label: 'Settings', icon: Settings }, isAdvancedToolActive)}
+        <div className="px-3 pt-0.5 flex items-center justify-between text-[11.5px] text-[#8690A2]">
+          <span>Your Intelligence Layer</span>
+          <span>
+            {authStatus === 'authenticated'
+              ? 'Signed in'
+              : authStatus === 'loading'
+                ? 'Loading'
+                : authStatus === 'error'
+                  ? 'Issue'
+                  : 'Preview'}
+          </span>
         </div>
       </div>
     </div>
@@ -213,11 +211,21 @@ export function Sidebar({
 
   return (
     <>
-      <aside className="hidden lg:block w-[260px] shrink-0 h-screen sticky top-0">
-        {navContent}
+      <aside
+        className={`hidden lg:block shrink-0 h-screen sticky top-0 transition-[width] duration-200 overflow-hidden ${
+          collapsed ? 'w-0' : 'w-[260px]'
+        }`}
+        aria-hidden={collapsed}
+      >
+        <div className="w-[260px] h-full">{navContent}</div>
       </aside>
       {mobileOpen && (
-        <div className="fixed inset-0 z-40 lg:hidden flex" role="dialog" aria-modal="true" aria-label="Navigation menu">
+        <div
+          className="fixed inset-0 z-40 lg:hidden flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Navigation menu"
+        >
           <div
             className="fixed inset-0 bg-black/70 backdrop-blur-xs"
             onClick={onCloseMobile}

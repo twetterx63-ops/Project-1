@@ -4,7 +4,7 @@ import { AlertCircle, RefreshCw } from 'lucide-react';
 export function SkeletonBlock({ className = '' }: { className?: string }) {
   return (
     <div
-      className={`animate-pulse rounded-md bg-[#162238] ${className}`}
+      className={`animate-pulse rounded-lg bg-[#282D38] ${className}`}
       aria-hidden="true"
     />
   );
@@ -30,7 +30,7 @@ export function ErrorBanner({
         <AlertCircle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" aria-hidden="true" />
         <div className="min-w-0">
           <p className="text-sm font-medium text-red-200">{title}</p>
-          <p className="text-xs text-red-300/80 mt-0.5 leading-relaxed">{message}</p>
+          <p className="text-xs text-red-200/80 mt-0.5 leading-relaxed">{message}</p>
         </div>
       </div>
       {onRetry && (
@@ -66,11 +66,11 @@ export function EmptyState({
         compact ? 'py-8 px-4' : 'py-12 px-6'
       }`}
     >
-      <div className="h-10 w-10 rounded-lg border border-[#1C2942] bg-[#080E1C] flex items-center justify-center text-slate-400 mb-3">
+      <div className="h-10 w-10 rounded-lg border border-[#353B46] bg-[#171A21] flex items-center justify-center text-[#A9B1C0] mb-3">
         {icon}
       </div>
-      <h3 className="text-sm font-medium text-slate-100">{title}</h3>
-      <p className="text-xs text-slate-400 mt-1 max-w-sm leading-relaxed">{description}</p>
+      <h3 className="text-[15px] font-medium text-[#E8ECF3]">{title}</h3>
+      <p className="text-sm text-[#A9B1C0] mt-1 max-w-md leading-relaxed">{description}</p>
       {action && <div className="mt-4">{action}</div>}
     </div>
   );

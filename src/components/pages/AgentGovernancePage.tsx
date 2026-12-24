@@ -262,10 +262,10 @@ export function AgentGovernancePage({
       </div>
 
       {/* Clear disclaimer */}
-      <div className="flex items-start gap-3 rounded-xl border border-[#1C2942] bg-[#0B1222] px-4 py-3.5 text-xs text-slate-300 leading-relaxed">
+      <div className="flex items-start gap-3 rounded-xl border border-[#353B46] bg-[#20242D] px-4 py-3.5 text-xs text-slate-300 leading-relaxed">
         <Info className="h-4 w-4 text-violet-400 shrink-0 mt-0.5" aria-hidden="true" />
         <p>
-          <strong className="text-white font-medium">Simulation disclosure:</strong> PolicyGuard
+          <strong className="text-white font-medium">Simulation disclosure:</strong> Project 1
           does <strong className="text-white font-medium">not</strong> hook into or live-block
           external coding agents, run terminal commands, or read local files. Governance decisions
           here evaluate manually submitted test events against your workspace rules.
@@ -274,7 +274,7 @@ export function AgentGovernancePage({
 
       {/* Summary metrics */}
       <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-5 flex items-center justify-between">
+        <div className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 flex items-center justify-between">
           <div>
             <p className="text-xs text-slate-400">Allowed</p>
             <p className="text-2xl font-semibold font-mono tabular-nums text-emerald-400 mt-1">
@@ -283,7 +283,7 @@ export function AgentGovernancePage({
           </div>
           <Check className="h-5 w-5 text-emerald-400/80" aria-hidden="true" />
         </div>
-        <div className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-5 flex items-center justify-between">
+        <div className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 flex items-center justify-between">
           <div>
             <p className="text-xs text-slate-400">Pending review</p>
             <p className="text-2xl font-semibold font-mono tabular-nums text-amber-400 mt-1">
@@ -292,7 +292,7 @@ export function AgentGovernancePage({
           </div>
           <Clock className="h-5 w-5 text-amber-400/80" aria-hidden="true" />
         </div>
-        <div className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-5 flex items-center justify-between">
+        <div className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 flex items-center justify-between">
           <div>
             <p className="text-xs text-slate-400">Blocked</p>
             <p className="text-2xl font-semibold font-mono tabular-nums text-red-400 mt-1">
@@ -308,9 +308,9 @@ export function AgentGovernancePage({
         <section className="grid grid-cols-1 xl:grid-cols-2 gap-6">
           <form
             onSubmit={handleSubmitEvent}
-            className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-5 space-y-3"
+            className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 space-y-3"
           >
-            <div className="flex items-center gap-2 pb-2 border-b border-[#17233A]">
+            <div className="flex items-center gap-2 pb-2 border-b border-[#2E3440]">
               <Send className="h-4 w-4 text-violet-400" />
               <h2 className="text-[15px] font-semibold text-white">Submit Simulated Agent Event</h2>
             </div>
@@ -320,7 +320,7 @@ export function AgentGovernancePage({
                 <select
                   value={evtAgent}
                   onChange={(e) => setEvtAgent(e.target.value)}
-                  className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2 text-slate-100"
+                  className="w-full rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2 text-slate-100"
                 >
                   <option value="OpenAI Codex">OpenAI Codex</option>
                   <option value="Claude Code">Claude Code</option>
@@ -332,7 +332,7 @@ export function AgentGovernancePage({
                 <select
                   value={evtProvider}
                   onChange={(e) => setEvtProvider(e.target.value as ProviderId)}
-                  className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2 text-slate-100"
+                  className="w-full rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2 text-slate-100"
                 >
                   <option value="openai">OpenAI</option>
                   <option value="anthropic">Anthropic Claude</option>
@@ -344,7 +344,7 @@ export function AgentGovernancePage({
                 <select
                   value={evtActionType}
                   onChange={(e) => setEvtActionType(e.target.value)}
-                  className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2 text-slate-100"
+                  className="w-full rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2 text-slate-100"
                 >
                   {ACTION_TYPES.map((a) => (
                     <option key={a.value} value={a.value}>
@@ -360,7 +360,7 @@ export function AgentGovernancePage({
                   value={evtSummary}
                   onChange={(e) => setEvtSummary(e.target.value)}
                   placeholder="e.g., Attempted reading .env.production"
-                  className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2 text-slate-100"
+                  className="w-full rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2 text-slate-100"
                 />
               </div>
               <div className="sm:col-span-2">
@@ -369,7 +369,7 @@ export function AgentGovernancePage({
                   value={evtDetail}
                   onChange={(e) => setEvtDetail(e.target.value)}
                   placeholder="Optional test context"
-                  className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2 text-slate-100"
+                  className="w-full rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2 text-slate-100"
                 />
               </div>
             </div>
@@ -385,9 +385,9 @@ export function AgentGovernancePage({
 
           <form
             onSubmit={handleCreateRule}
-            className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-5 space-y-3"
+            className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 space-y-3"
           >
-            <div className="flex items-center gap-2 pb-2 border-b border-[#17233A]">
+            <div className="flex items-center gap-2 pb-2 border-b border-[#2E3440]">
               <Plus className="h-4 w-4 text-blue-400" />
               <h2 className="text-[15px] font-semibold text-white">Create Governance Rule</h2>
             </div>
@@ -399,7 +399,7 @@ export function AgentGovernancePage({
                   value={ruleName}
                   onChange={(e) => setRuleName(e.target.value)}
                   placeholder="e.g., Block destructive database drops"
-                  className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2 text-slate-100"
+                  className="w-full rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2 text-slate-100"
                 />
               </div>
               <div>
@@ -407,7 +407,7 @@ export function AgentGovernancePage({
                 <select
                   value={ruleActionType}
                   onChange={(e) => setRuleActionType(e.target.value)}
-                  className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2 text-slate-100"
+                  className="w-full rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2 text-slate-100"
                 >
                   {ACTION_TYPES.map((a) => (
                     <option key={a.value} value={a.value}>
@@ -421,7 +421,7 @@ export function AgentGovernancePage({
                 <select
                   value={ruleDefaultDecision}
                   onChange={(e) => setRuleDefaultDecision(e.target.value as AgentDecision)}
-                  className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2 text-slate-100"
+                  className="w-full rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2 text-slate-100"
                 >
                   <option value="Review">Review</option>
                   <option value="Blocked">Blocked</option>
@@ -434,7 +434,7 @@ export function AgentGovernancePage({
                   value={ruleDesc}
                   onChange={(e) => setRuleDesc(e.target.value)}
                   placeholder="Explain when reviewers should approve or block this action"
-                  className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2 text-slate-100"
+                  className="w-full rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2 text-slate-100"
                 />
               </div>
             </div>
@@ -451,8 +451,8 @@ export function AgentGovernancePage({
       )}
 
       {/* Activity Queue */}
-      <section className="rounded-xl border border-[#1C2942] bg-[#0B1222] overflow-hidden">
-        <div className="p-5 border-b border-[#17233A] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <section className="rounded-xl border border-[#353B46] bg-[#20242D] overflow-hidden">
+        <div className="p-5 border-b border-[#2E3440] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
             <h2 className="text-[15px] font-semibold text-white">Approval &amp; Review Queue</h2>
             <p className="text-xs text-slate-400 mt-0.5">
@@ -461,7 +461,7 @@ export function AgentGovernancePage({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center p-1 rounded-lg bg-[#080E1C] border border-[#1C2942]">
+            <div className="inline-flex items-center p-1 rounded-lg bg-[#171A21] border border-[#353B46]">
               {(['all', 'OpenAI Codex', 'Claude Code', 'Gemini Agent'] as const).map((ag) => (
                 <button
                   key={ag}
@@ -476,7 +476,7 @@ export function AgentGovernancePage({
               ))}
             </div>
 
-            <div className="inline-flex items-center p-1 rounded-lg bg-[#080E1C] border border-[#1C2942]">
+            <div className="inline-flex items-center p-1 rounded-lg bg-[#171A21] border border-[#353B46]">
               {(['all', 'Allowed', 'Review', 'Blocked'] as const).map((st) => (
                 <button
                   key={st}
@@ -496,7 +496,7 @@ export function AgentGovernancePage({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-[#17233A] text-xs font-medium text-slate-400">
+              <tr className="border-b border-[#2E3440] text-xs font-medium text-slate-400">
                 <th className="py-3 px-5 whitespace-nowrap">Agent</th>
                 <th className="py-3 px-4">Action</th>
                 <th className="py-3 px-4 whitespace-nowrap">Risk</th>
@@ -505,7 +505,7 @@ export function AgentGovernancePage({
                 <th className="py-3 px-5 text-right whitespace-nowrap">Decision</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#17233A] text-[13px]">
+            <tbody className="divide-y divide-[#2E3440] text-[13px]">
               {filtered.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-10 text-center text-sm text-slate-400">
@@ -516,7 +516,7 @@ export function AgentGovernancePage({
                 </tr>
               ) : (
                 filtered.map((item) => (
-                  <tr key={item.id} className="hover:bg-[#10192D]/80 transition-colors align-top">
+                  <tr key={item.id} className="hover:bg-[#252A35]/80 transition-colors align-top">
                     <td className="py-3.5 px-5 font-medium text-white whitespace-nowrap">
                       {item.agentName}
                     </td>
@@ -545,14 +545,14 @@ export function AgentGovernancePage({
                             dec === 'Allowed'
                               ? active
                                 ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300'
-                                : 'border-[#1C2942] text-slate-400 hover:text-emerald-300 hover:border-emerald-500/40'
+                                : 'border-[#353B46] text-slate-400 hover:text-emerald-300 hover:border-emerald-500/40'
                               : dec === 'Review'
                                 ? active
                                   ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
-                                  : 'border-[#1C2942] text-slate-400 hover:text-amber-300 hover:border-amber-500/40'
+                                  : 'border-[#353B46] text-slate-400 hover:text-amber-300 hover:border-amber-500/40'
                                 : active
                                   ? 'border-red-500/60 bg-red-500/15 text-red-300'
-                                  : 'border-[#1C2942] text-slate-400 hover:text-red-300 hover:border-red-500/40';
+                                  : 'border-[#353B46] text-slate-400 hover:text-red-300 hover:border-red-500/40';
                           return (
                             <button
                               key={dec}
@@ -581,8 +581,8 @@ export function AgentGovernancePage({
       </section>
 
       {/* Governance Rules */}
-      <section className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-5">
-        <div className="flex items-center gap-2 pb-4 border-b border-[#17233A]">
+      <section className="rounded-xl border border-[#353B46] bg-[#20242D] p-5">
+        <div className="flex items-center gap-2 pb-4 border-b border-[#2E3440]">
           <Shield className="h-4 w-4 text-blue-400" aria-hidden="true" />
           <div>
             <h2 className="text-[15px] font-semibold text-white">Workspace Governance Rules</h2>
@@ -594,7 +594,7 @@ export function AgentGovernancePage({
           </div>
         </div>
 
-        <div className="divide-y divide-[#17233A] mt-1">
+        <div className="divide-y divide-[#2E3440] mt-1">
           {isAuthenticated
             ? dbRules.map((rule) => (
                 <div key={rule.id} className="py-4 flex items-start justify-between gap-4">

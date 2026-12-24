@@ -1,5 +1,9 @@
 export type PageId =
   | 'overview'
+  | 'prompt-intelligence'
+  | 'prompt-history'
+  | 'important-prompts'
+  | 'knowledge'
   | 'analytics'
   | 'policy'
   | 'library'

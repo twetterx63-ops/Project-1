@@ -79,7 +79,7 @@ export function classifyAuthError(err: unknown): ClassifiedAuthError {
 
   if (code === 'auth/popup-closed-by-user') {
     const iframeHint = isEmbeddedPreview()
-      ? ' This can happen inside an embedded preview iframe when browser privacy, COOP, or third-party cookie restrictions interrupt the popup callback. Try opening PolicyGuard directly in a standalone browser tab and signing in again.'
+      ? ' This can happen inside an embedded preview iframe when browser privacy, COOP, or third-party cookie restrictions interrupt the popup callback. Try opening Project 1 directly in a standalone browser tab and signing in again.'
       : ' If this happened right after selecting your Google account, browser privacy shields or third-party cookie blocking may have interrupted the Firebase callback.';
     return {
       category: 'popup_blocked_or_closed',
@@ -200,7 +200,7 @@ export function classifyAuthError(err: unknown): ClassifiedAuthError {
 
 function logAuthDiagnostic(stage: string, info: ClassifiedAuthError) {
   if (typeof console !== 'undefined' && import.meta.env.DEV) {
-    console.warn('[PolicyGuard Auth Diagnostic]', {
+    console.warn('[Project 1 Auth Diagnostic]', {
       stage,
       category: info.category,
       code: info.code,

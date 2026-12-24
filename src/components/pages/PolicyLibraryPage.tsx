@@ -89,7 +89,7 @@ export function PolicyLibraryPage() {
         </p>
       </div>
 
-      <div className="flex items-start gap-2.5 rounded-xl border border-[#1C2942] bg-[#0B1222] px-4 py-3 text-xs text-slate-300 leading-relaxed">
+      <div className="flex items-start gap-2.5 rounded-xl border border-[#353B46] bg-[#20242D] px-4 py-3 text-xs text-slate-300 leading-relaxed">
         <Info className="h-4 w-4 text-blue-400 shrink-0 mt-0.5" aria-hidden="true" />
         <p>
           Policy Library is marked <strong className="text-slate-100 font-medium">Coming Soon</strong>{' '}
@@ -99,7 +99,7 @@ export function PolicyLibraryPage() {
       </div>
 
       {/* Filters */}
-      <section className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-4 flex flex-col lg:flex-row gap-3">
+      <section className="rounded-xl border border-[#353B46] bg-[#20242D] p-4 flex flex-col lg:flex-row gap-3">
         <div className="relative flex-1">
           <Search className="h-4 w-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
@@ -108,7 +108,7 @@ export function PolicyLibraryPage() {
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search policy title, category, or summary..."
             aria-label="Search policy library"
-            className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] pl-9 pr-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+            className="w-full rounded-lg border border-[#353B46] bg-[#101217] pl-9 pr-3 py-2 text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
           />
         </div>
 
@@ -117,7 +117,7 @@ export function PolicyLibraryPage() {
             value={providerFilter}
             onChange={(e) => setProviderFilter(e.target.value as typeof providerFilter)}
             aria-label="Filter by provider"
-            className="rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2 text-xs text-slate-200 focus:border-blue-500 focus:outline-none"
+            className="rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2 text-xs text-slate-200 focus:border-blue-500 focus:outline-none"
           >
             <option value="all">All providers</option>
             <option value="openai">OpenAI</option>
@@ -129,7 +129,7 @@ export function PolicyLibraryPage() {
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}
             aria-label="Filter by category"
-            className="rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2 text-xs text-slate-200 focus:border-blue-500 focus:outline-none"
+            className="rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2 text-xs text-slate-200 focus:border-blue-500 focus:outline-none"
           >
             <option value="all">All categories</option>
             {categories.map((cat) => (
@@ -150,11 +150,11 @@ export function PolicyLibraryPage() {
       {loading ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {[1, 2, 3, 4].map((n) => (
-            <div key={n} className="h-44 rounded-xl border border-[#1C2942] bg-[#0B1222] animate-pulse" />
+            <div key={n} className="h-44 rounded-xl border border-[#353B46] bg-[#20242D] animate-pulse" />
           ))}
         </div>
       ) : filtered.length === 0 ? (
-        <div className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-10 text-center text-sm text-slate-400">
+        <div className="rounded-xl border border-[#353B46] bg-[#20242D] p-10 text-center text-sm text-slate-400">
           No policy records match your current search and filter criteria.
         </div>
       ) : (
@@ -162,7 +162,7 @@ export function PolicyLibraryPage() {
           {filtered.map((item) => (
             <article
               key={item.id}
-              className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-5 flex flex-col justify-between gap-4"
+              className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 flex flex-col justify-between gap-4"
             >
               <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -191,7 +191,7 @@ export function PolicyLibraryPage() {
                 <p className="text-[13px] text-slate-300 leading-relaxed">{item.factualSummary}</p>
               </div>
 
-              <div className="pt-3 border-t border-[#17233A] flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="pt-3 border-t border-[#2E3440] flex flex-wrap items-center justify-between gap-3 text-xs">
                 <div className="space-y-0.5 text-slate-500">
                   <p>Region: {item.applicableRegion} · Version: {item.versionOrDate}</p>
                   <p>Sync status: {item.lastVerifiedDate}</p>
@@ -201,7 +201,7 @@ export function PolicyLibraryPage() {
                   href={item.officialSourceUrl}
                   target="_blank"
                   rel="noreferrer noopener"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#243452] bg-[#080E1C] hover:bg-[#10192D] text-xs font-medium text-blue-400 hover:text-blue-300 transition-colors whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#3F4654] bg-[#171A21] hover:bg-[#252A35] text-xs font-medium text-blue-400 hover:text-blue-300 transition-colors whitespace-nowrap"
                 >
                   <BookOpen className="h-3.5 w-3.5" />
                   <span>Open source</span>

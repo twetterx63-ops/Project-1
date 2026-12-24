@@ -143,7 +143,7 @@ export function ActivityLogsPage({
 
   const handleExport = () => {
     downloadCSV(
-      isAuthenticated ? 'policyguard-activity-logs.csv' : 'policyguard-demo-activity-logs.csv',
+      isAuthenticated ? 'project-1-activity-logs.csv' : 'project-1-demo-activity-logs.csv',
       ['Date and Time', 'Provider', 'User / Agent', 'Project', 'Category', 'Activity', 'Risk Level', 'Decision', 'Note'],
       filtered.map((row) => [
         row.timestamp,
@@ -193,7 +193,7 @@ export function ActivityLogsPage({
             <button
               type="button"
               onClick={() => void loadDbLogs()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#243452] bg-[#10192D] hover:bg-[#142038] text-xs font-medium text-slate-200 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#3F4654] bg-[#252A35] hover:bg-[#142038] text-xs font-medium text-slate-200 whitespace-nowrap"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>Refresh</span>
@@ -202,7 +202,7 @@ export function ActivityLogsPage({
           <button
             type="button"
             onClick={handleExport}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[#243452] bg-[#10192D] hover:bg-[#142038] text-xs font-medium text-white transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[#3F4654] bg-[#252A35] hover:bg-[#142038] text-xs font-medium text-white transition-colors whitespace-nowrap"
           >
             <Download className="h-3.5 w-3.5" />
             Export CSV
@@ -211,7 +211,7 @@ export function ActivityLogsPage({
       </div>
 
       {/* Filters toolbar */}
-      <section className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-4 space-y-3">
+      <section className="rounded-xl border border-[#353B46] bg-[#20242D] p-4 space-y-3">
         <div className="flex flex-col lg:flex-row gap-3">
           <div className="relative flex-1">
             <Search className="h-4 w-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
@@ -221,7 +221,7 @@ export function ActivityLogsPage({
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search user, agent, project, or activity..."
               aria-label="Search activity logs"
-              className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] pl-9 pr-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+              className="w-full rounded-lg border border-[#353B46] bg-[#101217] pl-9 pr-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
             />
           </div>
 
@@ -230,7 +230,7 @@ export function ActivityLogsPage({
               value={activityType}
               onChange={(e) => setActivityType(e.target.value)}
               aria-label="Filter by activity type"
-              className="rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2 text-xs text-slate-200 focus:border-blue-500 focus:outline-none"
+              className="rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2 text-xs text-slate-200 focus:border-blue-500 focus:outline-none"
             >
               <option value="all">All event types</option>
               {uniqueTypes.map((t) => (
@@ -244,7 +244,7 @@ export function ActivityLogsPage({
               value={dateWindow}
               onChange={(e) => setDateWindow(e.target.value as typeof dateWindow)}
               aria-label="Filter by date range"
-              className="rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2 text-xs text-slate-200 focus:border-blue-500 focus:outline-none"
+              className="rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2 text-xs text-slate-200 focus:border-blue-500 focus:outline-none"
             >
               <option value="all">All dates</option>
               <option value="24h">Last 24 hours</option>
@@ -256,7 +256,7 @@ export function ActivityLogsPage({
               value={severity}
               onChange={(e) => setSeverity(e.target.value as typeof severity)}
               aria-label="Filter by severity"
-              className="rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2 text-xs text-slate-200 focus:border-blue-500 focus:outline-none"
+              className="rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2 text-xs text-slate-200 focus:border-blue-500 focus:outline-none"
             >
               <option value="all">All severities</option>
               <option value="High">High risk</option>
@@ -268,7 +268,7 @@ export function ActivityLogsPage({
               value={provider}
               onChange={(e) => setProvider(e.target.value as typeof provider)}
               aria-label="Filter by provider"
-              className="rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2 text-xs text-slate-200 focus:border-blue-500 focus:outline-none"
+              className="rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2 text-xs text-slate-200 focus:border-blue-500 focus:outline-none"
             >
               <option value="all">All providers</option>
               <option value="openai">OpenAI</option>
@@ -291,11 +291,11 @@ export function ActivityLogsPage({
       </section>
 
       {/* Table */}
-      <section className="rounded-xl border border-[#1C2942] bg-[#0B1222] overflow-hidden">
+      <section className="rounded-xl border border-[#353B46] bg-[#20242D] overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-[#17233A] text-xs font-medium text-slate-400">
+              <tr className="border-b border-[#2E3440] text-xs font-medium text-slate-400">
                 <th className="py-3 px-5 whitespace-nowrap">Date &amp; time</th>
                 <th className="py-3 px-4 whitespace-nowrap">Provider</th>
                 <th className="py-3 px-4 whitespace-nowrap">User / Agent</th>
@@ -305,7 +305,7 @@ export function ActivityLogsPage({
                 <th className="py-3 px-5 whitespace-nowrap">Decision</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#17233A] text-[13px]">
+            <tbody className="divide-y divide-[#2E3440] text-[13px]">
               {filtered.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-12 text-center text-sm text-slate-400">
@@ -316,7 +316,7 @@ export function ActivityLogsPage({
                 </tr>
               ) : (
                 filtered.map((row) => (
-                  <tr key={row.id} className="hover:bg-[#10192D]/80 transition-colors align-top">
+                  <tr key={row.id} className="hover:bg-[#252A35]/80 transition-colors align-top">
                     <td className="py-3.5 px-5 font-mono text-xs tabular-nums text-slate-400 whitespace-nowrap">
                       {row.timestamp}
                     </td>
@@ -345,7 +345,7 @@ export function ActivityLogsPage({
             </tbody>
           </table>
         </div>
-        <div className="px-5 py-3 border-t border-[#17233A] flex items-center justify-between text-xs text-slate-400">
+        <div className="px-5 py-3 border-t border-[#2E3440] flex items-center justify-between text-xs text-slate-400">
           <span className="font-mono tabular-nums">
             Showing {filtered.length} of {sourceLogs.length} events
           </span>

@@ -90,7 +90,7 @@ export function AuthModal({ open, onClose, onSuccess }: AuthModalProps) {
         aria-modal="true"
         aria-labelledby="pg-auth-title"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md rounded-xl border border-[#243452] bg-[#0B1222] p-6 shadow-2xl shadow-black/70 space-y-5"
+        className="w-full max-w-md rounded-xl border border-[#3F4654] bg-[#20242D] p-6 shadow-2xl shadow-black/70 space-y-5"
       >
         <div className="flex items-start justify-between gap-4">
           <div>
@@ -99,11 +99,11 @@ export function AuthModal({ open, onClose, onSuccess }: AuthModalProps) {
               {mode === 'login'
                 ? 'Sign in to your workspace'
                 : mode === 'register'
-                  ? 'Create a PolicyGuard account'
+                  ? 'Create a Project 1 account'
                   : 'Reset your password'}
             </h2>
             <p className="text-xs text-slate-400 mt-1">
-              Sign in to persist policy assessments, usage records, projects, and audit logs.
+              Sign in to save your prompt history, projects, AI usage records, and policy checks.
             </p>
           </div>
           <button
@@ -128,9 +128,9 @@ export function AuthModal({ open, onClose, onSuccess }: AuthModalProps) {
         </button>
 
         <div className="flex items-center gap-3 text-[11px] text-slate-500">
-          <div className="h-px flex-1 bg-[#1C2942]" />
+          <div className="h-px flex-1 bg-[#353B46]" />
           <span>or use email</span>
-          <div className="h-px flex-1 bg-[#1C2942]" />
+          <div className="h-px flex-1 bg-[#353B46]" />
         </div>
 
         {errorInfo && (
@@ -152,7 +152,7 @@ export function AuthModal({ open, onClose, onSuccess }: AuthModalProps) {
                     rel="noreferrer noopener"
                     className="inline-flex items-center gap-1 pt-0.5 font-medium text-blue-300 hover:text-blue-200 underline underline-offset-2"
                   >
-                    <span>Open PolicyGuard in a new tab</span>
+                    <span>Open Project 1 in a new tab</span>
                     <ExternalLink className="h-3 w-3" />
                   </a>
                 )}
@@ -183,7 +183,7 @@ export function AuthModal({ open, onClose, onSuccess }: AuthModalProps) {
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                   placeholder="Your name"
-                  className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] pl-9 pr-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none"
+                  className="w-full rounded-lg border border-[#353B46] bg-[#101217] pl-9 pr-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none"
                 />
               </div>
             </div>
@@ -202,7 +202,7 @@ export function AuthModal({ open, onClose, onSuccess }: AuthModalProps) {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@company.com"
-                className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] pl-9 pr-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none"
+                className="w-full rounded-lg border border-[#353B46] bg-[#101217] pl-9 pr-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none"
               />
             </div>
           </div>
@@ -222,7 +222,7 @@ export function AuthModal({ open, onClose, onSuccess }: AuthModalProps) {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Minimum 6 characters"
-                  className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] pl-9 pr-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none"
+                  className="w-full rounded-lg border border-[#353B46] bg-[#101217] pl-9 pr-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none"
                 />
               </div>
             </div>
@@ -243,7 +243,7 @@ export function AuthModal({ open, onClose, onSuccess }: AuthModalProps) {
           </button>
         </form>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#17233A] text-xs text-slate-400">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#2E3440] text-xs text-slate-400">
           {mode === 'login' && (
             <>
               <button

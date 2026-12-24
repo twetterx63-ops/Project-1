@@ -34,7 +34,7 @@ export function IntegrationsPage({ integrations, onToggleIntegration }: Integrat
       </div>
 
       {/* Zero-credential disclosure */}
-      <div className="flex items-start gap-3 rounded-xl border border-[#1C2942] bg-[#0B1222] px-4 py-3.5 text-xs text-slate-300 leading-relaxed">
+      <div className="flex items-start gap-3 rounded-xl border border-[#353B46] bg-[#20242D] px-4 py-3.5 text-xs text-slate-300 leading-relaxed">
         <Lock className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" aria-hidden="true" />
         <p>
           <strong className="text-white font-medium">Real integrations are not yet configured.</strong>{' '}
@@ -50,12 +50,12 @@ export function IntegrationsPage({ integrations, onToggleIntegration }: Integrat
           return (
             <div
               key={item.id}
-              className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-5 flex flex-col justify-between"
+              className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 flex flex-col justify-between"
             >
               <div>
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="h-10 w-10 rounded-lg bg-[#080E1C] border border-[#1C2942] flex items-center justify-center shrink-0">
+                    <div className="h-10 w-10 rounded-lg bg-[#171A21] border border-[#353B46] flex items-center justify-center shrink-0">
                       <ProviderMark id={markId} className="h-5 w-5" />
                     </div>
                     <div className="min-w-0">
@@ -69,7 +69,7 @@ export function IntegrationsPage({ integrations, onToggleIntegration }: Integrat
                   {item.description}
                 </p>
 
-                <ul className="mt-4 pt-4 border-t border-[#17233A] space-y-1.5 text-xs text-slate-400">
+                <ul className="mt-4 pt-4 border-t border-[#2E3440] space-y-1.5 text-xs text-slate-400">
                   {item.capabilities.map((cap) => (
                     <li key={cap} className="flex items-center gap-2">
                       <span className="h-1 w-1 rounded-full bg-slate-500 shrink-0" aria-hidden="true" />
@@ -79,7 +79,7 @@ export function IntegrationsPage({ integrations, onToggleIntegration }: Integrat
                 </ul>
               </div>
 
-              <div className="mt-5 pt-4 border-t border-[#17233A] flex items-center justify-between gap-3">
+              <div className="mt-5 pt-4 border-t border-[#2E3440] flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   {item.connected ? (
                     <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400">
@@ -100,7 +100,7 @@ export function IntegrationsPage({ integrations, onToggleIntegration }: Integrat
                   onClick={() => onToggleIntegration(item.id)}
                   className={`px-3.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     item.connected
-                      ? 'border border-[#243452] bg-[#080E1C] text-slate-300 hover:bg-[#10192D] hover:text-white'
+                      ? 'border border-[#3F4654] bg-[#171A21] text-slate-300 hover:bg-[#252A35] hover:text-white'
                       : 'bg-blue-600 text-white hover:bg-blue-500'
                   }`}
                 >

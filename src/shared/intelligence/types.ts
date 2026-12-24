@@ -1,0 +1,112 @@
+// Pure shared intelligence contracts — zero React, Node, Express, or database dependencies.
+// Designed for reuse across the Project 1 web workspace and future browser extension.
+
+export type TargetAiProfileId = 'auto' | 'generic' | 'openai' | 'anthropic' | 'gemini' | 'grok';
+
+export type RefinementStrategyId =
+  | 'improve'
+  | 'concise'
+  | 'detailed'
+  | 'structured'
+  | 'coding'
+  | 'research'
+  | 'reasoning'
+  | 'content';
+
+export type RefinementStyleId = 'simple' | 'balanced' | 'expert';
+
+export type ProvenanceMode = 'ai_refined' | 'local_refined';
+
+export interface TargetAiProfile {
+  id: TargetAiProfileId;
+  label: string;
+  platformHint: string;
+  backendTargetProvider: 'generic' | 'openai' | 'anthropic' | 'gemini';
+  backendTargetModel: string;
+  websiteUrl?: string;
+}
+
+export interface StrategySelectionResult {
+  strategy: RefinementStrategyId;
+  reason: string;
+  method: 'deterministic_heuristic' | 'user_override';
+}
+
+export interface TokenEstimateSummary {
+  originalEstimatedTokens: number;
+  refinedEstimatedTokens: number;
+  deltaTokens: number;
+  deltaLabel: string;
+  estimationMethod: 'approx_chars_div_4';
+  complexityLabel: 'Short' | 'Moderate' | 'Detailed';
+}
+
+export interface RecommendedAiSummary {
+  targetId: TargetAiProfileId;
+  label: string;
+  reason: string;
+  websiteUrl?: string;
+  isHeuristic: boolean;
+}
+
+export interface LocalRefinementResult {
+  improvedPrompt: string;
+  explanation: string;
+  keyChanges: string[];
+  missingInformation: string[];
+  targetedAspects: string[];
+  strategy: RefinementStrategyId;
+  strategyReason: string;
+  provenanceLabel: 'Local refinement — no AI model called.';
+  sensitiveDataWarnings: string[];
+  tokenEstimate: TokenEstimateSummary;
+}
+
+export interface PolicySummarySnapshot {
+  severity: 'Low' | 'Medium' | 'High' | 'Critical';
+  riskScore: number;
+  findingsCount: number;
+  category: string;
+  saferAlternative: string;
+  provider: 'openai' | 'anthropic' | 'gemini';
+  evaluatedPromptFingerprint: string;
+  findings: {
+    id: string;
+    title: string;
+    severity: 'Low' | 'Medium' | 'High' | 'Critical';
+    explanation: string;
+    recommendedAction: string;
+  }[];
+  engineMode: 'deterministic' | 'deterministic_plus_gemini';
+}
+
+export interface PromptIntelligenceResult {
+  id: string;
+  originalPrompt: string;
+  improvedPrompt: string;
+  provenance: ProvenanceMode;
+  provenanceLabel: string;
+  refinementEngineLabel?: string;
+  targetProfile: TargetAiProfile;
+  strategy: StrategySelectionResult;
+  explanation: string;
+  keyChanges: string[];
+  missingInformation?: string[];
+  sensitiveDataWarnings?: string[];
+  tokenEstimate: TokenEstimateSummary;
+  recommendedAi?: RecommendedAiSummary | null;
+  policyCheck?: PolicySummarySnapshot | null;
+  createdAtIso: string;
+}
+
+// Stage 2A / 2B architectural extension hooks (interfaces only — no implementation yet)
+export interface Stage2ClassifierHook {
+  classifyIntent(prompt: string): Promise<{ strategy: RefinementStrategyId; confidence: number }>;
+}
+
+export interface IntelligenceKnowledgeEngineHook {
+  getRelevantGuidelines(query: {
+    strategy: RefinementStrategyId;
+    targetProfile: TargetAiProfileId;
+  }): Promise<{ guidelines: string[] }>;
+}

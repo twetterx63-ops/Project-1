@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Cpu,
   Info,
-  Layers,
-  Lock,
   RefreshCw,
   ShieldCheck,
   AlertCircle,
@@ -40,6 +40,17 @@ interface ManagedStatusResponse {
   status: string;
   configured: boolean;
   configuredModel: string;
+  resolvedModel?: string;
+  resolutionSource?: 'explicit_env' | 'auto_discovered' | 'none';
+  discoveryVerified?: boolean;
+  inferenceVerified?: boolean;
+  modelsDiscoveredAt?: string | null;
+  readiness?: {
+    cooldownActive: boolean;
+    retryAfterAt: string | null;
+    lastDiscoveryError: string | null;
+    cacheExpiresAt: string | null;
+  };
   configSummary?: ConfigSummary;
 }
 
@@ -57,8 +68,9 @@ export function AiProviderConfigSection({
   onNotify,
 }: AiProviderConfigSectionProps) {
   const [loading, setLoading] = useState(false);
+  const [discovering, setDiscovering] = useState(false);
   const [data, setData] = useState<ManagedStatusResponse | null>(null);
-  const [showFutureOptions, setShowFutureOptions] = useState(false);
+  const [devInfoOpen, setDevInfoOpen] = useState(false);
 
   const loadConfig = useCallback(async () => {
     if (!isAuthenticated) {
@@ -80,104 +92,161 @@ export function AiProviderConfigSection({
     void loadConfig();
   }, [loadConfig]);
 
+  const handleTroubleshootDiscover = async () => {
+    if (!isAuthenticated || discovering) return;
+    setDiscovering(true);
+    try {
+      const res = await authFetch('/api/managed-ai/discover-models', {
+        method: 'POST',
+        body: JSON.stringify({ provider: 'groq', force: false }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        status?: ManagedStatusResponse;
+        models?: unknown[];
+        fromCache?: boolean;
+        cooldownSkipped?: boolean;
+        error?: string;
+      };
+      if (!res.ok) {
+        onNotify('Discovery failed', body.error || 'Could not query provider models.', 'warning');
+        return;
+      }
+      if (body.status) setData(body.status);
+      onNotify(
+        body.cooldownSkipped
+          ? 'Discovery paused (cooldown)'
+          : body.fromCache
+            ? 'Loaded cached model list'
+            : 'Model discovery complete',
+        `Found ${Array.isArray(body.models) ? body.models.length : 0} eligible allowlisted model(s).`,
+        body.cooldownSkipped ? 'warning' : 'success'
+      );
+    } finally {
+      setDiscovering(false);
+    }
+  };
+
   const summary = data?.configSummary;
+  const activeModel = data?.resolvedModel || data?.configuredModel || '';
+
+  const isReady = data?.status === 'ready' && Boolean(activeModel);
+  const isUnverified =
+    data?.status === 'needs_model_discovery' ||
+    (data?.status === 'ready' && !data.inferenceVerified);
+  const isLimited =
+    data?.status === 'rate_limited' ||
+    data?.status === 'daily_cap_reached' ||
+    data?.status === 'monthly_quota_reached';
+
+  const statusHeading = !data
+    ? 'Checking status...'
+    : isReady && !isUnverified
+      ? 'AI refinement is available'
+      : isUnverified
+        ? 'Provider configured — availability unverified'
+        : isLimited
+          ? 'Usage limit reached'
+          : data.status === 'invalid_primary_model'
+            ? 'Selected model needs attention'
+            : 'External AI refinement is not configured';
+
+  const statusDescription = !data
+    ? 'Reading server configuration without making any external AI call.'
+    : isReady && !isUnverified
+      ? `Managed refinement is ready using ${activeModel}. Requests only run when you give explicit consent.`
+      : isUnverified
+        ? activeModel
+          ? `Model ${activeModel} is configured; live inference quota is only verified when you submit a request with consent.`
+          : 'Provider access is configured. An eligible model will be resolved automatically on your first authorised request. Local refinement works immediately.'
+        : isLimited
+          ? 'Free-tier usage or rate limits have been reached. Requests stop automatically without switching providers or enabling billing.'
+          : data.status === 'invalid_primary_model'
+            ? 'The configured primary model is not eligible for the free tier. Local refinement remains available.'
+            : 'No external refinement provider is active right now. Local refinement works without any API key.';
 
   return (
     <section
       aria-labelledby="ai-provider-config-heading"
-      className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-5 space-y-5"
+      className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 space-y-4"
     >
-      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pb-4 border-b border-[#17233A]">
+      {/* Clean user-facing header */}
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pb-4 border-b border-[#2E3440]">
         <div className="flex items-start gap-3">
-          <div className="h-9 w-9 rounded-lg border border-blue-500/30 bg-blue-500/10 flex items-center justify-center shrink-0">
-            <Cpu className="h-4 w-4 text-blue-400" aria-hidden="true" />
+          <div className="h-9 w-9 rounded-lg border border-[#5687ED]/30 bg-[#5687ED]/10 flex items-center justify-center shrink-0">
+            <Cpu className="h-4 w-4 text-[#5687ED]" aria-hidden="true" />
           </div>
           <div>
-            <h2 id="ai-provider-config-heading" className="text-[15px] font-semibold text-white">
-              AI Provider Configuration
+            <h2 id="ai-provider-config-heading" className="text-[16px] font-semibold text-[#E8ECF3]">
+              AI Refinement Service
             </h2>
-            <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
-              Simplified single-model MVP configuration using Groq free tier with safe built-in
-              defaults and zero automatic switching or fallback.
+            <p className="text-[13px] text-[#A9B1C0] mt-0.5 leading-relaxed">
+              Manage how Project 1 powers AI-assisted prompt refinement.
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          {isAuthenticated && (
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => void loadConfig()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#1C2942] bg-[#080E1C] hover:bg-[#10192D] text-xs font-medium text-slate-200 disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
-              <span>Refresh</span>
-            </button>
-          )}
-        </div>
+        {isAuthenticated && (
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void loadConfig()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#353B46] bg-[#171A21] hover:bg-[#252A35] text-xs font-medium text-[#E8ECF3] disabled:opacity-55 self-start sm:self-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5687ED]"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span>Refresh</span>
+          </button>
+        )}
       </div>
 
+      {/* Simple user-facing summary */}
       {!isAuthenticated ? (
-        <div className="rounded-lg border border-[#1C2942] bg-[#080E1C] p-4 text-xs text-slate-300 leading-relaxed flex items-start gap-2.5">
-          <Info className="h-4 w-4 text-blue-400 shrink-0 mt-0.5" aria-hidden="true" />
+        <div className="rounded-lg border border-[#353B46] bg-[#171A21] p-4 text-[13px] text-[#A9B1C0] leading-relaxed flex items-start gap-2.5">
+          <Info className="h-4 w-4 text-[#5687ED] shrink-0 mt-0.5" aria-hidden="true" />
           <span>
-            Sign in to view live server-side provider status. Manual Prompt Builder works completely
-            offline without any external AI configuration.
+            Sign in to view your refinement service status. Local prompt analysis and Manual Mode
+            work without signing in or connecting an API key.
           </span>
         </div>
       ) : loading && !data ? (
-        <SkeletonBlock className="h-28 w-full" />
+        <SkeletonBlock className="h-24 w-full" />
       ) : (
         <div className="space-y-4">
-          {/* Primary single-model status */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="rounded-lg border border-[#1C2942] bg-[#080E1C] p-3.5 space-y-1">
-              <p className="text-[11px] text-slate-400">Managed provider</p>
-              <p className="text-sm font-semibold text-white font-mono">
-                {summary?.managedAiProvider ?? 'groq'}
-              </p>
-              <p className="text-[11px] text-slate-500">Single provider (no fallback)</p>
+          <div className="rounded-lg border border-[#353B46] bg-[#171A21] p-4 space-y-2.5">
+            <div className="flex items-start gap-2.5">
+              {isReady && !isUnverified ? (
+                <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" aria-hidden="true" />
+              ) : (
+                <AlertCircle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+              )}
+              <div className="space-y-1 min-w-0">
+                <p className="text-[14px] font-semibold text-[#E8ECF3]">{statusHeading}</p>
+                <p className="text-[13px] text-[#A9B1C0] leading-relaxed">{statusDescription}</p>
+              </div>
             </div>
 
-            <div className="rounded-lg border border-[#1C2942] bg-[#080E1C] p-3.5 space-y-1">
-              <p className="text-[11px] text-slate-400">GROQ_API_KEY</p>
-              <p className="text-sm font-semibold flex items-center gap-1.5">
-                {summary?.groqKeyConfigured ? (
-                  <>
-                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-                    <span className="text-emerald-300">Detected</span>
-                  </>
-                ) : (
-                  <>
-                    <AlertCircle className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-                    <span className="text-amber-300">Not detected</span>
-                  </>
-                )}
-              </p>
-              <p className="text-[11px] text-slate-500">Server-only secret (hidden)</p>
-            </div>
-
-            <div className="rounded-lg border border-[#1C2942] bg-[#080E1C] p-3.5 space-y-1">
-              <p className="text-[11px] text-slate-400">Primary GROQ_MODEL</p>
-              <p className="text-xs font-semibold text-white font-mono break-all">
-                {summary?.primaryModel || 'Not set'}
-              </p>
-              <p className="text-[11px] text-slate-500">
-                {summary?.singleModelMode
-                  ? summary.primaryModelEligible
-                    ? 'Locked primary model'
-                    : 'Ineligible model ID'
-                  : 'No backup model required'}
-              </p>
-            </div>
-
-            <div className="rounded-lg border border-[#1C2942] bg-[#080E1C] p-3.5 space-y-1">
-              <p className="text-[11px] text-slate-400">Eligibility &amp; fallback</p>
-              <p className="text-xs font-semibold text-slate-100">
-                {summary?.allowlistMode === 'explicit_env' ? 'Explicit env allowlist' : 'Backend-derived'}
-              </p>
-              <p className="text-[11px] text-slate-500">Auto-switch: Off · Fallback: Off</p>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-2 border-t border-[#2E3440] text-[12px] text-[#A9B1C0]">
+              <span>
+                Refinement mode:{' '}
+                <strong className="text-[#E8ECF3] font-medium">
+                  {data?.configured ? 'Managed free tier' : 'Manual Mode'}
+                </strong>
+              </span>
+              {data?.configuredModel && (
+                <span>
+                  Model:{' '}
+                  <strong className="text-[#E8ECF3] font-medium">{data.configuredModel}</strong>
+                </span>
+              )}
+              <span>
+                Automatic switching:{' '}
+                <strong className="text-[#E8ECF3] font-medium">Off</strong>
+              </span>
+              <span>
+                Personal API keys (BYOK):{' '}
+                <strong className="text-[#E8ECF3] font-medium">
+                  {summary?.byokEnabled ? 'Enabled' : 'Disabled'}
+                </strong>
+              </span>
             </div>
           </div>
 
@@ -188,120 +257,192 @@ export function AiProviderConfigSection({
             </div>
           )}
 
-          {/* Optional built-in conservative defaults */}
-          {summary && (
-            <div className="rounded-lg border border-[#1C2942] bg-[#080E1C] p-4 space-y-2.5">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="h-4 w-4 text-emerald-400" aria-hidden="true" />
-                <h3 className="text-xs font-semibold text-white">
-                  Conservative Built-In Defaults (All Optional Env Vars)
-                </h3>
+          {/* Expandable Developer Information */}
+          <div className="rounded-lg border border-[#353B46] bg-[#171A21] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !devInfoOpen;
+                setDevInfoOpen(next);
+                if (next) {
+                  onNotify(
+                    'Developer Information',
+                    'Technical configuration details opened (no external requests made).',
+                    'info'
+                  );
+                }
+              }}
+              aria-expanded={devInfoOpen}
+              className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-[#20242D] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#5687ED]"
+            >
+              <div>
+                <p className="text-[13px] font-semibold text-[#E8ECF3]">Developer Information</p>
+                <p className="text-[12px] text-[#8690A2] mt-0.5">
+                  Environment variables, rate limits, quotas, and provider diagnostics
+                </p>
               </div>
-              <p className="text-[11.5px] text-slate-400 leading-relaxed">
-                Omitting quota, rate-limit, allowlist, or BYOK encryption variables never blocks
-                app startup. On HTTP 429 or limit exhaustion, requests stop cleanly with zero model
-                or provider switching.
-              </p>
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 pt-1 text-xs">
-                <div className="rounded-md border border-[#17233A] bg-[#060B16] px-3 py-2">
-                  <span className="block text-[10.5px] text-slate-500">Monthly / user</span>
-                  <span className="font-mono font-medium text-slate-100">{summary.defaults.devMonthlyLimit}</span>
-                </div>
-                <div className="rounded-md border border-[#17233A] bg-[#060B16] px-3 py-2">
-                  <span className="block text-[10.5px] text-slate-500">Global / day</span>
-                  <span className="font-mono font-medium text-slate-100">{summary.defaults.globalDailyRequestCap}</span>
-                </div>
-                <div className="rounded-md border border-[#17233A] bg-[#060B16] px-3 py-2">
-                  <span className="block text-[10.5px] text-slate-500">Global RPM</span>
-                  <span className="font-mono font-medium text-slate-100">{summary.defaults.globalRpm}</span>
-                </div>
-                <div className="rounded-md border border-[#17233A] bg-[#060B16] px-3 py-2">
-                  <span className="block text-[10.5px] text-slate-500">Global TPM</span>
-                  <span className="font-mono font-medium text-slate-100">{summary.defaults.globalTpm}</span>
-                </div>
-                <div className="rounded-md border border-[#17233A] bg-[#060B16] px-3 py-2">
-                  <span className="block text-[10.5px] text-slate-500">User RPM</span>
-                  <span className="font-mono font-medium text-slate-100">{summary.defaults.perUserRpm}</span>
-                </div>
-                <div className="rounded-md border border-[#17233A] bg-[#060B16] px-3 py-2">
-                  <span className="block text-[10.5px] text-slate-500">In / Out tok</span>
-                  <span className="font-mono font-medium text-slate-100">
-                    {summary.defaults.maxInputTokens}/{summary.defaults.maxOutputTokens}
-                  </span>
-                </div>
-              </div>
-            </div>
-          )}
+              {devInfoOpen ? (
+                <ChevronUp className="h-4 w-4 text-[#A9B1C0] shrink-0" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="h-4 w-4 text-[#A9B1C0] shrink-0" aria-hidden="true" />
+              )}
+            </button>
 
-          {/* Future Expansion: Additional Models & Providers */}
-          <div className="rounded-lg border border-[#1C2942] bg-[#080E1C] p-4 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="flex items-start gap-2.5">
-                <Layers className="h-4 w-4 text-slate-400 shrink-0 mt-0.5" aria-hidden="true" />
-                <div>
-                  <h3 className="text-xs font-semibold text-white">
-                    Configure Additional Models &amp; Providers (Future)
-                  </h3>
-                  <p className="text-[11.5px] text-slate-400 mt-0.5">
-                    Keep your MVP minimal now. Enable secondary models, BYOK providers, or local
-                    testing whenever you are ready.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !showFutureOptions;
-                  setShowFutureOptions(next);
-                  if (next) {
-                    onNotify(
-                      'Future provider options',
-                      'No extra keys or backup models are required for your Groq MVP.',
-                      'info'
-                    );
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#243452] bg-[#0B1222] hover:bg-[#10192D] text-xs font-medium text-slate-200 whitespace-nowrap self-start sm:self-auto"
-              >
-                <Lock className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                <span>{showFutureOptions ? 'Hide options' : 'View expansion options'}</span>
-              </button>
-            </div>
+            {devInfoOpen && (
+              <div className="p-4 pt-3 border-t border-[#2E3440] space-y-4">
+                {/* Technical env status */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="rounded-lg border border-[#2E3440] bg-[#101217] p-3 space-y-1">
+                    <p className="text-[11px] text-[#8690A2]">MANAGED_AI_PROVIDER</p>
+                    <p className="text-sm font-semibold text-[#E8ECF3] font-mono">
+                      {summary?.managedAiProvider ?? 'groq'}
+                    </p>
+                    <p className="text-[11px] text-[#8690A2]">Single provider (no fallback)</p>
+                  </div>
 
-            {showFutureOptions && (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-[#17233A] text-xs">
-                <div className="rounded-lg border border-[#17233A] bg-[#060B16] p-3.5 space-y-1.5">
-                  <p className="font-semibold text-white">Additional Groq Models</p>
-                  <p className="text-slate-400 leading-relaxed">
-                    Currently single-model mode with no auto-switching. Later, set optional{' '}
-                    <code className="text-slate-200">GROQ_ALLOWED_MODELS</code> to manage an explicit
-                    multi-model list.
-                  </p>
-                  <p className="text-[11px] text-slate-500">Status: Optional (derived automatically)</p>
+                  <div className="rounded-lg border border-[#2E3440] bg-[#101217] p-3 space-y-1">
+                    <p className="text-[11px] text-[#8690A2]">GROQ_API_KEY</p>
+                    <p className="text-sm font-semibold flex items-center gap-1.5">
+                      {summary?.groqKeyConfigured ? (
+                        <>
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                          <span className="text-emerald-300">Detected</span>
+                        </>
+                      ) : (
+                        <>
+                          <AlertCircle className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                          <span className="text-amber-300">Not detected</span>
+                        </>
+                      )}
+                    </p>
+                    <p className="text-[11px] text-[#8690A2]">Server-only secret (hidden)</p>
+                  </div>
+
+                  <div className="rounded-lg border border-[#2E3440] bg-[#101217] p-3 space-y-1">
+                    <p className="text-[11px] text-[#8690A2]">GROQ_MODEL</p>
+                    <p className="text-xs font-semibold text-[#E8ECF3] font-mono break-all">
+                      {summary?.primaryModel || 'Not set'}
+                    </p>
+                    <p className="text-[11px] text-[#8690A2]">
+                      {summary?.singleModelMode
+                        ? summary.primaryModelEligible
+                          ? 'Locked primary model'
+                          : 'Ineligible model ID'
+                        : 'Set server-side or run discovery'}
+                    </p>
+                  </div>
+
+                  <div className="rounded-lg border border-[#2E3440] bg-[#101217] p-3 space-y-1">
+                    <p className="text-[11px] text-[#8690A2]">Eligibility &amp; fallback</p>
+                    <p className="text-xs font-semibold text-[#E8ECF3]">
+                      {summary?.allowlistMode === 'explicit_env' ? 'Explicit env allowlist' : 'Backend-derived'}
+                    </p>
+                    <p className="text-[11px] text-[#8690A2]">Auto-switch: Off · Fallback: Off</p>
+                  </div>
                 </div>
 
-                <div className="rounded-lg border border-[#17233A] bg-[#060B16] p-3.5 space-y-1.5">
-                  <p className="font-semibold text-white">BYOK Providers</p>
-                  <p className="text-slate-400 leading-relaxed">
-                    OpenAI, Anthropic, and Gemini BYOK stay off by default. To enable later, set{' '}
-                    <code className="text-slate-200">ENABLE_BYOK=true</code> and{' '}
-                    <code className="text-slate-200">CREDENTIALS_ENCRYPTION_KEY</code> in server secrets.
-                  </p>
-                  <p className="text-[11px] text-slate-500">
-                    Status: {summary?.byokEnabled ? 'Enabled' : 'Disabled (default)'}
-                  </p>
+                {/* Built-in conservative defaults */}
+                {summary && (
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2">
+                      <ShieldCheck className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+                      <h3 className="text-xs font-semibold text-[#E8ECF3]">
+                        Built-In Rate Limits &amp; Quotas (All Optional Env Vars)
+                      </h3>
+                    </div>
+                    <p className="text-[11.5px] text-[#A9B1C0] leading-relaxed">
+                      On HTTP 429 or limit exhaustion, requests stop immediately with zero retries,
+                      model switching, or paid upgrades.
+                    </p>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
+                      <div className="rounded-md border border-[#2E3440] bg-[#101217] px-3 py-2">
+                        <span className="block text-[10.5px] text-[#8690A2]">Monthly / user</span>
+                        <span className="font-mono font-medium text-[#E8ECF3]">{summary.defaults.devMonthlyLimit}</span>
+                      </div>
+                      <div className="rounded-md border border-[#2E3440] bg-[#101217] px-3 py-2">
+                        <span className="block text-[10.5px] text-[#8690A2]">Global / day</span>
+                        <span className="font-mono font-medium text-[#E8ECF3]">{summary.defaults.globalDailyRequestCap}</span>
+                      </div>
+                      <div className="rounded-md border border-[#2E3440] bg-[#101217] px-3 py-2">
+                        <span className="block text-[10.5px] text-[#8690A2]">Global RPM</span>
+                        <span className="font-mono font-medium text-[#E8ECF3]">{summary.defaults.globalRpm}</span>
+                      </div>
+                      <div className="rounded-md border border-[#2E3440] bg-[#101217] px-3 py-2">
+                        <span className="block text-[10.5px] text-[#8690A2]">Global TPM</span>
+                        <span className="font-mono font-medium text-[#E8ECF3]">{summary.defaults.globalTpm}</span>
+                      </div>
+                      <div className="rounded-md border border-[#2E3440] bg-[#101217] px-3 py-2">
+                        <span className="block text-[10.5px] text-[#8690A2]">User RPM</span>
+                        <span className="font-mono font-medium text-[#E8ECF3]">{summary.defaults.perUserRpm}</span>
+                      </div>
+                      <div className="rounded-md border border-[#2E3440] bg-[#101217] px-3 py-2">
+                        <span className="block text-[10.5px] text-[#8690A2]">In / Out tok</span>
+                        <span className="font-mono font-medium text-[#E8ECF3]">
+                          {summary.defaults.maxInputTokens}/{summary.defaults.maxOutputTokens}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Optional future provider flags */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs pt-2 border-t border-[#2E3440]">
+                  <div className="rounded-lg border border-[#2E3440] bg-[#101217] p-3 space-y-1">
+                    <p className="font-semibold text-[#E8ECF3]">Additional Groq Models</p>
+                    <p className="text-[#A9B1C0] leading-relaxed">
+                      Optional <code className="text-[#E8ECF3]">GROQ_ALLOWED_MODELS</code> allowlist.
+                    </p>
+                    <p className="text-[11px] text-[#8690A2]">
+                      Mode: {summary?.allowlistMode === 'explicit_env' ? 'Explicit' : 'Backend-derived'}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-[#2E3440] bg-[#101217] p-3 space-y-1">
+                    <p className="font-semibold text-[#E8ECF3]">BYOK Credentials</p>
+                    <p className="text-[#A9B1C0] leading-relaxed">
+                      Requires <code className="text-[#E8ECF3]">ENABLE_BYOK=true</code> and{' '}
+                      <code className="text-[#E8ECF3]">CREDENTIALS_ENCRYPTION_KEY</code>.
+                    </p>
+                    <p className="text-[11px] text-[#8690A2]">
+                      Status: {summary?.byokEnabled ? 'Enabled' : 'Disabled (default)'}
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-[#2E3440] bg-[#101217] p-3 space-y-1">
+                    <p className="font-semibold text-[#E8ECF3]">Local Ollama (Dev Only)</p>
+                    <p className="text-[#A9B1C0] leading-relaxed">
+                      Set <code className="text-[#E8ECF3]">ENABLE_LOCAL_OLLAMA=true</code> in dev.
+                    </p>
+                    <p className="text-[11px] text-[#8690A2]">
+                      Status: {summary?.ollamaEnabled ? 'Enabled (dev)' : 'Disabled (default)'}
+                    </p>
+                  </div>
                 </div>
 
-                <div className="rounded-lg border border-[#17233A] bg-[#060B16] p-3.5 space-y-1.5">
-                  <p className="font-semibold text-white">Local Ollama (Dev Only)</p>
-                  <p className="text-slate-400 leading-relaxed">
-                    Blocked in production. For local development later, set{' '}
-                    <code className="text-slate-200">ENABLE_LOCAL_OLLAMA=true</code> on a loopback
-                    endpoint.
-                  </p>
-                  <p className="text-[11px] text-slate-500">
-                    Status: {summary?.ollamaEnabled ? 'Enabled (dev)' : 'Disabled (default)'}
-                  </p>
+                {/* Troubleshooting-only manual model discovery */}
+                <div className="pt-3 border-t border-[#2E3440] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5 text-xs">
+                    <p className="font-semibold text-[#E8ECF3]">Troubleshooting: Model Discovery</p>
+                    <p className="text-[#8690A2] leading-relaxed">
+                      Normally resolved automatically when needed with caching and cooldowns.
+                      {data?.modelsDiscoveredAt
+                        ? ` Last verified: ${new Date(data.modelsDiscoveredAt).toLocaleString()}.`
+                        : ' Not queried yet.'}
+                      {data?.readiness?.lastDiscoveryError
+                        ? ` Last error: ${data.readiness.lastDiscoveryError}`
+                        : ''}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={discovering || !data?.configured}
+                    onClick={() => void handleTroubleshootDiscover()}
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[#353B46] bg-[#101217] hover:bg-[#252A35] text-xs font-medium text-[#E8ECF3] disabled:opacity-50 whitespace-nowrap shrink-0 self-start sm:self-auto"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${discovering ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>{discovering ? 'Checking...' : 'Discover Models'}</span>
+                  </button>
                 </div>
               </div>
             )}

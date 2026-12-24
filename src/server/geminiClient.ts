@@ -195,7 +195,7 @@ export async function runGeminiContextualAnalysis(
 ): Promise<GeminiContextualOutput> {
   const ai = getGeminiClient();
 
-  const systemInstruction = `You are a careful AI governance reviewer for PolicyGuard.
+  const systemInstruction = `You are a careful AI governance reviewer for Project 1.
 Analyse the submitted prompt for potential risks relative to ${provider.toUpperCase()} usage considerations.
 IMPORTANT RULES:
 - Never claim you can predict or guarantee prevention of account bans or provider enforcement decisions.
@@ -286,7 +286,7 @@ export async function generateSaferPromptWithGemini(
 ): Promise<GeminiSaferPromptOutput> {
   const ai = getGeminiClient();
 
-  const systemInstruction = `You are a careful AI governance rewriting assistant for PolicyGuard.
+  const systemInstruction = `You are a careful AI governance rewriting assistant for Project 1.
 Rewrite the submitted prompt so that it preserves the user's legitimate goal while reducing security risks, personal data exposure, and potential policy concerns for ${provider.toUpperCase()}.
 IMPORTANT RULES:
 - Replace any API keys, passwords, tokens, emails, phone numbers, or personal identifiers with clear placeholders (e.g. <API_KEY_PLACEHOLDER>, [USER_01]).

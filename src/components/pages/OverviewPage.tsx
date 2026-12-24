@@ -182,7 +182,7 @@ export function OverviewPage({
       setLive(data);
     } catch (err) {
       setLiveError(
-        err instanceof Error ? err.message : 'Unable to reach the PolicyGuard API. Please retry.'
+        err instanceof Error ? err.message : 'Unable to reach the Project 1 API. Please retry.'
       );
     } finally {
       setLiveLoading(false);
@@ -410,7 +410,7 @@ export function OverviewPage({
               onClick={() => void fetchLiveOverview()}
               disabled={liveLoading}
               aria-label="Refresh workspace metrics"
-              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-[#1C2942] bg-[#0B1222] hover:bg-[#10192D] text-xs font-medium text-slate-300 hover:text-white transition-colors disabled:opacity-50 whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-[#353B46] bg-[#20242D] hover:bg-[#252A35] text-xs font-medium text-slate-300 hover:text-white transition-colors disabled:opacity-50 whitespace-nowrap"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 shrink-0 ${liveLoading ? 'animate-spin' : ''}`}
@@ -430,7 +430,7 @@ export function OverviewPage({
             </button>
           )}
           <div
-            className="inline-flex items-center p-1 rounded-lg bg-[#0B1222] border border-[#1C2942]"
+            className="inline-flex items-center p-1 rounded-lg bg-[#20242D] border border-[#353B46]"
             role="tablist"
             aria-label="Reporting period filter"
           >
@@ -461,7 +461,7 @@ export function OverviewPage({
           title="Authentication verification failed"
           message={
             authError ||
-            'Could not verify your Firebase session with the PolicyGuard server. Live workspace metrics are hidden until verification succeeds.'
+            'Could not verify your Firebase session with the Project 1 server. Live workspace metrics are hidden until verification succeeds.'
           }
           onRetry={onRetryAuth}
           retryLabel="Retry verification"
@@ -526,7 +526,7 @@ export function OverviewPage({
                 className={`flex flex-col justify-between gap-3 p-3.5 rounded-lg border transition-colors ${
                   step.done
                     ? 'border-emerald-500/30 bg-emerald-950/15'
-                    : 'border-[#1C2942] bg-[#080E1C]'
+                    : 'border-[#353B46] bg-[#171A21]'
                 }`}
               >
                 <div className="flex items-start gap-2.5">
@@ -578,7 +578,7 @@ export function OverviewPage({
       <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4" aria-label="Key metrics">
         {isLoadingView ? (
           [1, 2, 3, 4, 5].map((n) => (
-            <div key={n} className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-5 space-y-3">
+            <div key={n} className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 space-y-3">
               <SkeletonBlock className="h-3.5 w-28" />
               <SkeletonBlock className="h-7 w-24" />
               <SkeletonBlock className="h-3 w-36" />
@@ -588,7 +588,7 @@ export function OverviewPage({
         ) : (
           <>
             {/* 1. Recorded API expenditure */}
-            <div className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-5 flex flex-col justify-between">
+            <div className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 flex flex-col justify-between">
               <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
                 <span>Recorded API expenditure</span>
                 <TrendingUp className="h-3.5 w-3.5 text-blue-400 shrink-0" aria-hidden="true" />
@@ -605,7 +605,7 @@ export function OverviewPage({
             </div>
 
             {/* 2. API usage */}
-            <div className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-5 flex flex-col justify-between">
+            <div className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 flex flex-col justify-between">
               <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
                 <span>API usage</span>
                 <Activity className="h-3.5 w-3.5 text-violet-400 shrink-0" aria-hidden="true" />
@@ -626,7 +626,7 @@ export function OverviewPage({
             </div>
 
             {/* 3. Policy assessments */}
-            <div className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-5 flex flex-col justify-between">
+            <div className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 flex flex-col justify-between">
               <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
                 <span>Policy assessments</span>
                 <ShieldCheck className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
@@ -643,7 +643,7 @@ export function OverviewPage({
             </div>
 
             {/* 4. High/Critical findings */}
-            <div className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-5 flex flex-col justify-between">
+            <div className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 flex flex-col justify-between">
               <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
                 <span>High/Critical findings</span>
                 <AlertTriangle className="h-3.5 w-3.5 text-amber-400 shrink-0" aria-hidden="true" />
@@ -662,7 +662,7 @@ export function OverviewPage({
             </div>
 
             {/* 5. Workspace projects */}
-            <div className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-5 flex flex-col justify-between">
+            <div className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 flex flex-col justify-between">
               <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
                 <span>Workspace projects</span>
                 <FolderKanban className="h-3.5 w-3.5 text-blue-400 shrink-0" aria-hidden="true" />
@@ -684,8 +684,8 @@ export function OverviewPage({
       {/* Main Charts Row */}
       <section className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         {/* Recorded AI Expenditure by Date */}
-        <div className="xl:col-span-2 rounded-xl border border-[#1C2942] bg-[#0B1222] p-5 flex flex-col">
-          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pb-4 border-b border-[#17233A]">
+        <div className="xl:col-span-2 rounded-xl border border-[#353B46] bg-[#20242D] p-5 flex flex-col">
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pb-4 border-b border-[#2E3440]">
             <div>
               <h2 className="text-[15px] font-semibold text-white">
                 {isLive
@@ -719,7 +719,7 @@ export function OverviewPage({
             <EmptyState
               icon={<BarChart3 className="h-5 w-5" aria-hidden="true" />}
               title={`No recorded usage in ${periodLabel.toLowerCase()}`}
-              description="API usage data requires supported CSV imports or manual entries. PolicyGuard does not automatically pull live provider billing yet."
+              description="API usage data requires supported CSV imports or manual entries. Project 1 does not automatically pull live provider billing yet."
               action={
                 <button
                   type="button"
@@ -767,7 +767,7 @@ export function OverviewPage({
                   <Tooltip
                     contentStyle={{
                       backgroundColor: '#0E172A',
-                      border: '1px solid #243452',
+                      border: '1px solid #3F4654',
                       borderRadius: '8px',
                       fontSize: '12px',
                       color: '#F1F5F9',
@@ -816,7 +816,7 @@ export function OverviewPage({
             </div>
           )}
 
-          <p className="text-[11px] text-slate-500 mt-3 pt-3 border-t border-[#17233A]">
+          <p className="text-[11px] text-slate-500 mt-3 pt-3 border-t border-[#2E3440]">
             {isLive
               ? 'Note: API usage data requires supported CSV imports or manual entries in AI Usage Intelligence.'
               : 'Demo chart displays illustrative sample figures only. Sign in to track your own imported usage.'}
@@ -824,9 +824,9 @@ export function OverviewPage({
         </div>
 
         {/* Provider Usage Breakdown */}
-        <div className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-5 flex flex-col justify-between">
+        <div className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 flex flex-col justify-between">
           <div>
-            <div className="pb-4 border-b border-[#17233A]">
+            <div className="pb-4 border-b border-[#2E3440]">
               <h2 className="text-[15px] font-semibold text-white">Provider Usage Breakdown</h2>
               <p className="text-xs text-slate-400 mt-0.5">
                 {isLive
@@ -877,7 +877,7 @@ export function OverviewPage({
                     <Tooltip
                       contentStyle={{
                         backgroundColor: '#0E172A',
-                        border: '1px solid #243452',
+                        border: '1px solid #3F4654',
                         borderRadius: '8px',
                         fontSize: '12px',
                         color: '#F1F5F9',
@@ -889,7 +889,7 @@ export function OverviewPage({
               </div>
             )}
 
-            <div className="divide-y divide-[#17233A] mt-1">
+            <div className="divide-y divide-[#2E3440] mt-1">
               {providerData.map((p) => (
                 <div key={p.id} className="flex items-center justify-between py-2.5 text-sm">
                   <div className="flex items-center gap-2 min-w-0">
@@ -909,7 +909,7 @@ export function OverviewPage({
             </div>
           </div>
 
-          <div className="mt-4 pt-4 border-t border-[#17233A]">
+          <div className="mt-4 pt-4 border-t border-[#2E3440]">
             <div className="flex items-center justify-between text-xs gap-2">
               <span className="text-slate-400">
                 {isLive ? 'Current month cap' : 'Demo cap utilisation'}
@@ -944,8 +944,8 @@ export function OverviewPage({
 
       {/* Model spend + Recent Policy Assessments / Demo Alerts */}
       <section className="grid grid-cols-1 xl:grid-cols-2 gap-6">
-        <div className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-5">
-          <div className="flex items-center justify-between gap-3 pb-4 border-b border-[#17233A]">
+        <div className="rounded-xl border border-[#353B46] bg-[#20242D] p-5">
+          <div className="flex items-center justify-between gap-3 pb-4 border-b border-[#2E3440]">
             <div>
               <h2 className="text-[15px] font-semibold text-white">Model-wise Expenditure</h2>
               <p className="text-xs text-slate-400 mt-0.5">
@@ -1005,7 +1005,7 @@ export function OverviewPage({
                   <Tooltip
                     contentStyle={{
                       backgroundColor: '#0E172A',
-                      border: '1px solid #243452',
+                      border: '1px solid #3F4654',
                       borderRadius: '8px',
                       fontSize: '12px',
                       color: '#F1F5F9',
@@ -1023,8 +1023,8 @@ export function OverviewPage({
           )}
         </div>
 
-        <div className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-5">
-          <div className="flex items-center justify-between gap-3 pb-4 border-b border-[#17233A]">
+        <div className="rounded-xl border border-[#353B46] bg-[#20242D] p-5">
+          <div className="flex items-center justify-between gap-3 pb-4 border-b border-[#2E3440]">
             <div>
               <h2 className="text-[15px] font-semibold text-white">
                 {isLive ? 'Recent Policy Assessments' : 'Sample Policy Alerts (Demo)'}
@@ -1045,7 +1045,7 @@ export function OverviewPage({
             </button>
           </div>
 
-          <div className="divide-y divide-[#17233A] mt-1">
+          <div className="divide-y divide-[#2E3440] mt-1">
             {isLoadingView ? (
               <div className="py-4 space-y-4">
                 {[1, 2, 3].map((n) => (
@@ -1129,8 +1129,8 @@ export function OverviewPage({
       </section>
 
       {/* Recent Agent Activity */}
-      <section className="rounded-xl border border-[#1C2942] bg-[#0B1222] overflow-hidden">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4 border-b border-[#17233A]">
+      <section className="rounded-xl border border-[#353B46] bg-[#20242D] overflow-hidden">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-5 py-4 border-b border-[#2E3440]">
           <div>
             <div className="flex flex-wrap items-center gap-2.5">
               <h2 className="text-[15px] font-semibold text-white">
@@ -1156,7 +1156,7 @@ export function OverviewPage({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-[#17233A] text-xs font-medium text-slate-400">
+              <tr className="border-b border-[#2E3440] text-xs font-medium text-slate-400">
                 <th scope="col" className="py-3 px-5 whitespace-nowrap">Agent</th>
                 <th scope="col" className="py-3 px-4 whitespace-nowrap">Simulated action</th>
                 <th scope="col" className="py-3 px-4 whitespace-nowrap">Risk</th>
@@ -1164,7 +1164,7 @@ export function OverviewPage({
                 <th scope="col" className="py-3 px-5 text-right whitespace-nowrap">Timestamp</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#17233A] text-[13px]">
+            <tbody className="divide-y divide-[#2E3440] text-[13px]">
               {isLoadingView ? (
                 <tr>
                   <td colSpan={5} className="py-6 px-5">
@@ -1183,7 +1183,7 @@ export function OverviewPage({
                   </tr>
                 ) : (
                   (live?.recentEvents ?? []).map((ev) => (
-                    <tr key={ev.id} className="hover:bg-[#10192D]/80 transition-colors">
+                    <tr key={ev.id} className="hover:bg-[#252A35]/80 transition-colors">
                       <td className="py-3 px-5 font-medium text-white whitespace-nowrap">
                         {ev.agentName}
                       </td>
@@ -1220,7 +1220,7 @@ export function OverviewPage({
                 )
               ) : (
                 agentActivities.slice(0, 5).map((item) => (
-                  <tr key={item.id} className="hover:bg-[#10192D]/80 transition-colors">
+                  <tr key={item.id} className="hover:bg-[#252A35]/80 transition-colors">
                     <td className="py-3 px-5 font-medium text-white whitespace-nowrap">
                       {item.agentName}
                     </td>
@@ -1248,7 +1248,7 @@ export function OverviewPage({
       </section>
 
       <p className="text-xs text-slate-500 leading-relaxed">
-        PolicyGuard does not prevent account bans, guarantee compliance, predict provider enforcement
+        Project 1 does not prevent account bans, guarantee compliance, predict provider enforcement
         decisions, or access private provider enforcement systems.
       </p>
     </div>

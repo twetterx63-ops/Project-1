@@ -678,7 +678,7 @@ export function buildPromptRefinementInstructions(params: {
           ? `Anthropic Claude (${params.targetModel})`
           : `Google Gemini (${params.targetModel})`;
 
-  const systemInstruction = `You are a thoughtful prompt engineering assistant inside PolicyGuard.
+  const systemInstruction = `You are a thoughtful prompt engineering assistant inside Project 1.
 Your job is to improve the user's natural-language prompt so it is clearer, better scoped, and more useful for ${targetLabel}.
 Focus on strengthening only the aspects that genuinely help:
 - Objective clarity

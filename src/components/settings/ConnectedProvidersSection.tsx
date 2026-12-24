@@ -279,9 +279,9 @@ export function ConnectedProvidersSection({
     <section
       id="connected-providers"
       aria-labelledby="pg-connected-providers-title"
-      className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-5 space-y-5"
+      className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 space-y-5"
     >
-      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pb-4 border-b border-[#17233A]">
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 pb-4 border-b border-[#2E3440]">
         <div className="flex items-start gap-2.5">
           <KeyRound className="h-4 w-4 text-blue-400 shrink-0 mt-1" aria-hidden="true" />
           <div>
@@ -290,7 +290,7 @@ export function ConnectedProvidersSection({
             </h2>
             <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
               Bring your own API key for OpenAI, Anthropic Claude, or Google Gemini to power the
-              Prompt Engineering Studio. Connecting a provider is optional.
+              Prompt Intelligence. Connecting a provider is optional.
             </p>
           </div>
         </div>
@@ -301,12 +301,12 @@ export function ConnectedProvidersSection({
       </div>
 
       {/* Consumer subscription & billing disclosure */}
-      <div className="flex items-start gap-2.5 rounded-lg border border-[#1C2942] bg-[#080E1C] px-4 py-3 text-xs text-slate-300 leading-relaxed">
+      <div className="flex items-start gap-2.5 rounded-lg border border-[#353B46] bg-[#171A21] px-4 py-3 text-xs text-slate-300 leading-relaxed">
         <Info className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
         <div className="space-y-1">
           <p>
             <strong className="font-medium text-white">API billing is separate from consumer subscriptions.</strong>{' '}
-            ChatGPT Plus/Pro, Claude Pro/Max, and consumer Gemini plans do <strong className="font-medium text-white">not</strong> grant API access. PolicyGuard never asks for consumer account logins or OAuth access to those plans.
+            ChatGPT Plus/Pro, Claude Pro/Max, and consumer Gemini plans do <strong className="font-medium text-white">not</strong> grant API access. Project 1 never asks for consumer account logins or OAuth access to those plans.
           </p>
           <p className="text-slate-400">
             Keys belong exclusively to your individual account, are encrypted server-side with
@@ -316,7 +316,7 @@ export function ConnectedProvidersSection({
       </div>
 
       {!isAuthenticated ? (
-        <div className="rounded-lg border border-[#1C2942] bg-[#080E1C] p-6 text-center space-y-3">
+        <div className="rounded-lg border border-[#353B46] bg-[#171A21] p-6 text-center space-y-3">
           <p className="text-sm font-medium text-slate-100">
             Sign in to connect your personal AI provider keys
           </p>
@@ -337,13 +337,13 @@ export function ConnectedProvidersSection({
       ) : (
         <>
           {!byokEnabled && (
-            <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/35 bg-amber-950/20 px-4 py-3 text-xs text-amber-100 leading-relaxed">
-              <Info className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="flex items-start gap-2.5 rounded-lg border border-[#353B46] bg-[#171A21] px-4 py-3 text-xs text-[#A9B1C0] leading-relaxed">
+              <Info className="h-4 w-4 text-[#5687ED] shrink-0 mt-0.5" aria-hidden="true" />
               <span>
-                <strong className="font-semibold text-white">BYOK is currently disabled.</strong>{' '}
-                OpenAI, Anthropic, and Gemini BYOK connections (plus local Ollama) are turned off in
-                this Groq-only free-tier configuration (<code>MANAGED_AI_PROVIDER=groq</code>).
-                Existing records remain preserved and Manual Prompt Builder stays available offline.
+                <strong className="font-semibold text-[#E8ECF3]">BYOK is currently disabled.</strong>{' '}
+                Connecting personal OpenAI, Anthropic, or Gemini API keys is optional and turned off
+                in the current configuration. See <strong className="text-[#E8ECF3]">Developer Information</strong>{' '}
+                above for technical details. Manual Mode remains available offline.
               </span>
             </div>
           )}
@@ -382,12 +382,12 @@ export function ConnectedProvidersSection({
                     className={`rounded-lg border p-4 space-y-3 transition-colors ${
                       conn?.isDefault
                         ? 'border-blue-500/45 bg-[#0C162B]'
-                        : 'border-[#1C2942] bg-[#080E1C]'
+                        : 'border-[#353B46] bg-[#171A21]'
                     }`}
                   >
                     <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                       <div className="flex items-start gap-3 min-w-0">
-                        <div className="h-9 w-9 rounded-lg border border-[#1C2942] bg-[#0B1222] flex items-center justify-center shrink-0">
+                        <div className="h-9 w-9 rounded-lg border border-[#353B46] bg-[#20242D] flex items-center justify-center shrink-0">
                           <ProviderMark id={card.id} className="h-5 w-5" />
                         </div>
                         <div className="min-w-0">
@@ -436,7 +436,7 @@ export function ConnectedProvidersSection({
                     </div>
 
                     {conn && (
-                      <div className="pt-3 border-t border-[#17233A] space-y-3">
+                      <div className="pt-3 border-t border-[#2E3440] space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                           <span className="font-mono text-slate-300">
                             Key: {conn.keyMasked}
@@ -476,7 +476,7 @@ export function ConnectedProvidersSection({
                                 onChange={(e) =>
                                   void handleUpdate(card.id, { defaultModel: e.target.value })
                                 }
-                                className="w-full rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2 text-xs font-mono text-slate-100 focus:border-blue-500 focus:outline-none disabled:opacity-50"
+                                className="w-full rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2 text-xs font-mono text-slate-100 focus:border-blue-500 focus:outline-none disabled:opacity-50"
                               >
                                 {conn.availableModels.map((m) => (
                                   <option key={m.id} value={m.id}>
@@ -496,7 +496,7 @@ export function ConnectedProvidersSection({
                               type="button"
                               disabled={isBusy}
                               onClick={() => void handleTest(card.id)}
-                              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#243452] bg-[#0B1222] hover:bg-[#10192D] text-xs font-medium text-slate-200 disabled:opacity-50 whitespace-nowrap"
+                              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#3F4654] bg-[#20242D] hover:bg-[#252A35] text-xs font-medium text-slate-200 disabled:opacity-50 whitespace-nowrap"
                             >
                               {busyAction === 'testing' ? (
                                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -532,7 +532,7 @@ export function ConnectedProvidersSection({
                                   type="button"
                                   disabled={isBusy}
                                   onClick={() => setConfirmDisconnect(null)}
-                                  className="px-2.5 py-2 rounded-lg border border-[#243452] text-xs text-slate-300 hover:bg-[#10192D]"
+                                  className="px-2.5 py-2 rounded-lg border border-[#3F4654] text-xs text-slate-300 hover:bg-[#252A35]"
                                 >
                                   Cancel
                                 </button>
@@ -560,7 +560,7 @@ export function ConnectedProvidersSection({
                         e.preventDefault();
                         void handleConnect(card.id);
                       }}
-                      className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-[#17233A]"
+                      className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-[#2E3440]"
                     >
                       <label htmlFor={`pg-key-input-${card.id}`} className="sr-only">
                         {conn ? `Replace ${card.name} API key` : `Enter ${card.name} API key`}
@@ -582,7 +582,7 @@ export function ConnectedProvidersSection({
                               ? `Paste a new key to replace (${card.keyPlaceholder})`
                               : card.keyPlaceholder
                         }
-                        className="flex-1 rounded-lg border border-[#1C2942] bg-[#060B16] px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none disabled:opacity-50"
+                        className="flex-1 rounded-lg border border-[#353B46] bg-[#101217] px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none disabled:opacity-50"
                       />
                       <button
                         type="submit"

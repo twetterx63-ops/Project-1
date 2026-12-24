@@ -85,7 +85,7 @@ export function ReportsPage({
   const exportExpenditure = () => {
     if (isAuthenticated) {
       downloadCSV(
-        'policyguard-workspace-usage-report.csv',
+        'project-1-workspace-usage-report.csv',
         ['Date', 'Provider', 'Model', 'Input Tokens', 'Output Tokens', 'Cost (INR)', 'Cost Basis', 'Source'],
         liveUsage.map((r) => [
           r.usageDate,
@@ -110,7 +110,7 @@ export function ReportsPage({
       row.forecast ? 'Estimate' : 'Simulated actual',
     ]);
     downloadCSV(
-      `policyguard-monthly-expenditure-${workspace.id}.csv`,
+      `project-1-monthly-expenditure-${workspace.id}.csv`,
       ['Period', 'OpenAI (INR)', 'Anthropic (INR)', 'Gemini (INR)', 'Total (INR)', 'Type'],
       rows
     );
@@ -130,11 +130,11 @@ export function ReportsPage({
         ];
       });
       downloadCSV(
-        'policyguard-provider-summary.csv',
+        'project-1-provider-summary.csv',
         ['Provider', 'Records', 'Input Tokens', 'Output Tokens', 'Recorded Spend (INR)'],
         summary
       );
-      onNotify('Provider summary exported', 'Generated from live PostgreSQL records.', 'success');
+      onNotify('Provider summary exported', 'Generated from your saved workspace records.', 'success');
       return;
     }
     const rows = PROVIDER_SUMMARY_30D.map((p) => [
@@ -147,7 +147,7 @@ export function ReportsPage({
       p.dataSource,
     ]);
     downloadCSV(
-      `policyguard-provider-usage-${workspace.id}.csv`,
+      `project-1-provider-usage-${workspace.id}.csv`,
       ['Provider', 'Requests', 'Input Tokens', 'Output Tokens', 'Spend (INR)', 'Share', 'Data Source'],
       rows
     );
@@ -157,7 +157,7 @@ export function ReportsPage({
   const exportPolicyRisk = () => {
     if (isAuthenticated) {
       downloadCSV(
-        'policyguard-policy-assessments.csv',
+        'project-1-policy-assessments.csv',
         ['Date', 'Provider', 'Category', 'Severity', 'Internal Score (0-100)', 'Engine Mode'],
         liveAssessments.map((a) => [
           a.createdAt,
@@ -190,7 +190,7 @@ export function ReportsPage({
       'Session rule check',
     ]);
     downloadCSV(
-      `policyguard-policy-risk-summary-${workspace.id}.csv`,
+      `project-1-policy-risk-summary-${workspace.id}.csv`,
       ['Time', 'Provider', 'Project / Workspace', 'Category', 'Risk Level', 'Summary', 'Source'],
       [...checkRows, ...alertRows]
     );
@@ -200,7 +200,7 @@ export function ReportsPage({
   const exportAgentReport = () => {
     if (isAuthenticated) {
       downloadCSV(
-        'policyguard-agent-governance-events.csv',
+        'project-1-agent-governance-events.csv',
         ['Timestamp', 'Agent', 'Provider', 'Action', 'Detail', 'Risk', 'Decision'],
         liveEvents.map((e) => [
           e.createdAt,
@@ -227,7 +227,7 @@ export function ReportsPage({
       a.ruleMatched,
     ]);
     downloadCSV(
-      `policyguard-agent-activity-${workspace.id}.csv`,
+      `project-1-agent-activity-${workspace.id}.csv`,
       ['Timestamp', 'Agent', 'Provider', 'Project', 'Action', 'Detail', 'Risk', 'Simulated Status', 'Rule Matched'],
       rows
     );
@@ -317,11 +317,11 @@ export function ReportsPage({
           return (
             <div
               key={card.id}
-              className="rounded-xl border border-[#1C2942] bg-[#0B1222] p-5 flex flex-col justify-between"
+              className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 flex flex-col justify-between"
             >
               <div>
                 <div className="flex items-center gap-3">
-                  <div className="h-9 w-9 rounded-lg bg-[#080E1C] border border-[#1C2942] flex items-center justify-center shrink-0">
+                  <div className="h-9 w-9 rounded-lg bg-[#171A21] border border-[#353B46] flex items-center justify-center shrink-0">
                     <Icon className="h-4 w-4 text-blue-400" aria-hidden="true" />
                   </div>
                   <h2 className="text-[15px] font-semibold text-white">{card.title}</h2>
@@ -331,7 +331,7 @@ export function ReportsPage({
                 </p>
               </div>
 
-              <div className="mt-5 pt-4 border-t border-[#17233A] flex flex-wrap items-center justify-between gap-4">
+              <div className="mt-5 pt-4 border-t border-[#2E3440] flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <p className="text-[11px] text-slate-500">{card.metricLabel}</p>
                   <p className="text-lg font-semibold font-mono tabular-nums text-white mt-0.5">

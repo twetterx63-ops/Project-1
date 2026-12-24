@@ -81,6 +81,8 @@ export interface PolicySummarySnapshot {
     recommendedAction: string;
   }[];
   engineMode: 'deterministic' | 'deterministic_plus_gemini';
+  /** Where the deterministic policy check executed (local browser vs Project 1 backend). */
+  executionLocation?: 'local_browser' | 'server';
 }
 
 export interface PromptIntelligenceResult {

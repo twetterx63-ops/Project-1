@@ -13,17 +13,18 @@ import {
   buildRecommendedAiHint,
   computePromptFingerprint,
   computeTokenEstimateSummary,
-  detectScriptInfo,
+  evaluateLocalPolicyCheck,
+  executePromptSubmission,
   getTargetAiProfile,
   isConsentGrantValid,
   refinePromptLocally,
-  resolveProcessingPlan,
-  selectRefinementStrategy,
+  shouldSubmitOnComposerKeyDown,
   type ConsentGrant,
   type ConsentScopeKey,
   type PolicySummarySnapshot,
   type ProcessingPreference,
   type PromptIntelligenceResult,
+  type ProviderKey,
   type RefinementStrategyId,
   type TargetAiProfileId,
 } from '../../shared/intelligence';
@@ -163,6 +164,9 @@ export function HomePage({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const threadEndRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const activeRequestIdRef = useRef(0);
+  const inFlightPromptRef = useRef<string | null>(null);
+  const isComposingRef = useRef(false);
 
   const [messages, setMessages] = useState<ChatTurn[]>([]);
   const [draft, setDraft] = useState('');
@@ -192,7 +196,11 @@ export function HomePage({
 
   // Reset conversation cleanly on New Chat — deliberately preserves valid unchanged consent!
   useEffect(() => {
+    activeRequestIdRef.current += 1;
     abortRef.current?.abort();
+    abortRef.current = null;
+    inFlightPromptRef.current = null;
+    isComposingRef.current = false;
     setMessages([]);
     setDraft('');
     setPreferencesOpen(false);
@@ -216,13 +224,15 @@ export function HomePage({
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [draft]);
 
-  // Optional deterministic policy check — ONLY invoked when toggle is ON
-  const runOptionalPolicyCheck = async (
-    promptText: string,
-    targetId: TargetAiProfileId
-  ): Promise<PolicySummarySnapshot | null> => {
-    if (!policyCheckEnabled) return null;
-    const policyProvider = mapTargetToPolicyProvider(targetId);
+  // Optional server-side deterministic policy check — ONLY invoked in authorised external AI mode
+  // when Policy Check is ON. Strict Local-only and local fallback modes run purely in-browser.
+  const runServerPolicyCheck = async (params: {
+    promptText: string;
+    policyProvider: ProviderKey;
+    signal: AbortSignal;
+  }): Promise<PolicySummarySnapshot | null> => {
+    const { promptText, policyProvider, signal } = params;
+    if (signal.aborted) return null;
     const submittedFingerprint = computePromptFingerprint(promptText);
 
     try {
@@ -234,10 +244,11 @@ export function HomePage({
 
       const res = await fetchFn(endpoint, {
         method: 'POST',
+        signal,
         headers: isLive ? undefined : { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      if (!res.ok) return null;
+      if (signal.aborted || !res.ok) return null;
       const body = (await res.json().catch(() => ({}))) as {
         assessment?: {
           provider: 'openai' | 'anthropic' | 'gemini';
@@ -272,6 +283,7 @@ export function HomePage({
           }[];
         };
       };
+      if (signal.aborted) return null;
       const record = isLive ? body.assessment : body.preview;
       if (!record) return null;
       return {
@@ -282,6 +294,7 @@ export function HomePage({
         category: record.category,
         saferAlternative: record.saferAlternative || '',
         engineMode: record.engineMode,
+        executionLocation: 'server',
         evaluatedPromptFingerprint: submittedFingerprint,
         findings: (record.findings ?? []).map((f) => ({
           id: String(f.id),
@@ -296,8 +309,8 @@ export function HomePage({
     }
   };
 
-  // Integrated Local Refinement — zero external AI calls, zero quota consumed
-  const handleRunLocalRefinement = async (
+  // Manual local refinement (e.g. from AI-only notice button) — zero backend calls, zero quota used
+  const handleRunLocalRefinement = (
     rawText: string,
     options?: { skipUserBubble?: boolean; provenanceReason?: string }
   ) => {
@@ -305,7 +318,7 @@ export function HomePage({
     if (!promptText || busy) return;
 
     const now = new Date().toISOString();
-    setBusy(true);
+    const policyProvider = mapTargetToPolicyProvider(targetAi);
     if (!options?.skipUserBubble) {
       setDraft('');
       setMessages((prev) => [
@@ -324,7 +337,9 @@ export function HomePage({
       strategyOverride,
       targetProfileId: targetAi,
     });
-    const policyCheck = await runOptionalPolicyCheck(promptText, targetAi);
+    const policyCheck = policyCheckEnabled
+      ? evaluateLocalPolicyCheck(promptText, policyProvider)
+      : null;
     const targetProfile = getTargetAiProfile(targetAi);
 
     const cardResult: PromptIntelligenceResult = {
@@ -365,60 +380,44 @@ export function HomePage({
         createdAt: now,
       },
     ]);
-    setBusy(false);
   };
 
-  // Single-submission planner honoring Auto / Local only / AI only + scope-bound consent
+  // Explicit cancellation — prevents fallback, duplicate notices, or stale state mutations
+  const handleCancel = () => {
+    activeRequestIdRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    const promptToRestore = inFlightPromptRef.current;
+    inFlightPromptRef.current = null;
+    setBusy(false);
+    if (promptToRestore) {
+      setDraft((curr) => (curr.trim() ? curr : promptToRestore));
+    }
+  };
+
+  // Single-submission planner honoring Auto / Local only / AI only + scope-bound consent +
+  // guaranteed at most one policy check and one external AI call (no retries, no switching).
   const handleSubmit = async () => {
     const promptText = draft.trim();
     if (!promptText || busy) return;
 
-    const plan = resolveProcessingPlan({
-      preference: processingPreference,
-      externalAvailable: providerStatus.canCallExternal,
-      externalStateLabel: providerStatus.state,
-      consentGrantedForScope: consentValid,
-    });
-
-    if (plan.mode === 'local') {
-      await handleRunLocalRefinement(promptText, {
-        provenanceReason: plan.autoFallbackToLocal ? plan.reason : undefined,
-      });
-      return;
-    }
-
-    if (plan.mode === 'blocked') {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `u-${Date.now()}`,
-          role: 'user',
-          kind: 'message',
-          text: promptText,
-          createdAt: new Date().toISOString(),
-        },
-        {
-          id: `a-${Date.now() + 1}`,
-          role: 'assistant',
-          kind: 'notice',
-          text: plan.reason,
-          originalPrompt: promptText,
-          offerConsentPrompt: plan.blockReason === 'consent_required',
-          offerLocalAction: true,
-          status: 'notice',
-          createdAt: new Date().toISOString(),
-        },
-      ]);
-      return;
-    }
-
-    // plan.mode === 'ai'
-    const selection = selectRefinementStrategy(promptText, strategyOverride);
-    const targetProfile = getTargetAiProfile(targetAi);
-    const scriptInfo = detectScriptInfo(promptText);
+    const reqId = ++activeRequestIdRef.current;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    inFlightPromptRef.current = promptText;
     const now = new Date().toISOString();
 
-    setDraft('');
+    const willAttemptExternal =
+      processingPreference !== 'local_only' &&
+      providerStatus.canCallExternal &&
+      consentValid;
+    const isBlockedAiOnly =
+      processingPreference === 'ai_only' &&
+      (!providerStatus.canCallExternal || !consentValid);
+
+    if (!isBlockedAiOnly) {
+      setDraft('');
+    }
     setMessages((prev) => [
       ...prev,
       {
@@ -430,145 +429,126 @@ export function HomePage({
       },
     ]);
 
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setBusy(true);
+    if (willAttemptExternal) {
+      setBusy(true);
+    }
 
     try {
-      const [refineRes, policyCheck] = await Promise.all([
-        authFetch('/api/prompt-studio/refine', {
-          method: 'POST',
-          signal: controller.signal,
-          body: JSON.stringify({
-            mode: 'managed',
-            prompt: promptText,
-            refinementProvider: 'groq',
-            refinementModel: providerStatus.resolvedModel || 'auto',
-            targetMode: 'profile',
-            targetProvider: targetProfile.backendTargetProvider,
-            targetModel: targetProfile.backendTargetModel,
-            action: mapStrategyToBackendAction(selection.strategy),
-            style: selectedStyle,
-            aiConsent: true,
-            idempotencyKey: `improve-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
-          }),
-        }),
-        runOptionalPolicyCheck(promptText, targetAi),
-      ]);
-
-      const body = (await refineRes.json().catch(() => ({}))) as {
-        improvedPrompt?: string;
-        explanation?: string;
-        keyChanges?: string[];
-        refinementModel?: string;
-        error?: string;
-        stopped?: boolean;
-      };
-
-      if (refineRes.status === 429 || body.stopped) {
-        onSessionRateLimited();
-        setDraft(promptText);
-        if (processingPreference === 'auto') {
-          // Provide immediate value without charging quota or pretending it was AI output
-          await handleRunLocalRefinement(promptText, {
-            skipUserBubble: true,
-            provenanceReason:
-              'Usage limit reached — stopped external request without switching models and refined locally instead.',
+      const targetProfile = getTargetAiProfile(targetAi);
+      const outcome = await executePromptSubmission({
+        promptText,
+        preference: processingPreference,
+        externalAvailable: providerStatus.canCallExternal,
+        externalStateLabel: providerStatus.state,
+        consentGrantedForScope: consentValid,
+        targetAi,
+        strategyOverride,
+        policyCheckEnabled,
+        signal: controller.signal,
+        nowIso: now,
+        executeExternalRefine: async ({ strategy, signal }) => {
+          const refineRes = await authFetch('/api/prompt-studio/refine', {
+            method: 'POST',
+            signal,
+            body: JSON.stringify({
+              mode: 'managed',
+              prompt: promptText,
+              refinementProvider: 'groq',
+              refinementModel: providerStatus.resolvedModel || 'auto',
+              targetMode: 'profile',
+              targetProvider: targetProfile.backendTargetProvider,
+              targetModel: targetProfile.backendTargetModel,
+              action: mapStrategyToBackendAction(strategy),
+              style: selectedStyle,
+              aiConsent: true,
+              idempotencyKey: `improve-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+            }),
           });
-          return;
-        }
+          const body = (await refineRes.json().catch(() => ({}))) as {
+            improvedPrompt?: string;
+            explanation?: string;
+            keyChanges?: string[];
+            refinementModel?: string;
+            error?: string;
+            stopped?: boolean;
+          };
+          return {
+            ok: refineRes.ok,
+            status: refineRes.status,
+            ...body,
+          };
+        },
+        executeServerPolicyCheck: runServerPolicyCheck,
+      });
+
+      // Stale request or user cancelled / started New Chat — drop silently
+      if (reqId !== activeRequestIdRef.current || controller.signal.aborted || outcome.outcome === 'cancelled') {
+        return;
+      }
+
+      if (outcome.outcome === 'blocked') {
         setMessages((prev) => [
           ...prev,
           {
-            id: `a-${Date.now()}`,
+            id: `a-${Date.now() + 1}`,
             role: 'assistant',
             kind: 'notice',
-            text:
-              body.error ||
-              'Usage limit reached. Requests stopped automatically without switching models. No local substitute was applied because AI only mode is active.',
+            text: outcome.reason,
             originalPrompt: promptText,
-            offerLocalAction: true,
-            status: 'rate_limited',
+            offerConsentPrompt: outcome.offerConsentPrompt,
+            offerLocalAction: outcome.offerLocalAction,
+            status: 'notice',
             createdAt: new Date().toISOString(),
           },
         ]);
         return;
       }
 
-      if (!refineRes.ok) {
+      if (outcome.rateLimited) {
+        onSessionRateLimited();
+      }
+
+      if (outcome.outcome === 'notice') {
         setDraft(promptText);
         setMessages((prev) => [
           ...prev,
           {
-            id: `a-${Date.now()}`,
+            id: `a-${Date.now() + 1}`,
             role: 'assistant',
             kind: 'notice',
-            text: `${body.error || 'Could not refine prompt right now.'} This attempt was not counted as a successful refinement.`,
+            text: outcome.text,
             originalPrompt: promptText,
-            offerLocalAction: true,
-            status: 'error',
+            offerLocalAction: outcome.offerLocalAction,
+            status: outcome.status,
             createdAt: new Date().toISOString(),
           },
         ]);
         return;
       }
 
-      const improved = body.improvedPrompt || '';
-      const cardResult: PromptIntelligenceResult = {
-        id: `ai-${Date.now()}`,
-        originalPrompt: promptText,
-        improvedPrompt: improved,
-        provenance: 'ai_refined',
-        provenanceLabel: 'AI-generated refinement',
-        refinementEngineLabel: body.refinementModel ? `Groq (${body.refinementModel})` : 'Groq',
-        targetProfile,
-        adaptedForTargetId: targetProfile.id,
-        strategy: selection,
-        explanation: body.explanation || '',
-        keyChanges: Array.isArray(body.keyChanges) ? body.keyChanges : [],
-        tokenEstimate: computeTokenEstimateSummary(promptText, improved),
-        scriptInfo,
-        recommendedAi: buildRecommendedAiHint(targetAi, selection.strategy),
-        policyCheck,
-        createdAtIso: new Date().toISOString(),
-      };
-
+      // outcome.outcome === 'result' (AI-refined OR single-interaction local result/fallback)
       setMessages((prev) => [
         ...prev,
         {
-          id: `a-${Date.now()}`,
+          id: `a-${Date.now() + 1}`,
           role: 'assistant',
           kind: 'result',
-          text: improved,
-          result: cardResult,
+          text: outcome.result.improvedPrompt,
+          result: outcome.result,
           originalPrompt: promptText,
           status: 'ok',
           createdAt: new Date().toISOString(),
         },
       ]);
-      onRefreshWorkspaceData();
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        setDraft(promptText);
-        return;
+      if (outcome.shouldRefreshWorkspace) {
+        onRefreshWorkspaceData();
       }
-      setDraft(promptText);
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}`,
-          role: 'assistant',
-          kind: 'notice',
-          text: 'Network issue while refining. Your prompt is preserved and this attempt was not counted.',
-          originalPrompt: promptText,
-          offerLocalAction: true,
-          status: 'error',
-          createdAt: new Date().toISOString(),
-        },
-      ]);
     } finally {
-      abortRef.current = null;
-      setBusy(false);
+      if (reqId === activeRequestIdRef.current) {
+        abortRef.current = null;
+        inFlightPromptRef.current = null;
+        setBusy(false);
+      }
     }
   };
 
@@ -626,7 +606,15 @@ export function HomePage({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (
+      shouldSubmitOnComposerKeyDown({
+        key: e.key,
+        shiftKey: e.shiftKey,
+        isComposing: isComposingRef.current,
+        nativeIsComposing: e.nativeEvent.isComposing,
+        keyCode: e.keyCode,
+      })
+    ) {
       e.preventDefault();
       void handleSubmit();
     }
@@ -730,8 +718,9 @@ export function HomePage({
               />
               <span className="leading-relaxed">
                 Allow sending my prompt to <strong className="text-[#E8ECF3] font-medium">Groq</strong>{' '}
-                ({activeScopeModel}) for prompt refinement during this session. Revoked
-                automatically if you sign out, switch accounts, or if the provider/scope changes.
+                ({activeScopeModel}) for prompt refinement during this session. Persists across New
+                Chat, may reset after a full page refresh, and is revoked automatically if you sign
+                out, switch accounts, or if the provider/scope changes.
               </span>
             </label>
           )}
@@ -749,6 +738,12 @@ export function HomePage({
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={handleKeyDown}
+          onCompositionStart={() => {
+            isComposingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            isComposingRef.current = false;
+          }}
           rows={isEmpty ? 3 : 2}
           disabled={busy}
           placeholder="Describe what you want to accomplish..."
@@ -762,7 +757,7 @@ export function HomePage({
               role="switch"
               aria-checked={policyCheckEnabled}
               onClick={() => setPolicyCheckEnabled((v) => !v)}
-              title="Optional deterministic safety & policy check (off by default)"
+              title="Optional deterministic safety & policy check (runs locally in your browser in Local only mode)"
               className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[12.5px] font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5687ED] ${
                 policyCheckEnabled
                   ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35'
@@ -800,7 +795,7 @@ export function HomePage({
             {busy ? (
               <button
                 type="button"
-                onClick={() => abortRef.current?.abort()}
+                onClick={handleCancel}
                 className="inline-flex items-center justify-center h-9 px-3.5 rounded-lg border border-[#353B46] bg-[#171A21] text-[12.5px] font-medium text-[#E8ECF3] hover:bg-[#282D38]"
               >
                 Cancel
@@ -824,7 +819,7 @@ export function HomePage({
 
       {/* Quiet consent line only when external AI is usable and not local_only */}
       {providerStatus.canCallExternal && processingPreference !== 'local_only' && !preferencesOpen && (
-        <div className="flex items-center justify-center gap-2.5 text-[12px] text-[#8690A2]">
+        <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[12px] text-[#8690A2]">
           <label className="inline-flex items-center gap-2 cursor-pointer select-none">
             <input
               type="checkbox"
@@ -834,6 +829,9 @@ export function HomePage({
             />
             <span>Allow AI processing ({activeScopeModel})</span>
           </label>
+          <span className="text-[11px] text-[#6E7789]">
+            Session only · persists across New Chat, may reset on refresh
+          </span>
           {consentValid && (
             <button
               type="button"
@@ -946,7 +944,7 @@ export function HomePage({
                                 type="button"
                                 disabled={busy}
                                 onClick={() =>
-                                  void handleRunLocalRefinement(turn.originalPrompt!, {
+                                  handleRunLocalRefinement(turn.originalPrompt!, {
                                     skipUserBubble: true,
                                     provenanceReason: 'Manually refined locally (no AI model called).',
                                   })

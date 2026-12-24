@@ -478,7 +478,9 @@ export function RefinementResultCard({
                 <span>
                   {isPolicyStale
                     ? `Policy Check · Outdated (${result.policyCheck.provider})`
-                    : `Policy Check · ${result.policyCheck.severity} (${result.policyCheck.findingsCount} finding${result.policyCheck.findingsCount === 1 ? '' : 's'})`}
+                    : result.policyCheck.executionLocation === 'local_browser'
+                      ? `Policy Check (Local) · ${result.policyCheck.severity} (${result.policyCheck.findingsCount} finding${result.policyCheck.findingsCount === 1 ? '' : 's'})`
+                      : `Policy Check · ${result.policyCheck.severity} (${result.policyCheck.findingsCount} finding${result.policyCheck.findingsCount === 1 ? '' : 's'})`}
                 </span>
               </span>
               {openSection === 'policy' ? (
@@ -499,8 +501,9 @@ export function RefinementResultCard({
                 )}
 
                 <p className="text-[11.5px] text-[#8690A2]">
-                  Evaluated with deterministic rules for {result.policyCheck.provider} against the
-                  exact submitted prompt (not a probability of enforcement).
+                  {result.policyCheck.executionLocation === 'local_browser'
+                    ? `Checked locally in your browser for ${result.policyCheck.provider} — prompt was not sent to the Project 1 backend or saved (not a probability of enforcement).`
+                    : `Evaluated with deterministic rules for ${result.policyCheck.provider} against the exact submitted prompt (not a probability of enforcement).`}
                 </p>
 
                 {!isPolicyStale && result.policyCheck.findings.length > 0 ? (

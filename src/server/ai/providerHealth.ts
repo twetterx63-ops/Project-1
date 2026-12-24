@@ -165,12 +165,14 @@ export class MultiProviderHealthTracker {
           detail: cf.modelIssue || 'Configured Cloudflare model is not on the free-tier allowlist.',
         };
       }
-      if (cf.freePlanExplicitlyDenied) {
+      if (!cf.freePlanConfirmed) {
         return {
           ...base,
           model: cf.model,
           state: 'Disabled',
-          detail: 'Cloudflare free-plan confirmation is explicitly set to false.',
+          detail: cf.freePlanExplicitlyDenied
+            ? 'Cloudflare free-plan confirmation is explicitly set to false.'
+            : 'Cloudflare Workers AI is blocked until CLOUDFLARE_FREE_PLAN_CONFIRMED is explicitly set to true.',
         };
       }
       if (quota.dailyExhausted || quota.unitsUsed >= cf.dailyNeuronCap || quota.requestsUsed >= cf.dailyRequestCap) {

@@ -518,6 +518,7 @@ test('11. Malformed/invalid JSON from Cloudflare triggers fallback without throw
     apiToken: FAKE_CF_TOKEN,
     accountId: VALID_ACCOUNT_ID,
     freeOnly: true,
+    freePlanConfirmed: true,
     model: DEFAULT_CLOUDFLARE_MODEL,
     systemInstruction: 'Refine.',
     userInput: 'Test prompt.',
@@ -674,6 +675,7 @@ test('17. Cloudflare adapter sends documented enable_thinking:false & detects er
     apiToken: FAKE_CF_TOKEN,
     accountId: VALID_ACCOUNT_ID,
     freeOnly: true,
+    freePlanConfirmed: true,
     model: DEFAULT_CLOUDFLARE_MODEL,
     systemInstruction: 'Refine.',
     userInput: 'Test.',
@@ -862,4 +864,76 @@ test('20. All 4 distinct local outcomes remain separate and AI-only mode never s
   );
   assert.equal(res.outcome, 'blocked');
   assert.equal(res.attempts.length, 2);
+});
+
+test('21. Missing, false, or non-true CLOUDFLARE_FREE_PLAN_CONFIRMED blocks Cloudflare inference everywhere', async () => {
+  const disallowedValues: (string | undefined)[] = [undefined, '', 'false', '0', 'no', 'yes', '1'];
+
+  for (const val of disallowedValues) {
+    const env: NodeJS.ProcessEnv = {
+      CLOUDFLARE_ENABLED: 'true',
+      CLOUDFLARE_API_TOKEN: FAKE_CF_TOKEN,
+      CLOUDFLARE_ACCOUNT_ID: VALID_ACCOUNT_ID,
+      CLOUDFLARE_MODEL: DEFAULT_CLOUDFLARE_MODEL,
+      GROQ_ENABLED: 'false',
+      GROQ_API_KEY: '',
+      ENABLE_MANAGED_PROVIDER_FALLBACK: 'false',
+      MANAGED_AI_FREE_ONLY: 'true',
+    };
+    if (val !== undefined) env.CLOUDFLARE_FREE_PLAN_CONFIRMED = val;
+
+    const cfg = getMultiProviderConfig(env);
+    assert.equal(cfg.cloudflare.freePlanConfirmed, false, `Expected false for ${String(val)}`);
+
+    const ht = new MultiProviderHealthTracker();
+    const health = ht.getProviderHealth('cloudflare', cfg, new MultiProviderQuotaManager());
+    assert.equal(health.state, 'Disabled', `Expected Disabled health state for ${String(val)}`);
+
+    let cfCalls = 0;
+    const routed = await routeManagedRefinement(
+      {
+        prompt: 'Explain photosynthesis to a 12-year-old.',
+        systemInstruction: 'Refine.',
+        userInput: 'Explain photosynthesis to a 12-year-old.',
+        preference: 'ai_only',
+        consent: { cloudflare: true, groq: false },
+        userId: 'u1',
+      },
+      {
+        config: cfg,
+        quotaManager: new MultiProviderQuotaManager(),
+        healthTracker: ht,
+        cloudflareCall: async () => {
+          cfCalls += 1;
+          return cfSuccess();
+        },
+      }
+    );
+    assert.equal(cfCalls, 0, `Cloudflare must never be called for ${String(val)}`);
+    assert.notEqual(routed.outcome, 'success');
+  }
+
+  // Adapter-level defense-in-depth check
+  let fetchCalled = false;
+  const directRes = await refineWithCloudflare({
+    apiToken: FAKE_CF_TOKEN,
+    accountId: VALID_ACCOUNT_ID,
+    freeOnly: true,
+    freePlanConfirmed: false,
+    model: DEFAULT_CLOUDFLARE_MODEL,
+    systemInstruction: 'Refine.',
+    userInput: 'Test prompt.',
+    maxOutputTokens: 256,
+    timeoutMs: 5000,
+    fetchImpl: async () => {
+      fetchCalled = true;
+      throw new Error('fetch should never be called');
+    },
+  });
+  assert.equal(fetchCalled, false);
+  assert.equal(directRes.ok, false);
+  if (!directRes.ok) {
+    assert.equal(directRes.errorKind, 'disabled');
+    assert.equal(directRes.statusCode, 403);
+  }
 });

@@ -357,6 +357,7 @@ export async function routeManagedRefinement(
           apiToken: cfg.cloudflare.apiToken,
           accountId: cfg.cloudflare.accountId,
           freeOnly: cfg.freeOnly,
+          freePlanConfirmed: cfg.cloudflare.freePlanConfirmed,
           model,
           systemInstruction: input.systemInstruction,
           userInput: input.userInput,

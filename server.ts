@@ -2226,6 +2226,10 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
         },
         {
           resolveGroqModel: async (mpCfg) => {
+            // Respect explicit GROQ_MODEL strictly: never trigger model discovery or switch models.
+            if (mpCfg.groq.groqConfiguredModel) {
+              return providerReadiness.resolveModel(mpCfg.groq).resolvedModel;
+            }
             const shouldRefresh = providerReadiness.needsDiscoveryRefresh(mpCfg.groq);
             const initial = providerReadiness.resolveModel(mpCfg.groq);
             if ((!initial.resolvedModel && !initial.primaryModelIssue) || shouldRefresh) {

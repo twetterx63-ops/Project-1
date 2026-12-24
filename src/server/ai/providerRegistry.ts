@@ -114,7 +114,7 @@ export function getMultiProviderConfig(
   const modelCheck = isCloudflareModelAllowed(cfModel, freeOnly);
 
   const cfPlanRaw = (env.CLOUDFLARE_FREE_PLAN_CONFIRMED || '').trim().toLowerCase();
-  const freePlanConfirmed = cfPlanRaw === 'true' || cfPlanRaw === '1' || cfPlanRaw === 'yes';
+  const freePlanConfirmed = cfPlanRaw === 'true';
   const freePlanExplicitlyDenied = cfPlanRaw === 'false' || cfPlanRaw === '0' || cfPlanRaw === 'no';
 
   const groqCfg = getManagedAiConfig(env);

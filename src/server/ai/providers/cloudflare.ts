@@ -93,9 +93,10 @@ export async function refineWithCloudflare(params: ProviderCallRequest & {
   apiToken: string;
   accountId: string;
   freeOnly: boolean;
+  freePlanConfirmed: boolean;
 }): Promise<ProviderCallResponse> {
   const startedAt = Date.now();
-  const { apiToken, accountId, model, freeOnly } = params;
+  const { apiToken, accountId, model, freeOnly, freePlanConfirmed } = params;
   const fetchImpl = params.fetchImpl ?? fetch;
 
   if (!apiToken || !accountId) {
@@ -106,6 +107,18 @@ export async function refineWithCloudflare(params: ProviderCallRequest & {
       errorKind: 'not_configured',
       statusCode: 503,
       message: 'Cloudflare Workers AI credentials are not configured.',
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
+  if (freePlanConfirmed !== true) {
+    return {
+      ok: false,
+      provider: 'cloudflare',
+      model,
+      errorKind: 'disabled',
+      statusCode: 403,
+      message: 'Cloudflare Workers AI is blocked until CLOUDFLARE_FREE_PLAN_CONFIRMED is explicitly set to true.',
       durationMs: Date.now() - startedAt,
     };
   }

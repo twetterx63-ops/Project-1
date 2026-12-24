@@ -62,7 +62,7 @@ test('Auto mode falls back to local refinement immediately after HTTP 429 withou
   assert.equal(outcome.outcome, 'result');
   if (outcome.outcome === 'result') {
     assert.equal(outcome.rateLimited, true);
-    assert.equal(outcome.shouldRefreshWorkspace, false);
+    assert.equal(outcome.shouldRefreshWorkspace, true);
     assert.equal(outcome.result.provenance, 'local_refined');
     assert.equal(outcome.result.provenanceLabel, 'Local refinement — no AI model called.');
     assert.match(outcome.result.provenanceReason ?? '', /Usage limit reached/i);

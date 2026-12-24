@@ -1228,18 +1228,22 @@ export async function commitManagedAiSlot(params: {
         requestsUsed: sql`${managedAiDailyUsage.requestsUsed} + 1`,
         inputTokensTotal: sql`${managedAiDailyUsage.inputTokensTotal} + ${Math.max(0, params.inputTokens)}`,
         outputTokensTotal: sql`${managedAiDailyUsage.outputTokensTotal} + ${Math.max(0, params.outputTokens)}`,
-        provider: params.provider,
-        model: params.model,
         updatedAt: now,
       };
 
-      if (rl) {
-        if (rl.limitRequests !== null) dailyPatch.providerLimitRequests = rl.limitRequests;
-        if (rl.remainingRequests !== null) dailyPatch.providerRemainingRequests = rl.remainingRequests;
-        if (rl.limitTokens !== null) dailyPatch.providerLimitTokens = rl.limitTokens;
-        if (rl.remainingTokens !== null) dailyPatch.providerRemainingTokens = rl.remainingTokens;
-        if (rl.resetRequests) dailyPatch.providerResetRequests = rl.resetRequests;
-        if (rl.resetTokens) dailyPatch.providerResetTokens = rl.resetTokens;
+      // Only attach provider-specific rate-limit headers for Groq so stale Groq
+      // headers on the shared day_key row are never misattributed to Cloudflare.
+      if (params.provider === 'groq') {
+        dailyPatch.provider = params.provider;
+        dailyPatch.model = params.model;
+        if (rl) {
+          if (rl.limitRequests !== null) dailyPatch.providerLimitRequests = rl.limitRequests;
+          if (rl.remainingRequests !== null) dailyPatch.providerRemainingRequests = rl.remainingRequests;
+          if (rl.limitTokens !== null) dailyPatch.providerLimitTokens = rl.limitTokens;
+          if (rl.remainingTokens !== null) dailyPatch.providerRemainingTokens = rl.remainingTokens;
+          if (rl.resetRequests) dailyPatch.providerResetRequests = rl.resetRequests;
+          if (rl.resetTokens) dailyPatch.providerResetTokens = rl.resetTokens;
+        }
       }
 
       await tx

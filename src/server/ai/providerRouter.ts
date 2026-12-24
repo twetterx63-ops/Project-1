@@ -92,16 +92,18 @@ function buildLocalFallbackSuccess(params: {
 }
 
 /**
- * Adaptive output token budget sized to prompt complexity so short prompts
- * do not unnecessarily reserve huge generation budgets.
+ * Adaptive output token budget sized to prompt complexity so short prompts still
+ * have enough room for structured JSON envelopes (improvedPrompt, explanation,
+ * keyChanges, targetedAspects) without hitting premature truncation.
+ * Always strictly bounded by `providerCap` (700 for Cloudflare).
  */
 export function computeAdaptiveMaxOutputTokens(
   prompt: string,
   providerCap: number
 ): number {
   const est = estimateTokens(prompt);
-  if (est <= 40) return Math.min(providerCap, 320);
-  if (est <= 150) return Math.min(providerCap, 500);
+  if (est <= 80) return Math.min(providerCap, 480);
+  if (est <= 150) return Math.min(providerCap, 560);
   if (est <= 400) return Math.min(providerCap, 650);
   return Math.min(providerCap, 900);
 }
@@ -126,6 +128,8 @@ export async function routeManagedRefinement(
   const callGroq = deps.groqCall ?? refineWithGroqAdapter;
   const now = input.now ?? new Date();
   const attempts: ProviderAttemptAudit[] = [];
+  const requestId =
+    input.requestId || `req_${Math.random().toString(16).slice(2, 10)}${Date.now().toString(16).slice(-4)}`;
 
   if (input.signal?.aborted) {
     return {
@@ -199,7 +203,7 @@ export async function routeManagedRefinement(
 
   let lastFailureReason = '';
   let lastFailureStatus = 503;
-  let lastFailureKind: 'quota_exhausted' | 'rate_limited' | 'timeout' | 'network' | 'upstream_5xx' | 'invalid_output' | 'auth_error' | 'disabled' | 'not_configured' = 'not_configured';
+  let lastFailureKind: 'quota_exhausted' | 'rate_limited' | 'timeout' | 'network' | 'upstream_5xx' | 'invalid_output' | 'output_truncated' | 'auth_error' | 'disabled' | 'not_configured' = 'not_configured';
   let userAllowanceHandle: unknown = null;
   let userAllowanceReserved = false;
 
@@ -421,7 +425,29 @@ export async function routeManagedRefinement(
         provider,
         model: response.model,
         status: 'success',
+        httpStatus: response.httpStatus ?? 200,
+        finishReason: response.finishReason ?? null,
         durationMs: response.durationMs,
+      });
+
+      input.onTelemetry?.({
+        requestId,
+        provider,
+        model: response.model,
+        httpStatus: response.httpStatus ?? 200,
+        errorCode: null,
+        errorKind: 'none',
+        durationMs: response.durationMs,
+        finishReason: response.finishReason ?? null,
+        inputTokens: response.inputTokens,
+        outputTokens: response.outputTokens,
+        inputTokensSource: response.inputTokensSource,
+        outputTokensSource: response.outputTokensSource,
+        quotaOutcome: 'reserved_committed',
+        quotaUnits: provider === 'cloudflare' ? reconciledUnits : 1,
+        fallbackStatus: isFallbackAttempt ? 'succeeded' : 'none',
+        cooldownReason: null,
+        cooldownUntilIso: null,
       });
 
       const refinedEstTokens = estimateTokens(response.data.improvedPrompt);
@@ -464,8 +490,11 @@ export async function routeManagedRefinement(
     }
 
     // Step 7: Handle FAILURE — reconcile conservatively!
+    let quotaOutcome: 'failed_upstream' | 'failed_before_send' | 'daily_exhausted' = 'failed_upstream';
+    let quotaUnits = 0;
     if (response.errorKind === 'quota_exhausted' || response.isDailyExhaustion) {
-      quotaManager.reconcile({
+      quotaOutcome = 'daily_exhausted';
+      quotaUnits = quotaManager.reconcile({
         reservation: quotaRes.reservation,
         outcome: 'daily_exhausted',
         exhaustionReason: response.message,
@@ -474,13 +503,14 @@ export async function routeManagedRefinement(
       });
     } else if (response.errorKind === 'cancelled') {
       // Request may have reached upstream already — keep conservative estimate if Cloudflare
-      quotaManager.reconcile({
+      quotaOutcome = provider === 'cloudflare' ? 'failed_upstream' : 'failed_before_send';
+      quotaUnits = quotaManager.reconcile({
         reservation: quotaRes.reservation,
-        outcome: provider === 'cloudflare' ? 'failed_upstream' : 'failed_before_send',
+        outcome: quotaOutcome,
         now,
       });
     } else {
-      quotaManager.reconcile({
+      quotaUnits = quotaManager.reconcile({
         reservation: quotaRes.reservation,
         outcome: 'failed_upstream',
         actualInputTokens: response.inputTokensHint,
@@ -494,13 +524,40 @@ export async function routeManagedRefinement(
       now,
     });
 
+    const postFailureHealth = healthTracker.getProviderHealth(provider, cfg, quotaManager, { now });
+    const willAttemptFallback =
+      isEligibleForFallback(response.errorKind) && i < providerOrder.length - 1;
+
     attempts.push({
       provider,
       model: response.model,
       status: 'failed',
       errorKind: response.errorKind,
+      errorCode: response.errorCode,
+      httpStatus: response.statusCode,
+      finishReason: response.finishReason ?? null,
       reason: response.message,
       durationMs: response.durationMs,
+    });
+
+    input.onTelemetry?.({
+      requestId,
+      provider,
+      model: response.model,
+      httpStatus: response.statusCode,
+      errorCode: response.errorCode !== undefined && response.errorCode !== null ? String(response.errorCode) : null,
+      errorKind: response.errorKind,
+      durationMs: response.durationMs,
+      finishReason: response.finishReason ?? null,
+      inputTokens: response.inputTokensHint ?? null,
+      outputTokens: response.outputTokensHint ?? null,
+      inputTokensSource: response.inputTokensHint != null ? 'estimated' : 'none',
+      outputTokensSource: response.outputTokensHint != null ? 'estimated' : 'none',
+      quotaOutcome,
+      quotaUnits,
+      fallbackStatus: willAttemptFallback ? 'attempted' : 'skipped',
+      cooldownReason: postFailureHealth.cooldownUntilIso ? postFailureHealth.lastErrorKind : null,
+      cooldownUntilIso: postFailureHealth.cooldownUntilIso,
     });
 
     // Non-eligible failures MUST stop immediately — NEVER fall back!
@@ -539,10 +596,13 @@ export async function routeManagedRefinement(
     lastFailureStatus = response.statusCode;
   }
 
-  // Release reserved user allowance because NO external provider succeeded
+  // Release reserved user allowance because NO external provider succeeded.
+  // CRITICAL: Do NOT pass rateLimited:true into the shared DB slot — provider-specific
+  // rate limits stay isolated inside per-provider healthTracker cooldowns so one
+  // provider's 429 never blocks the other provider globally.
   if (userAllowanceReserved && input.releaseUserAllowance) {
     await input.releaseUserAllowance(userAllowanceHandle, {
-      rateLimited: lastFailureKind === 'rate_limited',
+      rateLimited: false,
     }).catch(() => {});
     userAllowanceReserved = false;
   }

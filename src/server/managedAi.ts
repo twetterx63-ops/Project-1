@@ -147,7 +147,10 @@ export function isGroqTextModelEligible(
 
 export function getManagedAiConfig(env: NodeJS.ProcessEnv = process.env): ManagedAiConfig {
   const managedAiProvider = (env['MANAGED_AI_PROVIDER'] ?? 'groq').trim().toLowerCase() || 'groq';
-  const isGroqManagedProvider = managedAiProvider === 'groq';
+  const isGroqManagedProvider =
+    managedAiProvider === 'groq' ||
+    managedAiProvider === 'cloudflare' ||
+    managedAiProvider === 'auto';
   const groqApiKey = (env['GROQ_API_KEY'] ?? '').trim();
   const groqConfiguredModel = (env['GROQ_MODEL'] ?? '').trim();
   const allowlistIsExplicit = Boolean((env['GROQ_ALLOWED_MODELS'] ?? '').trim());

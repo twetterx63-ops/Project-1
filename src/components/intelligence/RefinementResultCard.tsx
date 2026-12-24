@@ -519,10 +519,22 @@ export function RefinementResultCard({
             <p className="text-[11.5px] font-medium text-[#8690A2]">Refinement engine (separate from destination AI)</p>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px]">
               <span>
-                Refined by:{' '}
+                Provider:{' '}
                 <strong className="text-[#E8ECF3] font-medium">
-                  {result.refinementEngineLabel ||
-                    (result.provenance === 'local_refined' ? 'Project 1 local engine' : 'External AI')}
+                  {result.refinementProvider === 'cloudflare'
+                    ? 'Cloudflare Workers AI'
+                    : result.refinementProvider === 'groq'
+                      ? 'Groq'
+                      : result.provenance === 'local_refined' || result.refinementProvider === 'local'
+                        ? 'Local Intelligence'
+                        : result.refinementProvider || 'External AI'}
+                </strong>
+              </span>
+              <span>
+                Model:{' '}
+                <strong className="text-[#E8ECF3] font-medium font-mono text-[11.5px]">
+                  {result.refinementModel ||
+                    (result.provenance === 'local_refined' ? 'deterministic-local' : 'Not reported')}
                 </strong>
               </span>
               {result.fallbackUsed && (

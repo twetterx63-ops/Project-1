@@ -29,9 +29,14 @@ interface InternalRuntimeState {
   lastErrorKind: ProviderErrorKind | null;
   lastErrorSummary: string | null;
   authError: boolean;
+  consecutiveOutputFailures: number;
+  lastOutputFailureAtMs: number | null;
 }
 
 const DEFAULT_COOLDOWN_MS = 60_000;
+const OUTPUT_FAILURE_COOLDOWN_MS = 30_000;
+const OUTPUT_FAILURE_THRESHOLD = 3;
+const OUTPUT_FAILURE_WINDOW_MS = 5 * 60_000;
 const AUTH_ERROR_COOLDOWN_MS = 10 * 60_000;
 const VERIFIED_TTL_MS = 15 * 60_000;
 
@@ -47,6 +52,8 @@ export class MultiProviderHealthTracker {
         lastErrorKind: null,
         lastErrorSummary: null,
         authError: false,
+        consecutiveOutputFailures: 0,
+        lastOutputFailureAtMs: null,
       };
       this.runtime.set(provider, entry);
     }
@@ -60,6 +67,8 @@ export class MultiProviderHealthTracker {
     entry.lastErrorKind = null;
     entry.lastErrorSummary = null;
     entry.authError = false;
+    entry.consecutiveOutputFailures = 0;
+    entry.lastOutputFailureAtMs = null;
   }
 
   recordFailure(
@@ -87,7 +96,22 @@ export class MultiProviderHealthTracker {
       return;
     }
 
-    if (kind === 'timeout' || kind === 'network' || kind === 'upstream_5xx' || kind === 'invalid_output') {
+    // Track single malformed/truncated structured outputs separately from provider downtime.
+    // A single bad JSON response MUST NOT put a healthy provider into cooldown.
+    if (kind === 'invalid_output' || kind === 'output_truncated') {
+      const withinWindow =
+        entry.lastOutputFailureAtMs !== null &&
+        nowMs - entry.lastOutputFailureAtMs <= OUTPUT_FAILURE_WINDOW_MS;
+      entry.consecutiveOutputFailures = withinWindow ? entry.consecutiveOutputFailures + 1 : 1;
+      entry.lastOutputFailureAtMs = nowMs;
+      if (entry.consecutiveOutputFailures >= OUTPUT_FAILURE_THRESHOLD) {
+        entry.cooldownUntilMs = nowMs + OUTPUT_FAILURE_COOLDOWN_MS;
+        entry.consecutiveOutputFailures = 0;
+      }
+      return;
+    }
+
+    if (kind === 'timeout' || kind === 'network' || kind === 'upstream_5xx') {
       entry.cooldownUntilMs = nowMs + DEFAULT_COOLDOWN_MS;
     }
   }
@@ -98,6 +122,8 @@ export class MultiProviderHealthTracker {
     entry.authError = false;
     entry.lastErrorKind = null;
     entry.lastErrorSummary = null;
+    entry.consecutiveOutputFailures = 0;
+    entry.lastOutputFailureAtMs = null;
   }
 
   /**

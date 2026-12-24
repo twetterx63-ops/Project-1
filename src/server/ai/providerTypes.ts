@@ -27,6 +27,7 @@ export type ProviderErrorKind =
   | 'network'
   | 'upstream_5xx'
   | 'invalid_output'
+  | 'output_truncated'
   | 'auth_error'
   | 'safety_refusal'
   | 'invalid_request'
@@ -49,6 +50,7 @@ export function isEligibleForFallback(kind: ProviderErrorKind): boolean {
     case 'network':
     case 'upstream_5xx':
     case 'invalid_output':
+    case 'output_truncated':
     case 'auth_error':
     case 'disabled':
     case 'not_configured':
@@ -93,6 +95,8 @@ export type ProviderCallResponse =
       inputTokensSource: 'provider_reported' | 'estimated';
       outputTokensSource: 'provider_reported' | 'estimated';
       reasoningTokens?: number | null;
+      finishReason?: string | null;
+      httpStatus?: number;
       rateLimit?: GroqRateLimitSnapshot;
       estimatedNeurons?: number | null;
       durationMs: number;
@@ -107,6 +111,7 @@ export type ProviderCallResponse =
       retryAfterSeconds?: number;
       isDailyExhaustion?: boolean;
       errorCode?: number | string;
+      finishReason?: string | null;
       rateLimit?: GroqRateLimitSnapshot;
       inputTokensHint?: number | null;
       outputTokensHint?: number | null;
@@ -118,8 +123,36 @@ export interface ProviderAttemptAudit {
   model: string;
   status: 'success' | 'failed' | 'skipped';
   errorKind?: ProviderErrorKind;
+  errorCode?: number | string;
+  httpStatus?: number;
+  finishReason?: string | null;
   reason?: string;
   durationMs?: number;
+}
+
+/**
+ * Strictly allowlisted structured diagnostic event.
+ * Never includes prompts, refined text, raw provider bodies, credentials,
+ * Account IDs, authorization headers, or private user PII.
+ */
+export interface SafeProviderTelemetryEvent {
+  requestId: string;
+  provider: ExternalManagedProviderId | 'local';
+  model: string;
+  httpStatus: number | null;
+  errorCode: string | null;
+  errorKind: ProviderErrorKind | 'none';
+  durationMs: number;
+  finishReason: string | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  inputTokensSource: 'provider_reported' | 'estimated' | 'none';
+  outputTokensSource: 'provider_reported' | 'estimated' | 'none';
+  quotaOutcome: 'reserved_committed' | 'failed_upstream' | 'failed_before_send' | 'daily_exhausted' | 'skipped' | 'none';
+  quotaUnits: number | null;
+  fallbackStatus: 'none' | 'attempted' | 'skipped' | 'succeeded' | 'local_fallback';
+  cooldownReason: string | null;
+  cooldownUntilIso: string | null;
 }
 
 export interface RouterTokenAccounting {
@@ -164,6 +197,8 @@ export interface RouterRefinementInput {
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   now?: Date;
+  requestId?: string;
+  onTelemetry?: (event: SafeProviderTelemetryEvent) => void;
 }
 
 export type RouterRefinementResult =

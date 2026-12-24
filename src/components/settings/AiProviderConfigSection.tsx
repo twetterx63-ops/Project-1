@@ -129,23 +129,58 @@ export function AiProviderConfigSection({
   };
 
   const summary = data?.configSummary;
-  const activeModel = data?.resolvedModel || data?.configuredModel || '';
+  const mp = data?.multiProvider;
+  const cfHealth = mp?.providers.cloudflare.health;
+  const cfQuota = mp?.providers.cloudflare.quota;
+  const groqHealth = mp?.providers.groq.health;
+  const groqQuota = mp?.providers.groq.quota;
 
-  const isReady = data?.status === 'ready' && Boolean(activeModel);
-  const isUnverified =
-    data?.status === 'needs_model_discovery' ||
-    (data?.status === 'ready' && !data.inferenceVerified);
-  const isLimited =
-    data?.status === 'rate_limited' ||
-    data?.status === 'daily_cap_reached' ||
-    data?.status === 'monthly_quota_reached';
+  const cfUsable =
+    cfHealth?.state === 'Available' || cfHealth?.state === 'Configured but unverified';
+  const groqUsable =
+    Boolean(mp?.summary.fallbackEnabled) &&
+    (groqHealth?.state === 'Available' || groqHealth?.state === 'Configured but unverified');
+
+  const activeModel = mp
+    ? cfUsable
+      ? cfHealth?.model || ''
+      : groqUsable
+        ? groqHealth?.model || ''
+        : cfHealth?.model || groqHealth?.model || ''
+    : data?.resolvedModel || data?.configuredModel || '';
+
+  const activeProviderName = mp
+    ? cfUsable
+      ? 'Cloudflare Workers AI'
+      : groqUsable
+        ? 'Groq (secondary fallback)'
+        : 'Local Intelligence'
+    : 'Managed provider';
+
+  const isReady = mp
+    ? cfUsable || groqUsable
+    : data?.status === 'ready' && Boolean(activeModel);
+  const isUnverified = mp
+    ? (cfUsable && cfHealth?.state !== 'Available') ||
+      (!cfUsable && groqUsable && groqHealth?.state !== 'Available')
+    : data?.status === 'needs_model_discovery' ||
+      (data?.status === 'ready' && !data.inferenceVerified);
+  const isLimited = mp
+    ? !cfUsable &&
+      !groqUsable &&
+      (cfHealth?.state === 'Daily quota exhausted' ||
+        cfHealth?.state === 'Internal usage limit reached' ||
+        groqHealth?.state === 'Internal usage limit reached')
+    : data?.status === 'rate_limited' ||
+      data?.status === 'daily_cap_reached' ||
+      data?.status === 'monthly_quota_reached';
 
   const statusHeading = !data
     ? 'Checking status...'
     : isReady && !isUnverified
-      ? 'AI refinement is available'
+      ? `AI refinement is available (${activeProviderName})`
       : isUnverified
-        ? 'Provider configured — availability unverified'
+        ? `${activeProviderName} configured — availability unverified`
         : isLimited
           ? 'Usage limit reached'
           : data.status === 'invalid_primary_model'
@@ -155,16 +190,16 @@ export function AiProviderConfigSection({
   const statusDescription = !data
     ? 'Reading server configuration without making any external AI call.'
     : isReady && !isUnverified
-      ? `Managed refinement is ready using ${activeModel}. Requests only run when you give explicit consent.`
+      ? `Primary routing is ready using ${activeProviderName}${activeModel ? ` (${activeModel})` : ''}. Requests only run when you give explicit consent.`
       : isUnverified
         ? activeModel
-          ? `Model ${activeModel} is configured; live inference quota is only verified when you submit a request with consent.`
-          : 'Provider access is configured. An eligible model will be resolved automatically on your first authorised request. Local refinement works immediately.'
+          ? `${activeProviderName} is configured with ${activeModel}; live availability is verified only when you submit an authorised request.`
+          : 'Provider access is configured. Local refinement works immediately without consent.'
         : isLimited
-          ? 'Free-tier usage or rate limits have been reached. Requests stop automatically without switching providers or enabling billing.'
+          ? 'Free-tier usage or rate limits have been reached. Requests fall back to Local Intelligence without enabling billing.'
           : data.status === 'invalid_primary_model'
-            ? 'The configured primary model is not eligible for the free tier. Local refinement remains available.'
-            : 'No external refinement provider is active right now. Local refinement works without any API key.';
+            ? 'The configured model is not eligible for the free tier. Local refinement remains available.'
+            : 'No external refinement provider is active right now. Local Intelligence works without any API key.';
 
   return (
     <section
@@ -233,17 +268,17 @@ export function AiProviderConfigSection({
                   {data?.configured ? 'Managed free tier' : 'Manual Mode'}
                 </strong>
               </span>
-              {data?.configuredModel && (
+              {activeModel && (
                 <span>
-                  Model:{' '}
-                  <strong className="text-[#E8ECF3] font-medium">{data.configuredModel}</strong>
+                  Active model:{' '}
+                  <strong className="text-[#E8ECF3] font-medium font-mono text-[11.5px]">{activeModel}</strong>
                 </span>
               )}
               <span>
                 Hierarchy:{' '}
                 <strong className="text-[#E8ECF3] font-medium">
-                  {data?.multiProvider
-                    ? data.multiProvider.summary.fallbackEnabled
+                  {mp
+                    ? mp.summary.fallbackEnabled
                       ? 'Cloudflare → Groq → Local'
                       : 'Cloudflare → Local'
                     : 'Managed → Local'}
@@ -256,6 +291,73 @@ export function AiProviderConfigSection({
                 </strong>
               </span>
             </div>
+
+            {mp && (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 pt-2">
+                <div className="rounded-lg border border-[#2E3440] bg-[#101217] p-3 space-y-1 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#E8ECF3]">Primary provider: Cloudflare</span>
+                    <span
+                      className={`text-[11px] font-medium ${
+                        cfHealth?.state === 'Available'
+                          ? 'text-emerald-300'
+                          : cfHealth?.state === 'Configured but unverified'
+                            ? 'text-amber-300'
+                            : 'text-[#8690A2]'
+                      }`}
+                    >
+                      {cfHealth?.state ?? 'Unknown'}
+                    </span>
+                  </div>
+                  <p className="font-mono text-[11px] text-[#A9B1C0] break-all">
+                    {mp.summary.cloudflare.model}
+                  </p>
+                  <p className="text-[11px] text-[#8690A2]">
+                    Quota: {cfQuota?.unitsUsed ?? 0} / {mp.summary.cloudflare.dailyNeuronCap.toLocaleString()} neurons (est.)
+                  </p>
+                  <p className="text-[11px] text-[#8690A2]">
+                    Requests: {cfQuota?.requestsUsed ?? 0} / {mp.summary.cloudflare.dailyRequestCap}/day · Free plan:{' '}
+                    {mp.summary.cloudflare.freePlanConfirmed ? 'Confirmed' : 'Required'}
+                  </p>
+                </div>
+
+                <div className="rounded-lg border border-[#2E3440] bg-[#101217] p-3 space-y-1 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#E8ECF3]">Secondary provider: Groq</span>
+                    <span
+                      className={`text-[11px] font-medium ${
+                        groqHealth?.state === 'Available'
+                          ? 'text-emerald-300'
+                          : groqHealth?.state === 'Configured but unverified'
+                            ? 'text-amber-300'
+                            : 'text-[#8690A2]'
+                      }`}
+                    >
+                      {groqHealth?.state ?? 'Unknown'}
+                    </span>
+                  </div>
+                  <p className="font-mono text-[11px] text-[#A9B1C0] break-all">
+                    {mp.summary.groq.model || 'Not configured'}
+                  </p>
+                  <p className="text-[11px] text-[#8690A2]">
+                    Quota: {groqQuota?.requestsUsed ?? 0} / {mp.summary.groq.dailyRequestCap} req/day
+                  </p>
+                  <p className="text-[11px] text-[#8690A2]">
+                    Backup fallback: {mp.summary.fallbackEnabled ? 'Enabled' : 'Disabled'}
+                  </p>
+                </div>
+
+                <div className="rounded-lg border border-[#2E3440] bg-[#101217] p-3 space-y-1 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#E8ECF3]">Final fallback: Local Intelligence</span>
+                    <span className="text-[11px] font-medium text-emerald-300">Available</span>
+                  </div>
+                  <p className="font-mono text-[11px] text-[#A9B1C0]">deterministic-local</p>
+                  <p className="text-[11px] text-[#8690A2]">Quota: Unlimited (zero API cost)</p>
+                  <p className="text-[11px] text-[#8690A2]">Used automatically when external AI is unavailable</p>
+                </div>
+              </div>
+            )}
           </div>
 
           {summary?.primaryModel && !summary.primaryModelEligible && (
@@ -368,7 +470,7 @@ export function AiProviderConfigSection({
                     <p className="text-sm font-semibold text-[#E8ECF3] font-mono">
                       {summary?.managedAiProvider ?? 'groq'}
                     </p>
-                    <p className="text-[11px] text-[#8690A2]">Legacy Groq selector</p>
+                    <p className="text-[11px] text-[#8690A2]">Legacy fallback gate (Cloudflare is primary)</p>
                   </div>
 
                   <div className="rounded-lg border border-[#2E3440] bg-[#101217] p-3 space-y-1">
@@ -397,9 +499,9 @@ export function AiProviderConfigSection({
                     <p className="text-[11px] text-[#8690A2]">
                       {summary?.singleModelMode
                         ? summary.primaryModelEligible
-                          ? 'Locked primary model'
+                          ? 'Locked secondary model'
                           : 'Ineligible model ID'
-                        : 'Set server-side or run discovery'}
+                        : 'Set server-side in Secrets'}
                     </p>
                   </div>
 
@@ -408,7 +510,9 @@ export function AiProviderConfigSection({
                     <p className="text-xs font-semibold text-[#E8ECF3]">
                       {summary?.allowlistMode === 'explicit_env' ? 'Explicit env allowlist' : 'Backend-derived'}
                     </p>
-                    <p className="text-[11px] text-[#8690A2]">Auto-switch: Off · Fallback: Off</p>
+                    <p className="text-[11px] text-[#8690A2]">
+                      Backup fallback: {mp?.summary.fallbackEnabled ? 'On' : 'Off'} · Auto model switch: Off
+                    </p>
                   </div>
                 </div>
 
@@ -488,32 +592,38 @@ export function AiProviderConfigSection({
                   </div>
                 </div>
 
-                {/* Troubleshooting-only manual model discovery */}
+                {/* Troubleshooting-only manual model discovery (hidden when GROQ_MODEL is locked) */}
                 <div className="pt-3 border-t border-[#2E3440] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="space-y-0.5 text-xs">
-                    <p className="font-semibold text-[#E8ECF3]">Troubleshooting: Model Discovery</p>
+                    <p className="font-semibold text-[#E8ECF3]">Model Locking &amp; Discovery</p>
                     <p className="text-[#8690A2] leading-relaxed">
-                      Normally resolved automatically when needed with caching and cooldowns.
-                      {data?.modelsDiscoveredAt
-                        ? ` Last verified: ${new Date(data.modelsDiscoveredAt).toLocaleString()}.`
-                        : ' Not queried yet.'}
-                      {data?.readiness?.lastDiscoveryError
-                        ? ` Last error: ${data.readiness.lastDiscoveryError}`
-                        : ''}
+                      {summary?.singleModelMode
+                        ? `Both providers use locked free-tier models (Cloudflare: ${mp?.summary.cloudflare.model ?? '@cf/google/gemma-4-26b-a4b-it'}, Groq: ${summary.primaryModel}). Manual model discovery is not needed.`
+                        : `Normally resolved automatically when needed with caching and cooldowns.${
+                            data?.modelsDiscoveredAt
+                              ? ` Last verified: ${new Date(data.modelsDiscoveredAt).toLocaleString()}.`
+                              : ' Not queried yet.'
+                          }${
+                            data?.readiness?.lastDiscoveryError
+                              ? ` Last error: ${data.readiness.lastDiscoveryError}`
+                              : ''
+                          }`}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    disabled={discovering || !data?.configured}
-                    onClick={() => void handleTroubleshootDiscover()}
-                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[#353B46] bg-[#101217] hover:bg-[#252A35] text-xs font-medium text-[#E8ECF3] disabled:opacity-50 whitespace-nowrap shrink-0 self-start sm:self-auto"
-                  >
-                    <RefreshCw
-                      className={`h-3.5 w-3.5 ${discovering ? 'animate-spin' : ''}`}
-                      aria-hidden="true"
-                    />
-                    <span>{discovering ? 'Checking...' : 'Discover Models'}</span>
-                  </button>
+                  {!summary?.singleModelMode && (
+                    <button
+                      type="button"
+                      disabled={discovering || !data?.configured}
+                      onClick={() => void handleTroubleshootDiscover()}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[#353B46] bg-[#101217] hover:bg-[#252A35] text-xs font-medium text-[#E8ECF3] disabled:opacity-50 whitespace-nowrap shrink-0 self-start sm:self-auto"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${discovering ? 'animate-spin' : ''}`}
+                        aria-hidden="true"
+                      />
+                      <span>{discovering ? 'Checking...' : 'Discover Models'}</span>
+                    </button>
+                  )}
                 </div>
               </div>
             )}

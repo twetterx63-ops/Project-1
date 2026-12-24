@@ -294,6 +294,10 @@ export async function refineWithCloudflare(params: ProviderCallRequest & {
     }
 
     const choice = body.choices?.[0];
+    const finishReason =
+      typeof choice?.finish_reason === 'string' && choice.finish_reason.trim().length > 0
+        ? choice.finish_reason.trim()
+        : null;
     const reportedIn =
       typeof body.usage?.prompt_tokens === 'number' && Number.isFinite(body.usage.prompt_tokens)
         ? body.usage.prompt_tokens
@@ -340,6 +344,23 @@ export async function refineWithCloudflare(params: ProviderCallRequest & {
       };
     }
 
+    // Detect completion truncation explicitly BEFORE JSON parsing
+    if (finishReason === 'length') {
+      return {
+        ok: false,
+        provider: 'cloudflare',
+        model: body.model || model,
+        errorKind: 'output_truncated',
+        errorCode: 'finish_reason_length',
+        finishReason,
+        statusCode: 502,
+        message: 'Cloudflare Workers AI truncated the structured JSON response at the output token limit.',
+        inputTokensHint: reportedIn ?? estInTokens,
+        outputTokensHint: reportedOut,
+        durationMs: Date.now() - startedAt,
+      };
+    }
+
     let parsedJson: unknown;
     try {
       parsedJson = parseJsonObjectFromModelText(rawContent);
@@ -349,6 +370,8 @@ export async function refineWithCloudflare(params: ProviderCallRequest & {
         provider: 'cloudflare',
         model: body.model || model,
         errorKind: 'invalid_output',
+        errorCode: 'malformed_json',
+        finishReason,
         statusCode: 502,
         message: 'Cloudflare Workers AI returned malformed structured output.',
         inputTokensHint: reportedIn ?? estInTokens,
@@ -364,6 +387,8 @@ export async function refineWithCloudflare(params: ProviderCallRequest & {
         provider: 'cloudflare',
         model: body.model || model,
         errorKind: 'invalid_output',
+        errorCode: 'schema_validation_failed',
+        finishReason,
         statusCode: 502,
         message: 'Cloudflare Workers AI response did not match the required refinement schema.',
         inputTokensHint: reportedIn ?? estInTokens,
@@ -390,6 +415,8 @@ export async function refineWithCloudflare(params: ProviderCallRequest & {
       inputTokensSource: reportedIn !== null ? 'provider_reported' : 'estimated',
       outputTokensSource: reportedOut !== null ? 'provider_reported' : 'estimated',
       reasoningTokens,
+      finishReason,
+      httpStatus: res.status,
       estimatedNeurons: estNeurons,
       durationMs: Date.now() - startedAt,
     };

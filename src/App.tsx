@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { Search, X, ArrowRight } from 'lucide-react';
 import {
@@ -143,7 +143,8 @@ export default function App() {
   const [projectsList, setProjectsList] = useState<TopBarProjectOption[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<number | null>(null);
   const [managedAiSummary, setManagedAiSummary] = useState<RawManagedAiStatus | null>(null);
-  const [sessionRateLimited, setSessionRateLimited] = useState(false);
+  const statusFetchInFlightRef = useRef<Promise<void> | null>(null);
+  const lastStatusFetchMsRef = useRef(0);
   const [defaultTargetAi, setDefaultTargetAi] = useState<TargetAiProfileId>(() => {
     try {
       const saved = window.localStorage.getItem('p1_default_target_ai');
@@ -263,6 +264,53 @@ export default function App() {
     }
   }, [pushToast]);
 
+  const refreshProviderStatus = useCallback(async (force = false) => {
+    if (!auth.currentUser) {
+      setManagedAiSummary(null);
+      return;
+    }
+    const nowMs = Date.now();
+    if (!force && nowMs - lastStatusFetchMsRef.current < 3_000) return;
+    if (statusFetchInFlightRef.current) return statusFetchInFlightRef.current;
+
+    const task = (async () => {
+      try {
+        lastStatusFetchMsRef.current = Date.now();
+        const res = await authFetch('/api/managed-ai/status');
+        if (!res.ok) return;
+        const m = (await res.json()) as {
+          status?: string;
+          configuredModel?: string;
+          resolvedModel?: string;
+          resolutionSource?: 'explicit_env' | 'auto_discovered' | 'none';
+          discoveryVerified?: boolean;
+          inferenceVerified?: boolean;
+          isGroqManagedProvider?: boolean;
+          modelsDiscoveredAt?: string | null;
+          multiProvider?: RawManagedAiStatus['multiProvider'];
+        };
+        setManagedAiSummary({
+          status: m.status || 'not_configured',
+          configuredModel: m.configuredModel || '',
+          resolvedModel: m.resolvedModel || m.configuredModel || '',
+          resolutionSource: m.resolutionSource,
+          discoveryVerified: m.discoveryVerified,
+          inferenceVerified: m.inferenceVerified,
+          isGroqManagedProvider: m.isGroqManagedProvider,
+          modelsDiscoveredAt: m.modelsDiscoveredAt ?? null,
+          multiProvider: m.multiProvider,
+        });
+      } catch {
+        // Keep last known status quietly if transient network error occurs
+      } finally {
+        statusFetchInFlightRef.current = null;
+      }
+    })();
+
+    statusFetchInFlightRef.current = task;
+    return task;
+  }, []);
+
   const loadSidebarWorkspaceData = useCallback(async () => {
     if (!auth.currentUser) {
       setProjectsList([]);
@@ -280,6 +328,7 @@ export default function App() {
         setProjectsList(Array.isArray(pData.projects) ? pData.projects : []);
       }
       if (sumRes.ok) {
+        lastStatusFetchMsRef.current = Date.now();
         const sData = (await sumRes.json()) as {
           managedAi?: {
             status?: string;
@@ -290,6 +339,7 @@ export default function App() {
             inferenceVerified?: boolean;
             isGroqManagedProvider?: boolean;
             modelsDiscoveredAt?: string | null;
+            multiProvider?: RawManagedAiStatus['multiProvider'];
           };
         };
         if (sData.managedAi) {
@@ -302,6 +352,7 @@ export default function App() {
             inferenceVerified: sData.managedAi.inferenceVerified,
             isGroqManagedProvider: sData.managedAi.isGroqManagedProvider,
             modelsDiscoveredAt: sData.managedAi.modelsDiscoveredAt ?? null,
+            multiProvider: sData.managedAi.multiProvider,
           });
         }
       }
@@ -324,7 +375,6 @@ export default function App() {
         setProjectsList([]);
         setActiveProjectId(null);
         setManagedAiSummary(null);
-        setSessionRateLimited(false);
         setConsentGrant(null);
       }
     });
@@ -467,8 +517,37 @@ export default function App() {
   const resolvedTopBarProvider = resolveProviderStatus({
     isLive: authStatus === 'authenticated' && isAuthenticated,
     managedAi: managedAiSummary,
-    sessionRateLimited,
   });
+
+  // Schedule ONE lightweight status refresh immediately after provider cooldown expiry
+  useEffect(() => {
+    if (!isAuthenticated || authStatus !== 'authenticated') return;
+    const nextIso = resolvedTopBarProvider.nextRefreshAtIso;
+    if (!nextIso) return;
+    const delayMs = Date.parse(nextIso) - Date.now() + 1_000;
+    if (!Number.isFinite(delayMs) || delayMs <= 0) return;
+    const timer = window.setTimeout(() => {
+      void refreshProviderStatus(true);
+    }, Math.min(delayMs, 15 * 60_000));
+    return () => window.clearTimeout(timer);
+  }, [isAuthenticated, authStatus, resolvedTopBarProvider.nextRefreshAtIso, refreshProviderStatus]);
+
+  // Refresh status quietly when returning to the app tab if last fetch is stale (>15s)
+  useEffect(() => {
+    if (!isAuthenticated || authStatus !== 'authenticated') return;
+    const onFocusOrVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastStatusFetchMsRef.current > 15_000) {
+        void refreshProviderStatus(false);
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [isAuthenticated, authStatus, refreshProviderStatus]);
 
   const currentConsentScope: ConsentScopeKey | null = useMemo(() => {
     if (!firebaseUser?.uid || authStatus !== 'authenticated' || !resolvedTopBarProvider.canCallExternal) {
@@ -556,8 +635,10 @@ export default function App() {
           activeProjectId={activeProjectId}
           onSelectProject={setActiveProjectId}
           activeProviderLabel={
-            resolvedTopBarProvider.state === 'Provider available' && resolvedTopBarProvider.activeProviderLabel
-              ? resolvedTopBarProvider.activeProviderLabel
+            resolvedTopBarProvider.canCallExternal && resolvedTopBarProvider.activeProviderLabel
+              ? resolvedTopBarProvider.state === 'Provider available'
+                ? resolvedTopBarProvider.activeProviderLabel
+                : `${resolvedTopBarProvider.activeProviderLabel} (unverified)`
               : resolvedTopBarProvider.state
           }
           activeProviderState={resolvedTopBarProvider.state}
@@ -586,8 +667,6 @@ export default function App() {
               isAuthenticated={isAuthenticated}
               activeProject={projectsList.find((p) => p.id === activeProjectId) ?? null}
               managedAi={managedAiSummary}
-              sessionRateLimited={sessionRateLimited}
-              onSessionRateLimited={() => setSessionRateLimited(true)}
               defaultTargetAi={defaultTargetAi}
               processingPreference={processingPreference}
               onChangeProcessingPreference={handleSetProcessingPreference}
@@ -596,7 +675,7 @@ export default function App() {
               onGrantConsent={handleGrantConsent}
               onRevokeConsent={handleRevokeConsent}
               chatResetKey={chatResetKey}
-              onRefreshWorkspaceData={() => void loadSidebarWorkspaceData()}
+              onRefreshWorkspaceData={() => void refreshProviderStatus(true)}
               onOpenAuth={() => setAuthModalOpen(true)}
               onRetryAuth={() => void refreshSession()}
               onNavigate={handleSelectPage}

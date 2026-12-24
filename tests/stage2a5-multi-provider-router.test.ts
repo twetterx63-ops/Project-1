@@ -21,6 +21,7 @@ import { analyzePromptIntent } from '../src/shared/intelligence/intentAnalyzer.t
 import { refinePromptLocally } from '../src/shared/intelligence/localRefiner.ts';
 import { executePromptSubmission } from '../src/shared/intelligence/submissionRunner.ts';
 import { isConsentGrantValid, isConsentGrantedForProvider } from '../src/shared/intelligence/processingMode.ts';
+import { resolveProviderStatus } from '../src/utils/providerStatus.ts';
 
 const VALID_ACCOUNT_ID = '0123456789abcdef0123456789abcdef';
 const FAKE_CF_TOKEN = 'cf_test_token_secret_do_not_log_12345';
@@ -936,4 +937,54 @@ test('21. Missing, false, or non-true CLOUDFLARE_FREE_PLAN_CONFIRMED blocks Clou
     assert.equal(directRes.errorKind, 'disabled');
     assert.equal(directRes.statusCode, 403);
   }
+});
+
+test('22. resolveProviderStatus prioritizes Cloudflare when multiProvider is present and MANAGED_AI_PROVIDER=cloudflare keeps Groq fallback eligible', () => {
+  const cfg = getMultiProviderConfig({
+    MANAGED_AI_PROVIDER: 'cloudflare',
+    CLOUDFLARE_ENABLED: 'true',
+    CLOUDFLARE_API_TOKEN: FAKE_CF_TOKEN,
+    CLOUDFLARE_ACCOUNT_ID: VALID_ACCOUNT_ID,
+    CLOUDFLARE_MODEL: DEFAULT_CLOUDFLARE_MODEL,
+    CLOUDFLARE_FREE_PLAN_CONFIRMED: 'true',
+    GROQ_ENABLED: 'true',
+    GROQ_API_KEY: FAKE_GROQ_KEY,
+    GROQ_MODEL: 'openai/gpt-oss-120b',
+    ENABLE_MANAGED_PROVIDER_FALLBACK: 'true',
+    MANAGED_AI_FREE_ONLY: 'true',
+  });
+  assert.equal(cfg.groq.isGroqManagedProvider, true);
+  assert.equal(cfg.cloudflare.configured, true);
+  assert.equal(cfg.cloudflare.freePlanConfirmed, true);
+
+  const qm = new MultiProviderQuotaManager();
+  const ht = new MultiProviderHealthTracker();
+  const cfHealth = ht.getProviderHealth('cloudflare', cfg, qm);
+  const groqHealth = ht.getProviderHealth('groq', cfg, qm);
+
+  const resolved = resolveProviderStatus({
+    isLive: true,
+    sessionRateLimited: false,
+    managedAi: {
+      status: 'ready',
+      configuredModel: 'openai/gpt-oss-120b', // legacy field intentionally stale to prove multiProvider wins
+      resolvedModel: 'openai/gpt-oss-120b',
+      multiProvider: {
+        summary: getSafeMultiProviderSummary(cfg),
+        providers: {
+          cloudflare: { health: cfHealth, quota: qm.getSnapshot('cloudflare') },
+          groq: { health: groqHealth, quota: qm.getSnapshot('groq') },
+        },
+        resetAtUtc: '2026-12-25T00:00:00.000Z',
+        primaryProvider: 'cloudflare',
+        secondaryProvider: 'groq',
+        finalFallback: 'local',
+      },
+    },
+  });
+
+  assert.equal(resolved.canCallExternal, true);
+  assert.equal(resolved.resolvedModel, DEFAULT_CLOUDFLARE_MODEL);
+  assert.equal(resolved.activeProviderLabel, `Cloudflare · ${DEFAULT_CLOUDFLARE_MODEL}`);
+  assert.deepEqual(resolved.authorizedProviders, ['cloudflare', 'groq']);
 });

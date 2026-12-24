@@ -63,8 +63,6 @@ interface HomePageProps {
   isAuthenticated: boolean;
   activeProject: ActiveProjectSummary | null;
   managedAi: RawManagedAiStatus | null;
-  sessionRateLimited: boolean;
-  onSessionRateLimited: () => void;
   defaultTargetAi: TargetAiProfileId;
   processingPreference: ProcessingPreference;
   onChangeProcessingPreference: (next: ProcessingPreference) => void;
@@ -146,8 +144,6 @@ export function HomePage({
   authError,
   isAuthenticated,
   managedAi,
-  sessionRateLimited,
-  onSessionRateLimited,
   defaultTargetAi,
   processingPreference,
   onChangeProcessingPreference,
@@ -183,7 +179,6 @@ export function HomePage({
   const providerStatus = resolveProviderStatus({
     isLive,
     managedAi,
-    sessionRateLimited,
   });
 
   // Scope-bound consent stays valid across New Chat as long as account/provider/model/scope match
@@ -541,10 +536,6 @@ export function HomePage({
         return;
       }
 
-      if (outcome.rateLimited) {
-        onSessionRateLimited();
-      }
-
       if (outcome.outcome === 'notice') {
         setDraft(promptText);
         setMessages((prev) => [
@@ -560,6 +551,7 @@ export function HomePage({
             createdAt: new Date().toISOString(),
           },
         ]);
+        onRefreshWorkspaceData();
         return;
       }
 

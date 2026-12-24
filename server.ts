@@ -1770,21 +1770,64 @@ async function buildManagedAiStatusPayload(userId: number) {
     const cfQuota = defaultQuotaManager.getSnapshot('cloudflare');
     const groqQuota = defaultQuotaManager.getSnapshot('groq');
 
+    const cfUsable =
+      cfHealth.state === 'Available' || cfHealth.state === 'Configured but unverified';
+    const groqUsable =
+      mpCfg.fallbackEnabled &&
+      (groqHealth.state === 'Available' || groqHealth.state === 'Configured but unverified');
+
+    const activePrimaryProvider: 'cloudflare' | 'groq' | 'local' = cfUsable
+      ? 'cloudflare'
+      : groqUsable
+        ? 'groq'
+        : 'local';
+
+    const topLevelStatus = cfUsable
+      ? 'ready'
+      : groqUsable
+        ? readiness.status
+        : cfHealth.state === 'Internal usage limit reached' ||
+            groqHealth.state === 'Internal usage limit reached'
+          ? 'monthly_quota_reached'
+          : cfHealth.state === 'Daily quota exhausted'
+            ? 'daily_cap_reached'
+            : readiness.status;
+
+    const topLevelModel = cfUsable
+      ? cfHealth.model
+      : groqUsable
+        ? groqHealth.model || readiness.resolvedModel
+        : mpCfg.cloudflare.configured
+          ? cfHealth.model
+          : readiness.resolvedModel;
+
+    const topLevelInferenceVerified = cfUsable
+      ? cfHealth.state === 'Available'
+      : groqUsable
+        ? groqHealth.state === 'Available' || readiness.inferenceVerified
+        : false;
+
+    const cfReadyToConfigure =
+      mpCfg.cloudflare.enabled &&
+      mpCfg.cloudflare.configured &&
+      mpCfg.cloudflare.freePlanConfirmed &&
+      mpCfg.cloudflare.modelAllowed;
+
     return {
-    provider: 'groq' as const,
+    provider: activePrimaryProvider,
     managedAiProvider: cfg.managedAiProvider,
     isGroqManagedProvider: cfg.isGroqManagedProvider,
     byokEnabled: cfg.byokEnabled,
     singleModelMode: cfg.singleModelMode,
     allowlistIsExplicit: cfg.allowlistIsExplicit,
     billingLabel: 'Free-tier development access (no paid billing)',
-    configured: cfg.groqConfigured || (mpCfg.cloudflare.enabled && mpCfg.cloudflare.configured),
-    status: readiness.status,
-    configuredModel: readiness.resolvedModel,
-    resolvedModel: readiness.resolvedModel,
-    resolutionSource: readiness.resolutionSource,
-    discoveryVerified: readiness.discoveryVerified,
-    inferenceVerified: readiness.inferenceVerified,
+    configured: cfReadyToConfigure || (mpCfg.groqEnabled && cfg.groqConfigured),
+    status: topLevelStatus,
+    configuredModel: topLevelModel,
+    resolvedModel: topLevelModel,
+    resolutionSource: cfUsable ? ('explicit_env' as const) : readiness.resolutionSource,
+    discoveryVerified: cfUsable ? false : readiness.discoveryVerified,
+    inferenceVerified: topLevelInferenceVerified,
     readiness: {
       status: readiness.status,
       resolvedModel: readiness.resolvedModel,
@@ -1818,6 +1861,14 @@ async function buildManagedAiStatusPayload(userId: number) {
       primaryProvider: 'cloudflare' as const,
       secondaryProvider: 'groq' as const,
       finalFallback: 'local' as const,
+      applicationLimits: {
+        monthlyUserLimit: cfg.devMonthlyLimit,
+        monthlyUserRemaining: monthlyRemaining,
+        monthlyResetAt: getNextUtcMonthResetIso(),
+        globalDailyCap: cfg.globalDailyRequestCap,
+        globalDailyRemaining: dailyRemaining,
+        globalDailyResetAt: getNextUtcDayResetIso(),
+      },
     },
     configSummary: getStartupConfigSummary(cfg),
     allowlist: cfg.groqAllowlist,
@@ -2031,7 +2082,7 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
     if (aiConsent !== true) {
       const targetDesc =
         mode === 'managed'
-          ? 'Groq (PolicyGuard free-tier development provider)'
+          ? 'the configured managed AI providers (Cloudflare Workers AI and/or Groq)'
           : mode === 'ollama'
             ? 'local Ollama'
             : refinementProvider;
@@ -2146,12 +2197,38 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
       managedPeriodKey = currentUtcPeriodKey();
       managedDayKey = currentUtcDayKey();
 
+      const requestId = `ref_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+
       const routerRes = await routeManagedRefinement(
         {
           prompt,
           systemInstruction,
           userInput,
           preference,
+          requestId,
+          onTelemetry: (event) => {
+            // Strictly allowlisted metadata ONLY — never prompts, refined text,
+            // raw provider bodies, credentials, Account IDs, headers, or PII.
+            logStructured(event.errorKind === 'none' ? 'info' : 'warn', 'managed_ai_provider_event', {
+              requestId: event.requestId,
+              provider: event.provider,
+              model: event.model,
+              httpStatus: event.httpStatus,
+              errorCode: event.errorCode,
+              errorKind: event.errorKind,
+              durationMs: event.durationMs,
+              finishReason: event.finishReason,
+              inputTokens: event.inputTokens,
+              outputTokens: event.outputTokens,
+              inputTokensSource: event.inputTokensSource,
+              outputTokensSource: event.outputTokensSource,
+              quotaOutcome: event.quotaOutcome,
+              quotaUnits: event.quotaUnits,
+              fallbackStatus: event.fallbackStatus,
+              cooldownReason: event.cooldownReason,
+              cooldownUntilIso: event.cooldownUntilIso,
+            });
+          },
           consent: {
             cloudflare: cloudflareConsented,
             groq: groqConsented,

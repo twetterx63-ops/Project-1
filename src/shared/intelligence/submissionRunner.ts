@@ -350,7 +350,7 @@ export async function executePromptSubmission(
           nowIso,
         }),
         rateLimited: true,
-        shouldRefreshWorkspace: false,
+        shouldRefreshWorkspace: true,
       };
     }
     return {
@@ -379,7 +379,7 @@ export async function executePromptSubmission(
           nowIso,
         }),
         rateLimited: false,
-        shouldRefreshWorkspace: false,
+        shouldRefreshWorkspace: true,
       };
     }
     return {
@@ -394,7 +394,7 @@ export async function executePromptSubmission(
   const improved = refinePayload.improvedPrompt || '';
   const localAnalysis = preAnalysis;
   const tokenEstimate = computeTokenEstimateSummary(promptText, improved);
-  const actualProvider = refinePayload.refinementProvider || 'groq';
+  const actualProvider = refinePayload.refinementProvider || 'unknown';
   const displayProvider =
     actualProvider === 'cloudflare'
       ? 'Cloudflare Workers AI'
@@ -420,7 +420,7 @@ export async function executePromptSubmission(
         nowIso,
       }),
       rateLimited: false,
-      shouldRefreshWorkspace: false,
+      shouldRefreshWorkspace: true,
     };
   }
 

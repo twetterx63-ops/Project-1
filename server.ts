@@ -1,0 +1,2717 @@
+import express from 'express';
+import dotenv from 'dotenv';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { and, desc, eq, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { createServer as createViteServer } from 'vite';
+
+import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { db } from './src/db/index.ts';
+import {
+  activityLogs,
+  agentEvents,
+  budgets,
+  governanceRules,
+  modelPricing,
+  policyAssessments,
+  policyFindings,
+  policyLibrary,
+  projects,
+  promptStudioHistory,
+  subscriptions,
+  usageRecords,
+  users,
+  workspaces,
+} from './src/db/schema.ts';
+import {
+  commitManagedAiSlot,
+  deleteAllUserData,
+  deleteAssessmentById,
+  deletePromptHistoryByIdForOwner,
+  deleteProviderConnectionForOwner,
+  ensureReferenceDataSeeded,
+  estimateModelCostInr,
+  findPromptHistoryByIdempotencyKey,
+  getAssessmentByIdWithFindings,
+  getManagedAiUsageSnapshot,
+  getOrCreateSessionContext,
+  getRawProviderConnectionForOwner,
+  listAssessmentsWithFindings,
+  listGovernanceState,
+  listPromptHistoryForOwner,
+  listProviderConnectionsForOwner,
+  listUsageAndSummary,
+  recordAuditLog,
+  recordGroqRateLimitSnapshot,
+  releaseManagedAiSlot,
+  reserveManagedAiSlot,
+  scrubAllExpiredPromptContent,
+  scrubExpiredPromptContent,
+  updatePromptHistoryByIdForOwner,
+  updateProviderConnectionStatusForOwner,
+  updateProviderDefaultForOwner,
+  upsertProviderConnectionForOwner,
+  verifyProjectOwnership,
+} from './src/db/queries.ts';
+import {
+  evaluateDeterministicRules,
+  redactPromptPreview,
+  type FindingClassKey,
+  type ProviderKey,
+  type SeverityKey,
+} from './src/server/policyRules.ts';
+import {
+  GeminiServiceError,
+  generateSaferPromptWithGemini,
+  runGeminiContextualAnalysis,
+} from './src/server/geminiClient.ts';
+import {
+  acquireInFlightLock,
+  createRateLimiter,
+  createRequestDedupeKey,
+  errorHandler,
+  logStructured,
+  releaseInFlightLock,
+} from './src/server/middleware.ts';
+import {
+  CURRENT_KEY_VERSION,
+  CredentialConfigError,
+  CredentialDecryptError,
+  decryptCredential,
+  encryptCredential,
+  isEncryptionKeyConfigured,
+  sanitizeErrorMessage,
+} from './src/server/crypto.ts';
+import {
+  PROMPT_ACTIONS,
+  PROMPT_REFINE_JSON_SCHEMA,
+  PROMPT_REFINE_OUTPUT_SCHEMA,
+  PROMPT_STYLES,
+  ProviderRequestError,
+  buildPromptRefinementInstructions,
+  getProviderAdapter,
+  type VerifiedModelInfo,
+} from './src/server/providers.ts';
+import {
+  GENERIC_TARGET_PROFILES,
+  GroqRateLimitError,
+  OllamaSecurityError,
+  currentUtcDayKey,
+  currentUtcPeriodKey,
+  discoverGroqModels,
+  discoverOllamaModels,
+  estimateTokens,
+  getManagedAiConfig,
+  getNextUtcDayResetIso,
+  getNextUtcMonthResetIso,
+  getStartupConfigSummary,
+  isGroqTextModelEligible,
+  refineWithGroq,
+  refineWithOllama,
+  sharedGroqLimiter,
+  type DiscoveredManagedModel,
+} from './src/server/managedAi.ts';
+import { PLAN_ENTITLEMENTS } from './src/server/seedData.ts';
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const app = express();
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '2mb' }));
+
+// Global basic API rate limiter
+const generalLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 120, keyPrefix: 'api' });
+const aiLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 20, keyPrefix: 'ai' });
+
+// Health endpoint (non-sensitive)
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, service: 'policyguard-api' });
+});
+
+// Public read-only Policy Library (official portals + factual summaries)
+app.get('/api/policy-library', generalLimiter, async (req, res, next) => {
+  try {
+    await ensureReferenceDataSeeded();
+    const provider = typeof req.query.provider === 'string' ? req.query.provider : 'all';
+    const category = typeof req.query.category === 'string' ? req.query.category : 'all';
+    const search = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+
+    const rows = await db.select().from(policyLibrary).orderBy(policyLibrary.provider, policyLibrary.title);
+    const filtered = rows.filter((item) => {
+      const okProv = provider === 'all' || item.provider === provider;
+      const okCat = category === 'all' || item.category === category;
+      const okQ =
+        !search ||
+        item.title.toLowerCase().includes(search) ||
+        item.factualSummary.toLowerCase().includes(search) ||
+        item.category.toLowerCase().includes(search);
+      return okProv && okCat && okQ;
+    });
+
+    res.json({ policies: filtered });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Public read-only Model Pricing reference table
+app.get('/api/model-pricing', generalLimiter, async (_req, res, next) => {
+  try {
+    await ensureReferenceDataSeeded();
+    const rows = await db.select().from(modelPricing).orderBy(modelPricing.provider, modelPricing.model);
+    res.json({ pricing: rows });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Authenticated session & workspace bootstrap
+app.get('/api/me', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const uid = req.user!.uid;
+    const email = req.user!.email ?? '';
+    const displayName = typeof req.user!.name === 'string' ? req.user!.name : undefined;
+    const ctx = await getOrCreateSessionContext(uid, email, displayName);
+    res.json(ctx);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Update user privacy / retention / consent preferences
+const profileSchema = z.object({
+  displayName: z.string().min(1).max(80).optional(),
+  workspaceName: z.string().min(2).max(80).optional(),
+  aiConsentDefault: z.boolean().optional(),
+  storePromptContent: z.boolean().optional(),
+  promptRetentionDays: z.number().int().min(1).max(365).optional(),
+  onboardingComplete: z.boolean().optional(),
+});
+
+app.patch('/api/me/settings', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const parsed = profileSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid settings input.', details: parsed.error.flatten() });
+      return;
+    }
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const data = parsed.data;
+
+    await db
+      .update(users)
+      .set({
+        displayName: data.displayName ?? ctx.user.displayName,
+        aiConsentDefault: data.aiConsentDefault ?? ctx.user.aiConsentDefault,
+        storePromptContent: data.storePromptContent ?? ctx.user.storePromptContent,
+        promptRetentionDays: data.promptRetentionDays ?? ctx.user.promptRetentionDays,
+        onboardingComplete: data.onboardingComplete ?? ctx.user.onboardingComplete,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, ctx.user.id));
+
+    if (data.workspaceName) {
+      await db
+        .update(workspaces)
+        .set({ name: data.workspaceName })
+        .where(and(eq(workspaces.id, ctx.workspace.id), eq(workspaces.ownerUserId, ctx.user.id)));
+    }
+
+    // Immediately enforce new retention window when shortened or updated
+    let scrubbedNow = 0;
+    if (data.promptRetentionDays !== undefined) {
+      scrubbedNow = await scrubExpiredPromptContent(ctx.workspace.id, data.promptRetentionDays);
+    }
+
+    await recordAuditLog({
+      workspaceId: ctx.workspace.id,
+      userId: ctx.user.id,
+      actorLabel: ctx.user.displayName || ctx.user.email,
+      activityType: 'settings',
+      severity: 'Low',
+      summary:
+        scrubbedNow > 0
+          ? `Updated privacy/retention settings and scrubbed ${scrubbedNow} expired prompt(s).`
+          : 'Updated workspace privacy and retention settings.',
+    });
+
+    const refreshed = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    res.json(refreshed);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GDPR / privacy data deletion (deletes all user workspaces & child rows via FK cascade)
+app.delete('/api/me/data', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const deleted = await deleteAllUserData(req.user!.uid);
+    logStructured('info', 'user_data_deleted', { deleted });
+    res.json({ deleted: true, message: 'All workspace data for this account has been deleted.' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Change MVP preview plan tier (no real charges — quota/entitlement preview only)
+const planSchema = z.object({
+  planTier: z.enum(['starter', 'professional', 'business']),
+  billingCycle: z.enum(['monthly', 'annual']).optional(),
+});
+
+app.patch('/api/subscription', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const parsed = planSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid plan selection.' });
+      return;
+    }
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const ent = PLAN_ENTITLEMENTS[parsed.data.planTier];
+    const [updated] = await db
+      .update(subscriptions)
+      .set({
+        planTier: parsed.data.planTier,
+        billingCycle: parsed.data.billingCycle ?? ctx.subscription.billingCycle,
+        monthlyAssessmentLimit: ent.monthlyAssessmentLimit,
+        monthlyUsageRecordLimit: ent.monthlyUsageRecordLimit,
+        maxProjects: ent.maxProjects,
+        updatedAt: new Date(),
+      })
+      .where(eq(subscriptions.workspaceId, ctx.workspace.id))
+      .returning();
+
+    await recordAuditLog({
+      workspaceId: ctx.workspace.id,
+      userId: ctx.user.id,
+      actorLabel: ctx.user.displayName || ctx.user.email,
+      activityType: 'settings',
+      severity: 'Low',
+      summary: `Preview plan switched to ${ent.label} (no real billing).`,
+    });
+
+    res.json({ subscription: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Overview dashboard snapshot from real PostgreSQL workspace data
+app.get('/api/overview', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const [assessments, usageData, govState, logs] = await Promise.all([
+      listAssessmentsWithFindings(ctx.workspace.id, ctx.user.promptRetentionDays),
+      listUsageAndSummary(ctx.workspace.id),
+      listGovernanceState(ctx.workspace.id),
+      db
+        .select()
+        .from(activityLogs)
+        .where(eq(activityLogs.workspaceId, ctx.workspace.id))
+        .orderBy(desc(activityLogs.createdAt))
+        .limit(8),
+    ]);
+
+    res.json({
+      workspace: ctx.workspace,
+      subscription: ctx.subscription,
+      budget: ctx.budget,
+      assessmentsCount: assessments.length,
+      highRiskCount: assessments.filter((a) => a.severity === 'High' || a.severity === 'Critical').length,
+      recentAssessments: assessments.slice(0, 5),
+      usageRecords: usageData.records,
+      projectsCount: usageData.projects.length,
+      recentEvents: govState.events.slice(0, 5),
+      pendingApprovalsCount: govState.events.filter((e) => e.decision === 'Review').length,
+      recentLogs: logs,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// =========================================================================
+// PHASE 2 & 4 — POLICY ASSESSMENTS (Deterministic + Consent-Gated Gemini)
+// =========================================================================
+const previewSchema = z.object({
+  provider: z.enum(['openai', 'anthropic', 'gemini']),
+  promptText: z.string().min(3, 'Prompt must be at least 3 characters.').max(12000),
+});
+
+// Public server-side deterministic preview (NO auth, NO DB persistence, NEVER invokes Gemini)
+app.post('/api/assessments/preview', generalLimiter, (req, res) => {
+  const parsed = previewSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid assessment input.' });
+    return;
+  }
+  const { provider, promptText } = parsed.data;
+  const det = evaluateDeterministicRules(provider as ProviderKey, promptText);
+  const redactedPreview = redactPromptPreview(promptText);
+
+  res.json({
+    preview: {
+      provider,
+      promptPreview: redactedPreview,
+      engineMode: 'deterministic',
+      aiConsentUsed: false,
+      severity: det.severity,
+      riskScore: det.riskScore,
+      category: det.category,
+      findingsCount: det.findings.length,
+      saferAlternative: det.saferAlternative,
+      conceptualDiffs: det.conceptualDiffs,
+      findings: det.findings.map((f, idx) => ({
+        id: -(idx + 1),
+        source: 'deterministic',
+        ...f,
+      })),
+      createdAt: new Date().toISOString(),
+    },
+  });
+});
+
+const assessSchema = z.object({
+  provider: z.enum(['openai', 'anthropic', 'gemini']),
+  promptText: z.string().min(3, 'Prompt must be at least 3 characters.').max(12000),
+  aiConsent: z.boolean().default(false),
+  parentAssessmentId: z.number().int().positive().nullable().optional(),
+});
+
+app.get('/api/assessments', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const rows = await listAssessmentsWithFindings(ctx.workspace.id, ctx.user.promptRetentionDays);
+    res.json({ assessments: rows });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/assessments', aiLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  let dedupeKey: string | null = null;
+  try {
+    const parsed = assessSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid assessment input.' });
+      return;
+    }
+
+    const { provider, promptText, aiConsent, parentAssessmentId } = parsed.data;
+    const idempotencyHeader =
+      typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()
+        ? req.headers['idempotency-key'].trim().slice(0, 128)
+        : null;
+    dedupeKey = createRequestDedupeKey(
+      'assess',
+      req.user!.uid,
+      idempotencyHeader ?? { provider, promptText, aiConsent, parentAssessmentId: parentAssessmentId ?? null }
+    );
+    if (!acquireInFlightLock(dedupeKey)) {
+      dedupeKey = null;
+      res.status(409).json({
+        error: 'An identical assessment request is already in progress. Please wait for it to finish.',
+      });
+      return;
+    }
+
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+
+    // Enforce plan quota
+    if (ctx.subscription.assessmentsUsed >= ctx.subscription.monthlyAssessmentLimit) {
+      res.status(429).json({
+        error: `Monthly assessment quota reached (${ctx.subscription.monthlyAssessmentLimit} on ${ctx.subscription.planTier} preview plan).`,
+      });
+      return;
+    }
+
+    // Validate reassessment parent lineage belongs to caller's workspace
+    let validatedParentId: number | null = null;
+    let revisionNumber = 1;
+    if (parentAssessmentId) {
+      const parentRows = await db
+        .select({
+          id: policyAssessments.id,
+          revisionNumber: policyAssessments.revisionNumber,
+        })
+        .from(policyAssessments)
+        .where(
+          and(
+            eq(policyAssessments.id, parentAssessmentId),
+            eq(policyAssessments.workspaceId, ctx.workspace.id)
+          )
+        )
+        .limit(1);
+      if (!parentRows[0]) {
+        res.status(404).json({ error: 'Parent assessment not found in your workspace.' });
+        return;
+      }
+      validatedParentId = parentRows[0].id;
+      revisionNumber = parentRows[0].revisionNumber + 1;
+    }
+
+    const det = evaluateDeterministicRules(provider as ProviderKey, promptText);
+
+    let engineMode: 'deterministic' | 'deterministic_plus_gemini' = 'deterministic';
+    let geminiSummary = '';
+    let finalSaferAlternative = det.saferAlternative;
+    let finalSeverity: SeverityKey = det.severity;
+    let finalScore = det.riskScore;
+    const combinedFindings = det.findings.map((f) => ({
+      ...f,
+      source: 'deterministic' as 'deterministic' | 'gemini_contextual',
+    }));
+
+    const severityRank: Record<SeverityKey, number> = { Low: 1, Medium: 2, High: 3, Critical: 4 };
+
+    // Only invoke external Gemini when user explicitly consented
+    if (aiConsent === true) {
+      try {
+        const aiResult = await runGeminiContextualAnalysis(
+          provider as ProviderKey,
+          promptText,
+          det.findings.map((f) => f.category)
+        );
+        engineMode = 'deterministic_plus_gemini';
+        geminiSummary = aiResult.summary;
+        if (aiResult.saferPromptSuggestion?.trim()) {
+          finalSaferAlternative = aiResult.saferPromptSuggestion.trim();
+        }
+        if (severityRank[aiResult.contextualSeverity] > severityRank[finalSeverity]) {
+          finalSeverity = aiResult.contextualSeverity;
+        }
+        // Blend contextual findings without duplicating deterministic categories
+        const existingCats = new Set(combinedFindings.map((f) => f.category.toLowerCase()));
+        let added = 0;
+        for (const f of aiResult.additionalFindings.slice(0, 4)) {
+          if (!existingCats.has(f.category.toLowerCase())) {
+            combinedFindings.push({
+              findingCode: `PG-AI-${String(added + 1).padStart(3, '0')}`,
+              source: 'gemini_contextual',
+              category: f.category,
+              findingClass: f.findingClass as FindingClassKey,
+              severity: f.severity,
+              title: f.title,
+              explanation: f.explanation,
+              detectedEvidence: 'Contextual review (Gemini)',
+              recommendedAction: f.recommendedAction,
+              saferAlternative: finalSaferAlternative,
+              policyReferenceLabel:
+                provider === 'openai'
+                  ? 'OpenAI Usage Policies (official portal)'
+                  : provider === 'anthropic'
+                    ? 'Anthropic Usage Policy (official portal)'
+                    : 'Google Generative AI Prohibited Use (official portal)',
+              policyReferenceUrl:
+                provider === 'openai'
+                  ? 'https://openai.com/policies/usage-policies/'
+                  : provider === 'anthropic'
+                    ? 'https://www.anthropic.com/legal/aup'
+                    : 'https://policies.google.com/terms/generative-ai/use-policy',
+            });
+            added += 1;
+          }
+        }
+        if (aiResult.contextualSeverity === 'Critical' && finalScore < 78) finalScore = 78;
+        else if (aiResult.contextualSeverity === 'High' && finalScore < 58) finalScore = 58;
+        else if (aiResult.contextualSeverity === 'Medium' && finalScore < 32) finalScore = 32;
+      } catch (aiErr) {
+        const status = aiErr instanceof GeminiServiceError ? aiErr.statusCode : 502;
+        const attempts = aiErr instanceof GeminiServiceError ? aiErr.attempts : 1;
+        logStructured('warn', 'gemini_contextual_analysis_failed', {
+          status,
+          attempts,
+          reason: aiErr instanceof Error ? aiErr.message : 'Unknown error',
+        });
+        res.status(status).json({
+          error:
+            aiErr instanceof Error
+              ? `Contextual AI analysis failed: ${aiErr.message} Uncheck external AI consent to run deterministic rules only.`
+              : 'Contextual AI analysis failed. Please try again or run deterministic rules only.',
+        });
+        return;
+      }
+    }
+
+    const storeFull = ctx.user.storePromptContent;
+    const redactedPreview = redactPromptPreview(promptText);
+
+    const [saved] = await db
+      .insert(policyAssessments)
+      .values({
+        workspaceId: ctx.workspace.id,
+        userId: ctx.user.id,
+        provider,
+        promptText: storeFull ? promptText : '',
+        promptStored: storeFull,
+        promptPreview: redactedPreview,
+        parentAssessmentId: validatedParentId,
+        revisionNumber,
+        aiConsentUsed: aiConsent === true,
+        engineMode,
+        severity: finalSeverity,
+        riskScore: Math.min(96, finalScore),
+        category: det.findings.length > 0 ? det.category : combinedFindings[0]?.category ?? det.category,
+        findingsCount: combinedFindings.length,
+        saferAlternative: finalSaferAlternative,
+        conceptualDiffsJson: JSON.stringify(det.conceptualDiffs),
+        geminiSummary,
+      })
+      .returning();
+
+    if (combinedFindings.length > 0) {
+      await db.insert(policyFindings).values(
+        combinedFindings.map((f) => ({
+          assessmentId: saved.id,
+          workspaceId: ctx.workspace.id,
+          ...f,
+        }))
+      );
+    }
+
+    await db
+      .update(subscriptions)
+      .set({
+        assessmentsUsed: sql`${subscriptions.assessmentsUsed} + 1`,
+        updatedAt: new Date(),
+      })
+      .where(eq(subscriptions.id, ctx.subscription.id));
+
+    await recordAuditLog({
+      workspaceId: ctx.workspace.id,
+      userId: ctx.user.id,
+      actorLabel: ctx.user.displayName || ctx.user.email,
+      projectLabel: ctx.workspace.name,
+      provider,
+      activityType: 'policy_assessment',
+      severity: finalSeverity,
+      summary: `Policy assessment (${engineMode}${revisionNumber > 1 ? `, rev #${revisionNumber}` : ''}): ${saved.category} · ${combinedFindings.length} finding(s).`,
+      decision: finalSeverity === 'Critical' || finalSeverity === 'High' ? 'Blocked' : finalSeverity === 'Medium' ? 'Review' : 'Allowed',
+    });
+
+    const fullFindings = await db
+      .select()
+      .from(policyFindings)
+      .where(eq(policyFindings.assessmentId, saved.id));
+
+    res.status(201).json({
+      assessment: {
+        ...saved,
+        conceptualDiffs: det.conceptualDiffs,
+        findings: fullFindings,
+      },
+    });
+  } catch (err) {
+    next(err);
+  } finally {
+    if (dedupeKey) releaseInFlightLock(dedupeKey);
+  }
+});
+
+// Dedicated consent-gated safer prompt generator for a saved assessment
+const saferPromptSchema = z.object({
+  aiConsent: z.boolean().default(false),
+  customContext: z.string().max(400).optional(),
+  overridePromptText: z.string().min(3).max(12000).optional(),
+});
+
+app.post('/api/assessments/:id/safer-prompt', aiLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  let dedupeKey: string | null = null;
+  try {
+    const assessmentId = Number(req.params.id);
+    if (!Number.isInteger(assessmentId) || assessmentId <= 0) {
+      res.status(400).json({ error: 'Invalid assessment ID.' });
+      return;
+    }
+    const parsed = saferPromptSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid safer prompt request.' });
+      return;
+    }
+
+    const idempotencyHeader =
+      typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()
+        ? req.headers['idempotency-key'].trim().slice(0, 128)
+        : null;
+    dedupeKey = createRequestDedupeKey(
+      `safer-prompt:${assessmentId}`,
+      req.user!.uid,
+      idempotencyHeader ?? {
+        aiConsent: parsed.data.aiConsent,
+        customContext: parsed.data.customContext ?? '',
+        overridePromptText: parsed.data.overridePromptText ?? '',
+      }
+    );
+    if (!acquireInFlightLock(dedupeKey)) {
+      dedupeKey = null;
+      res.status(409).json({
+        error: 'An identical safer-prompt request is already in progress. Please wait for it to finish.',
+      });
+      return;
+    }
+
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const existing = await getAssessmentByIdWithFindings(
+      ctx.workspace.id,
+      assessmentId,
+      ctx.user.promptRetentionDays
+    );
+    if (!existing) {
+      res.status(404).json({ error: 'Assessment not found.' });
+      return;
+    }
+
+    const sourcePrompt =
+      parsed.data.overridePromptText?.trim() ||
+      (existing.promptStored && existing.promptText ? existing.promptText : existing.promptPreview);
+
+    if (!sourcePrompt || sourcePrompt.trim().length < 3) {
+      res.status(400).json({
+        error: 'No stored prompt text available. Re-enter the prompt in the editor to generate a safer rewrite.',
+      });
+      return;
+    }
+
+    if (parsed.data.aiConsent !== true) {
+      const det = evaluateDeterministicRules(existing.provider as ProviderKey, sourcePrompt);
+      res.json({
+        saferAlternative: det.saferAlternative || existing.saferAlternative,
+        explanation:
+          'Deterministic rule-based rewrite suggestion. Enable explicit AI consent to refine further with Gemini.',
+        keyChanges: det.conceptualDiffs.map((d) => `${d.area}: ${d.saferApproach}`),
+        engineUsed: 'deterministic',
+      });
+      return;
+    }
+
+    try {
+      const aiRewrite = await generateSaferPromptWithGemini(
+        existing.provider as ProviderKey,
+        sourcePrompt,
+        existing.findings.map((f) => f.category),
+        parsed.data.customContext
+      );
+
+      await db
+        .update(policyAssessments)
+        .set({ saferAlternative: aiRewrite.saferPrompt })
+        .where(
+          and(
+            eq(policyAssessments.id, existing.id),
+            eq(policyAssessments.workspaceId, ctx.workspace.id)
+          )
+        );
+
+      await recordAuditLog({
+        workspaceId: ctx.workspace.id,
+        userId: ctx.user.id,
+        actorLabel: ctx.user.displayName || ctx.user.email,
+        projectLabel: ctx.workspace.name,
+        provider: existing.provider,
+        activityType: 'policy_assessment',
+        severity: 'Low',
+        summary: `Generated consent-gated Gemini safer prompt rewrite for assessment #${existing.id}.`,
+        decision: 'Allowed',
+      });
+
+      res.json({
+        saferAlternative: aiRewrite.saferPrompt,
+        explanation: aiRewrite.explanation,
+        keyChanges: aiRewrite.keyChanges,
+        engineUsed: 'gemini',
+      });
+    } catch (aiErr) {
+      const status = aiErr instanceof GeminiServiceError ? aiErr.statusCode : 502;
+      const attempts = aiErr instanceof GeminiServiceError ? aiErr.attempts : 1;
+      logStructured('warn', 'gemini_safer_prompt_failed', {
+        status,
+        attempts,
+        reason: aiErr instanceof Error ? aiErr.message : 'Unknown error',
+      });
+      res.status(status).json({
+        error:
+          aiErr instanceof Error
+            ? `Safer prompt AI generation failed: ${aiErr.message}`
+            : 'Safer prompt AI generation failed. Please try again.',
+      });
+    }
+  } catch (err) {
+    next(err);
+  } finally {
+    if (dedupeKey) releaseInFlightLock(dedupeKey);
+  }
+});
+
+// Workspace-scoped assessment deletion (cascades to policy_findings)
+app.delete('/api/assessments/:id', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const assessmentId = Number(req.params.id);
+    if (!Number.isInteger(assessmentId) || assessmentId <= 0) {
+      res.status(400).json({ error: 'Invalid assessment ID.' });
+      return;
+    }
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const deleted = await deleteAssessmentById(ctx.workspace.id, assessmentId);
+    if (!deleted) {
+      res.status(404).json({ error: 'Assessment not found.' });
+      return;
+    }
+
+    await recordAuditLog({
+      workspaceId: ctx.workspace.id,
+      userId: ctx.user.id,
+      actorLabel: ctx.user.displayName || ctx.user.email,
+      projectLabel: ctx.workspace.name,
+      provider: deleted.provider,
+      activityType: 'policy_assessment',
+      severity: 'Medium',
+      summary: `Deleted assessment #${deleted.id} (${deleted.category}).`,
+      decision: 'Allowed',
+    });
+
+    res.json({ deleted: true, id: deleted.id });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// =========================================================================
+// PROJECTS CRUD
+// =========================================================================
+const projectSchema = z.object({
+  name: z.string().min(2).max(80),
+  description: z.string().max(300).optional(),
+  ownerLabel: z.string().max(80).optional(),
+  primaryProvider: z.enum(['openai', 'anthropic', 'gemini']).optional(),
+  monthlyBudgetInr: z.number().min(0).max(10_000_000).optional(),
+});
+
+app.get('/api/projects', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const rows = await db
+      .select()
+      .from(projects)
+      .where(eq(projects.workspaceId, ctx.workspace.id))
+      .orderBy(desc(projects.createdAt));
+    res.json({ projects: rows });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/projects', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const parsed = projectSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid project input.' });
+      return;
+    }
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const existing = await db
+      .select()
+      .from(projects)
+      .where(eq(projects.workspaceId, ctx.workspace.id));
+
+    if (existing.length >= ctx.subscription.maxProjects) {
+      res.status(429).json({
+        error: `Project limit reached (${ctx.subscription.maxProjects} on ${ctx.subscription.planTier} preview plan).`,
+      });
+      return;
+    }
+
+    const [created] = await db
+      .insert(projects)
+      .values({
+        workspaceId: ctx.workspace.id,
+        name: parsed.data.name,
+        description: parsed.data.description ?? '',
+        ownerLabel: parsed.data.ownerLabel || ctx.user.displayName || ctx.user.email,
+        primaryProvider: parsed.data.primaryProvider ?? 'openai',
+        monthlyBudgetInr: parsed.data.monthlyBudgetInr ?? 5000,
+      })
+      .returning();
+
+    await recordAuditLog({
+      workspaceId: ctx.workspace.id,
+      userId: ctx.user.id,
+      actorLabel: ctx.user.displayName || ctx.user.email,
+      projectLabel: created.name,
+      provider: created.primaryProvider,
+      activityType: 'project',
+      summary: `Created project "${created.name}".`,
+    });
+
+    res.status(201).json({ project: created });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/projects/:id', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const projectId = Number(req.params.id);
+    if (!Number.isInteger(projectId) || projectId <= 0) {
+      res.status(400).json({ error: 'Invalid project ID.' });
+      return;
+    }
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const deleted = await db
+      .delete(projects)
+      .where(and(eq(projects.id, projectId), eq(projects.workspaceId, ctx.workspace.id)))
+      .returning();
+    if (deleted.length === 0) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+    await recordAuditLog({
+      workspaceId: ctx.workspace.id,
+      userId: ctx.user.id,
+      actorLabel: ctx.user.displayName || ctx.user.email,
+      projectLabel: deleted[0].name,
+      activityType: 'project',
+      severity: 'Medium',
+      summary: `Deleted project "${deleted[0].name}".`,
+    });
+    res.json({ deleted: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// =========================================================================
+// PHASE 5 — USAGE INTELLIGENCE (Manual + CSV Import + Budget)
+// =========================================================================
+const usageItemSchema = z.object({
+  projectId: z.number().int().positive().nullable().optional(),
+  provider: z.enum(['openai', 'anthropic', 'gemini']),
+  model: z.string().min(1).max(100),
+  inputTokens: z.number().int().min(0).max(100_000_000),
+  outputTokens: z.number().int().min(0).max(100_000_000),
+  recordedCostInr: z.number().min(0).max(10_000_000).optional(),
+  costBasis: z.enum(['actual', 'estimated']).default('estimated'),
+  usageDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD format.'),
+  note: z.string().max(240).optional(),
+});
+
+async function computeEstimatedCostInr(
+  provider: string,
+  model: string,
+  inputTokens: number,
+  outputTokens: number
+): Promise<number> {
+  const rows = await db
+    .select()
+    .from(modelPricing)
+    .where(and(eq(modelPricing.provider, provider), eq(modelPricing.model, model)))
+    .limit(1);
+  if (!rows[0]) return 0;
+  const p = rows[0];
+  const usd =
+    (inputTokens / 1_000_000) * p.inputPricePerMillionUsd +
+    (outputTokens / 1_000_000) * p.outputPricePerMillionUsd;
+  return Math.round(usd * p.usdToInrRate * 100) / 100;
+}
+
+app.get('/api/usage', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const data = await listUsageAndSummary(ctx.workspace.id);
+    res.json(data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/api/usage', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const parsed = usageItemSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid usage record.' });
+      return;
+    }
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+
+    if (ctx.subscription.usageRecordsUsed >= ctx.subscription.monthlyUsageRecordLimit) {
+      res.status(429).json({
+        error: `Monthly usage record quota reached (${ctx.subscription.monthlyUsageRecordLimit}).`,
+      });
+      return;
+    }
+
+    const d = parsed.data;
+    const validProject = await verifyProjectOwnership(ctx.workspace.id, d.projectId ?? null);
+    if (d.projectId && !validProject) {
+      res.status(404).json({ error: 'Project not found in your workspace.' });
+      return;
+    }
+
+    let costInr = d.recordedCostInr ?? 0;
+    let costBasis = d.costBasis;
+    if (d.recordedCostInr === undefined || d.costBasis === 'estimated') {
+      const est = await computeEstimatedCostInr(d.provider, d.model, d.inputTokens, d.outputTokens);
+      if (d.recordedCostInr === undefined) {
+        costInr = est;
+        costBasis = 'estimated';
+      }
+    }
+
+    const [created] = await db
+      .insert(usageRecords)
+      .values({
+        workspaceId: ctx.workspace.id,
+        projectId: validProject?.id ?? null,
+        provider: d.provider,
+        model: d.model,
+        inputTokens: d.inputTokens,
+        outputTokens: d.outputTokens,
+        recordedCostInr: costInr,
+        costBasis,
+        usageDate: d.usageDate,
+        source: 'manual',
+        note: d.note ?? '',
+      })
+      .returning();
+
+    await db
+      .update(subscriptions)
+      .set({
+        usageRecordsUsed: sql`${subscriptions.usageRecordsUsed} + 1`,
+        updatedAt: new Date(),
+      })
+      .where(eq(subscriptions.id, ctx.subscription.id));
+
+    await recordAuditLog({
+      workspaceId: ctx.workspace.id,
+      userId: ctx.user.id,
+      actorLabel: ctx.user.displayName || ctx.user.email,
+      projectLabel: validProject?.name ?? '',
+      provider: d.provider,
+      activityType: 'usage_import',
+      summary: `Logged ${d.model} usage (${d.inputTokens} in / ${d.outputTokens} out, ${costBasis}).`,
+    });
+
+    res.status(201).json({ record: created });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const csvImportSchema = z.object({
+  rows: z.array(usageItemSchema).min(1).max(200),
+});
+
+app.post('/api/usage/import', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const parsed = csvImportSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid CSV rows.' });
+      return;
+    }
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const batchId = `csv-${Date.now()}`;
+
+    const toInsert = [];
+    for (const r of parsed.data.rows) {
+      const validProject = await verifyProjectOwnership(ctx.workspace.id, r.projectId ?? null);
+      if (r.projectId && !validProject) {
+        res.status(404).json({ error: 'One or more referenced projects do not belong to your workspace.' });
+        return;
+      }
+      const costInr =
+        r.recordedCostInr !== undefined
+          ? r.recordedCostInr
+          : await computeEstimatedCostInr(r.provider, r.model, r.inputTokens, r.outputTokens);
+      toInsert.push({
+        workspaceId: ctx.workspace.id,
+        projectId: validProject?.id ?? null,
+        provider: r.provider,
+        model: r.model,
+        inputTokens: r.inputTokens,
+        outputTokens: r.outputTokens,
+        recordedCostInr: costInr,
+        costBasis: r.recordedCostInr !== undefined ? r.costBasis : 'estimated',
+        usageDate: r.usageDate,
+        source: 'csv',
+        batchId,
+        note: r.note ?? '',
+      });
+    }
+
+    const inserted = await db.insert(usageRecords).values(toInsert).returning();
+
+    await db
+      .update(subscriptions)
+      .set({
+        usageRecordsUsed: sql`${subscriptions.usageRecordsUsed} + ${inserted.length}`,
+        updatedAt: new Date(),
+      })
+      .where(eq(subscriptions.id, ctx.subscription.id));
+
+    await recordAuditLog({
+      workspaceId: ctx.workspace.id,
+      userId: ctx.user.id,
+      actorLabel: ctx.user.displayName || ctx.user.email,
+      activityType: 'usage_import',
+      summary: `Imported ${inserted.length} usage record(s) from CSV (batch ${batchId}).`,
+    });
+
+    res.status(201).json({ importedCount: inserted.length, batchId });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/usage/:id', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid record ID.' });
+      return;
+    }
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const deleted = await db
+      .delete(usageRecords)
+      .where(and(eq(usageRecords.id, id), eq(usageRecords.workspaceId, ctx.workspace.id)))
+      .returning();
+    if (deleted.length === 0) {
+      res.status(404).json({ error: 'Record not found.' });
+      return;
+    }
+    res.json({ deleted: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const budgetSchema = z.object({
+  monthlyCapInr: z.number().min(500).max(50_000_000),
+  threshold50Enabled: z.boolean().optional(),
+  threshold75Enabled: z.boolean().optional(),
+  threshold90Enabled: z.boolean().optional(),
+});
+
+app.patch('/api/budget', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const parsed = budgetSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid budget value (minimum ₹500).' });
+      return;
+    }
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const [updated] = await db
+      .update(budgets)
+      .set({
+        monthlyCapInr: parsed.data.monthlyCapInr,
+        threshold50Enabled: parsed.data.threshold50Enabled ?? ctx.budget.threshold50Enabled,
+        threshold75Enabled: parsed.data.threshold75Enabled ?? ctx.budget.threshold75Enabled,
+        threshold90Enabled: parsed.data.threshold90Enabled ?? ctx.budget.threshold90Enabled,
+        updatedAt: new Date(),
+      })
+      .where(eq(budgets.workspaceId, ctx.workspace.id))
+      .returning();
+
+    await recordAuditLog({
+      workspaceId: ctx.workspace.id,
+      userId: ctx.user.id,
+      actorLabel: ctx.user.displayName || ctx.user.email,
+      activityType: 'settings',
+      summary: `Updated monthly budget cap to ₹${Math.round(parsed.data.monthlyCapInr)}.`,
+    });
+
+    res.json({ budget: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// =========================================================================
+// PHASE 6 — AGENT GOVERNANCE (Rules + Simulated Event Approvals)
+// =========================================================================
+app.get('/api/governance', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const state = await listGovernanceState(ctx.workspace.id);
+    res.json(state);
+  } catch (err) {
+    next(err);
+  }
+});
+
+const ruleSchema = z.object({
+  projectId: z.number().int().positive().nullable().optional(),
+  name: z.string().min(3).max(120),
+  description: z.string().max(300).default(''),
+  actionType: z.enum([
+    'secret_file',
+    'db_delete',
+    'env_access',
+    'network_egress',
+    'terminal_destructive',
+    'dependency_install',
+    'code_edit',
+    'file_read',
+  ]),
+  defaultDecision: z.enum(['Allowed', 'Review', 'Blocked']).default('Review'),
+});
+
+app.post('/api/governance/rules', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const parsed = ruleSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid rule input.' });
+      return;
+    }
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const proj = await verifyProjectOwnership(ctx.workspace.id, parsed.data.projectId ?? null);
+    if (parsed.data.projectId && !proj) {
+      res.status(404).json({ error: 'Project not found in your workspace.' });
+      return;
+    }
+
+    const [created] = await db
+      .insert(governanceRules)
+      .values({
+        workspaceId: ctx.workspace.id,
+        projectId: proj?.id ?? null,
+        name: parsed.data.name,
+        description: parsed.data.description,
+        actionType: parsed.data.actionType,
+        defaultDecision: parsed.data.defaultDecision,
+        enabled: true,
+      })
+      .returning();
+
+    await recordAuditLog({
+      workspaceId: ctx.workspace.id,
+      userId: ctx.user.id,
+      actorLabel: ctx.user.displayName || ctx.user.email,
+      projectLabel: proj?.name ?? '',
+      activityType: 'governance',
+      summary: `Created governance rule "${created.name}".`,
+    });
+
+    res.status(201).json({ rule: created });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.patch('/api/governance/rules/:id', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const ruleId = Number(req.params.id);
+    const parsed = z.object({ enabled: z.boolean() }).safeParse(req.body);
+    if (!Number.isInteger(ruleId) || !parsed.success) {
+      res.status(400).json({ error: 'Invalid rule update.' });
+      return;
+    }
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const [updated] = await db
+      .update(governanceRules)
+      .set({ enabled: parsed.data.enabled })
+      .where(and(eq(governanceRules.id, ruleId), eq(governanceRules.workspaceId, ctx.workspace.id)))
+      .returning();
+
+    if (!updated) {
+      res.status(404).json({ error: 'Rule not found.' });
+      return;
+    }
+
+    await recordAuditLog({
+      workspaceId: ctx.workspace.id,
+      userId: ctx.user.id,
+      actorLabel: ctx.user.displayName || ctx.user.email,
+      activityType: 'governance',
+      summary: `${updated.enabled ? 'Enabled' : 'Disabled'} governance rule "${updated.name}".`,
+    });
+
+    res.json({ rule: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const eventSchema = z.object({
+  projectId: z.number().int().positive().nullable().optional(),
+  agentName: z.string().min(2).max(80),
+  provider: z.enum(['openai', 'anthropic', 'gemini']),
+  actionType: z.enum([
+    'secret_file',
+    'db_delete',
+    'env_access',
+    'network_egress',
+    'terminal_destructive',
+    'dependency_install',
+    'code_edit',
+    'file_read',
+  ]),
+  actionSummary: z.string().min(3).max(160),
+  detail: z.string().max(300).default(''),
+});
+
+app.post('/api/governance/events', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const parsed = eventSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid agent event.' });
+      return;
+    }
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const proj = await verifyProjectOwnership(ctx.workspace.id, parsed.data.projectId ?? null);
+    if (parsed.data.projectId && !proj) {
+      res.status(404).json({ error: 'Project not found in your workspace.' });
+      return;
+    }
+
+    // Evaluate against active workspace governance rules
+    const activeRules = await db
+      .select()
+      .from(governanceRules)
+      .where(
+        and(
+          eq(governanceRules.workspaceId, ctx.workspace.id),
+          eq(governanceRules.enabled, true),
+          eq(governanceRules.actionType, parsed.data.actionType)
+        )
+      );
+
+    const matchedRule = activeRules[0] ?? null;
+    const highRiskTypes = new Set(['secret_file', 'db_delete', 'terminal_destructive']);
+    const riskSeverity: SeverityKey = highRiskTypes.has(parsed.data.actionType)
+      ? 'High'
+      : parsed.data.actionType === 'env_access' || parsed.data.actionType === 'network_egress'
+        ? 'Medium'
+        : 'Low';
+
+    const decision = matchedRule ? matchedRule.defaultDecision : riskSeverity === 'Low' ? 'Allowed' : 'Review';
+
+    const [created] = await db
+      .insert(agentEvents)
+      .values({
+        workspaceId: ctx.workspace.id,
+        projectId: proj?.id ?? null,
+        agentName: parsed.data.agentName,
+        provider: parsed.data.provider,
+        actionType: parsed.data.actionType,
+        actionSummary: parsed.data.actionSummary,
+        detail: redactPromptPreview(parsed.data.detail),
+        riskSeverity,
+        matchedRuleId: matchedRule?.id ?? null,
+        decision,
+      })
+      .returning();
+
+    await recordAuditLog({
+      workspaceId: ctx.workspace.id,
+      userId: ctx.user.id,
+      actorLabel: parsed.data.agentName,
+      projectLabel: proj?.name ?? '',
+      provider: parsed.data.provider,
+      activityType: 'governance',
+      severity: riskSeverity,
+      summary: `Simulated event evaluated: ${parsed.data.actionSummary} -> ${decision}.`,
+      decision: decision as 'Allowed' | 'Review' | 'Blocked',
+    });
+
+    res.status(201).json({ event: created });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.patch('/api/governance/events/:id/decision', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    const parsed = z.object({ decision: z.enum(['Allowed', 'Review', 'Blocked']) }).safeParse(req.body);
+    if (!Number.isInteger(id) || !parsed.success) {
+      res.status(400).json({ error: 'Invalid decision request.' });
+      return;
+    }
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const [updated] = await db
+      .update(agentEvents)
+      .set({
+        decision: parsed.data.decision,
+        reviewedByUid: ctx.user.uid,
+        reviewedAt: new Date(),
+      })
+      .where(and(eq(agentEvents.id, id), eq(agentEvents.workspaceId, ctx.workspace.id)))
+      .returning();
+
+    if (!updated) {
+      res.status(404).json({ error: 'Agent event not found.' });
+      return;
+    }
+
+    await recordAuditLog({
+      workspaceId: ctx.workspace.id,
+      userId: ctx.user.id,
+      actorLabel: ctx.user.displayName || ctx.user.email,
+      provider: updated.provider,
+      activityType: 'approval',
+      severity: updated.riskSeverity as SeverityKey,
+      summary: `Simulated agent action "${updated.actionSummary}" marked ${parsed.data.decision}.`,
+      decision: parsed.data.decision,
+    });
+
+    res.json({ event: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// =========================================================================
+// PHASE 7 — PERSISTENT ACTIVITY LOGS
+// =========================================================================
+app.get('/api/activity-logs', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const rows = await db
+      .select()
+      .from(activityLogs)
+      .where(eq(activityLogs.workspaceId, ctx.workspace.id))
+      .orderBy(desc(activityLogs.createdAt))
+      .limit(200);
+    res.json({ logs: rows });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// =========================================================================
+// PERSONAL AI HUB — BYOK PROVIDER CONNECTIONS (INDIVIDUAL OWNERSHIP)
+// =========================================================================
+
+const providerParamSchema = z.enum(['openai', 'anthropic', 'gemini']);
+
+app.get('/api/providers', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const connections = await listProviderConnectionsForOwner(ctx.workspace.id, ctx.user.id);
+    res.json({
+      byokEnabled: getManagedAiConfig().byokEnabled,
+      encryptionConfigured: isEncryptionKeyConfigured(),
+      connections,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const connectProviderSchema = z.object({
+  apiKey: z.string().trim().min(10, 'API key is too short.').max(300),
+  testNow: z.boolean().optional().default(true),
+  setAsDefault: z.boolean().optional(),
+  defaultModel: z.string().trim().max(120).optional(),
+});
+
+app.post('/api/providers/:provider/connect', aiLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  let plainKey = '';
+  try {
+    if (!getManagedAiConfig().byokEnabled) {
+      res.status(403).json({
+        error:
+          'BYOK provider connections (OpenAI, Anthropic, and Gemini) are disabled in this Groq-only free-tier configuration.',
+      });
+      return;
+    }
+
+    const pParsed = providerParamSchema.safeParse(req.params.provider);
+    if (!pParsed.success) {
+      res.status(400).json({ error: 'Unsupported AI provider.' });
+      return;
+    }
+    const provider = pParsed.data as ProviderKey;
+
+    if (!isEncryptionKeyConfigured()) {
+      res.status(503).json({
+        error:
+          'Server credential encryption key (CREDENTIALS_ENCRYPTION_KEY) is not configured. Set it in server environment secrets before connecting API keys.',
+      });
+      return;
+    }
+
+    const parsed = connectProviderSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid provider connection request.', details: parsed.error.flatten() });
+      return;
+    }
+
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    plainKey = parsed.data.apiKey;
+
+    // Test connection & discover real usable models before saving (when requested)
+    let status: 'verified' | 'error' | 'untested' = 'untested';
+    let lastError = '';
+    let lastTestedAt: Date | null = null;
+    let verifiedModels: VerifiedModelInfo[] = [];
+    let modelsVerifiedAt: Date | null = null;
+    let chosenDefaultModel = '';
+
+    if (parsed.data.testNow) {
+      const adapter = getProviderAdapter(provider);
+      const testRes = await adapter.testConnection(plainKey);
+      lastTestedAt = new Date();
+      status = testRes.status;
+      lastError = sanitizeErrorMessage(testRes.errorMessage, plainKey);
+      if (testRes.ok) {
+        verifiedModels = testRes.models;
+        modelsVerifiedAt = new Date();
+        if (parsed.data.defaultModel && verifiedModels.some((m) => m.id === parsed.data.defaultModel)) {
+          chosenDefaultModel = parsed.data.defaultModel;
+        } else {
+          chosenDefaultModel = verifiedModels[0]?.id ?? '';
+        }
+      }
+    }
+
+    const encrypted = encryptCredential(plainKey, {
+      workspaceId: ctx.workspace.id,
+      ownerUserId: ctx.user.id,
+      provider,
+      keyVersion: CURRENT_KEY_VERSION,
+    });
+
+    const saved = await upsertProviderConnectionForOwner({
+      workspaceId: ctx.workspace.id,
+      ownerUserId: ctx.user.id,
+      provider,
+      keyCiphertext: encrypted.ciphertext,
+      keyIv: encrypted.iv,
+      keyAuthTag: encrypted.authTag,
+      keyVersion: encrypted.keyVersion,
+      keyLast4: encrypted.last4,
+      status,
+      lastError,
+      lastTestedAt,
+      availableModelsJson: JSON.stringify(verifiedModels),
+      modelsVerifiedAt,
+      defaultModel: chosenDefaultModel,
+      setAsDefault: parsed.data.setAsDefault,
+    });
+
+    await recordAuditLog({
+      workspaceId: ctx.workspace.id,
+      userId: ctx.user.id,
+      actorLabel: ctx.user.displayName || ctx.user.email,
+      provider,
+      activityType: 'settings',
+      severity: 'Low',
+      summary: `Connected personal ${provider} BYOK credential (${saved.status})`,
+      decision: 'Allowed',
+    });
+
+    res.status(200).json({
+      connection: saved,
+      testOk: status === 'verified',
+    });
+  } catch (err) {
+    if (err instanceof CredentialConfigError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    next(err);
+  } finally {
+    plainKey = '';
+  }
+});
+
+const testProviderSchema = z.object({
+  apiKey: z.string().trim().min(10).max(300).optional(),
+});
+
+app.post('/api/providers/:provider/test', aiLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  let plainKey = '';
+  try {
+    if (!getManagedAiConfig().byokEnabled) {
+      res.status(403).json({
+        error:
+          'BYOK provider testing (OpenAI, Anthropic, and Gemini) is disabled in this Groq-only free-tier configuration.',
+      });
+      return;
+    }
+
+    const pParsed = providerParamSchema.safeParse(req.params.provider);
+    if (!pParsed.success) {
+      res.status(400).json({ error: 'Unsupported AI provider.' });
+      return;
+    }
+    const provider = pParsed.data as ProviderKey;
+    const parsed = testProviderSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid test request body.' });
+      return;
+    }
+
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const adapter = getProviderAdapter(provider);
+
+    if (parsed.data.apiKey) {
+      // Ad-hoc test of unsaved key without persisting it
+      plainKey = parsed.data.apiKey;
+      const testRes = await adapter.testConnection(plainKey);
+      res.json({
+        ok: testRes.ok,
+        status: testRes.status,
+        models: testRes.models,
+        errorMessage: sanitizeErrorMessage(testRes.errorMessage, plainKey),
+        persisted: false,
+      });
+      return;
+    }
+
+    // Re-test the authenticated owner's saved personal credential
+    const raw = await getRawProviderConnectionForOwner(ctx.workspace.id, ctx.user.id, provider);
+    if (!raw) {
+      res.status(404).json({ error: `No personal ${provider} API key is connected for your account.` });
+      return;
+    }
+
+    plainKey = decryptCredential(
+      {
+        ciphertext: raw.keyCiphertext,
+        iv: raw.keyIv,
+        authTag: raw.keyAuthTag,
+        keyVersion: raw.keyVersion,
+      },
+      {
+        workspaceId: ctx.workspace.id,
+        ownerUserId: ctx.user.id,
+        provider,
+        keyVersion: raw.keyVersion,
+      }
+    );
+
+    const testRes = await adapter.testConnection(plainKey);
+    const now = new Date();
+    const safeError = sanitizeErrorMessage(testRes.errorMessage, plainKey);
+    let nextDefaultModel = raw.defaultModel;
+    if (testRes.ok && (!nextDefaultModel || !testRes.models.some((m) => m.id === nextDefaultModel))) {
+      nextDefaultModel = testRes.models[0]?.id ?? '';
+    }
+
+    const updated = await updateProviderConnectionStatusForOwner({
+      workspaceId: ctx.workspace.id,
+      ownerUserId: ctx.user.id,
+      provider,
+      status: testRes.status,
+      lastError: safeError,
+      lastTestedAt: now,
+      availableModelsJson: testRes.ok ? JSON.stringify(testRes.models) : undefined,
+      modelsVerifiedAt: testRes.ok ? now : undefined,
+      defaultModel: testRes.ok ? nextDefaultModel : undefined,
+    });
+
+    res.json({
+      ok: testRes.ok,
+      status: testRes.status,
+      models: testRes.models,
+      errorMessage: safeError,
+      connection: updated,
+      persisted: true,
+    });
+  } catch (err) {
+    if (err instanceof CredentialConfigError || err instanceof CredentialDecryptError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    next(err);
+  } finally {
+    plainKey = '';
+  }
+});
+
+const patchProviderSchema = z.object({
+  isDefault: z.boolean().optional(),
+  defaultModel: z.string().trim().min(1).max(120).optional(),
+});
+
+app.patch('/api/providers/:provider', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    if (!getManagedAiConfig().byokEnabled) {
+      res.status(403).json({
+        error:
+          'BYOK provider settings (OpenAI, Anthropic, and Gemini) are disabled in this Groq-only free-tier configuration.',
+      });
+      return;
+    }
+
+    const pParsed = providerParamSchema.safeParse(req.params.provider);
+    if (!pParsed.success) {
+      res.status(400).json({ error: 'Unsupported AI provider.' });
+      return;
+    }
+    const provider = pParsed.data as ProviderKey;
+    const parsed = patchProviderSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid provider update payload.', details: parsed.error.flatten() });
+      return;
+    }
+
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const raw = await getRawProviderConnectionForOwner(ctx.workspace.id, ctx.user.id, provider);
+    if (!raw) {
+      res.status(404).json({ error: `No personal ${provider} connection found for your account.` });
+      return;
+    }
+
+    if (parsed.data.defaultModel) {
+      let verifiedModels: VerifiedModelInfo[] = [];
+      try {
+        const parsedModels = JSON.parse(raw.availableModelsJson);
+        if (Array.isArray(parsedModels)) verifiedModels = parsedModels;
+      } catch {
+        verifiedModels = [];
+      }
+      if (!verifiedModels.some((m) => m.id === parsed.data.defaultModel)) {
+        res.status(400).json({
+          error:
+            'Selected model is not in the verified model list for this connection. Run Test connection to refresh available models.',
+        });
+        return;
+      }
+    }
+
+    const updated = await updateProviderDefaultForOwner({
+      workspaceId: ctx.workspace.id,
+      ownerUserId: ctx.user.id,
+      provider,
+      isDefault: parsed.data.isDefault,
+      defaultModel: parsed.data.defaultModel,
+    });
+
+    res.json({ connection: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/providers/:provider', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const pParsed = providerParamSchema.safeParse(req.params.provider);
+    if (!pParsed.success) {
+      res.status(400).json({ error: 'Unsupported AI provider.' });
+      return;
+    }
+    const provider = pParsed.data as ProviderKey;
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const deleted = await deleteProviderConnectionForOwner(ctx.workspace.id, ctx.user.id, provider);
+    if (!deleted) {
+      res.status(404).json({ error: `No personal ${provider} connection found to disconnect.` });
+      return;
+    }
+
+    await recordAuditLog({
+      workspaceId: ctx.workspace.id,
+      userId: ctx.user.id,
+      actorLabel: ctx.user.displayName || ctx.user.email,
+      provider,
+      activityType: 'settings',
+      severity: 'Low',
+      summary: `Disconnected and deleted personal ${provider} BYOK credential`,
+      decision: 'Allowed',
+    });
+
+    res.json({ deleted: true, provider });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// =========================================================================
+// ZERO-BUDGET MANAGED AI STATUS & DISCOVERY (GROQ FREE TIER + DEV OLLAMA)
+// - Never exposes GROQ_API_KEY or OLLAMA_BASE_URL to clients or logs.
+// - Never reuses Stage 2 GEMINI_API_KEY or user BYOK credentials.
+// =========================================================================
+
+// In-memory cache of last explicitly discovered models (cleared on restart)
+let cachedGroqModels: { models: DiscoveredManagedModel[]; discoveredAt: string } | null = null;
+let cachedOllamaModels: { models: DiscoveredManagedModel[]; discoveredAt: string } | null = null;
+
+async function buildManagedAiStatusPayload(userId: number) {
+  const cfg = getManagedAiConfig();
+  const periodKey = currentUtcPeriodKey();
+  const dayKey = currentUtcDayKey();
+  const usage = await getManagedAiUsageSnapshot({ userId, periodKey, dayKey });
+
+  const discoveredGroq = cachedGroqModels?.models ?? [];
+  const primaryCheck = cfg.groqConfiguredModel
+    ? isGroqTextModelEligible(cfg.groqConfiguredModel, {
+        allowlist: cfg.groqAllowlist,
+        allowlistIsExplicit: cfg.allowlistIsExplicit,
+        primaryModel: cfg.groqConfiguredModel,
+      })
+    : { ok: false, reason: '' };
+
+  const activeConfiguredGroqModel =
+    cfg.groqConfiguredModel &&
+    primaryCheck.ok &&
+    (discoveredGroq.length === 0 || discoveredGroq.some((m) => m.id === cfg.groqConfiguredModel))
+      ? cfg.groqConfiguredModel
+      : '';
+
+  const monthlyRemaining = Math.max(
+    0,
+    cfg.devMonthlyLimit - (usage.monthly.refinementsUsed + usage.monthly.refinementsReserved)
+  );
+  const dailyRemaining = Math.max(
+    0,
+    cfg.globalDailyRequestCap - (usage.daily.requestsUsed + usage.daily.requestsReserved)
+  );
+  const isRateLimitedNow = Boolean(
+    usage.daily.rateLimitedUntil && new Date(usage.daily.rateLimitedUntil).getTime() > Date.now()
+  );
+
+  let status:
+    | 'not_configured'
+    | 'invalid_primary_model'
+    | 'needs_model_discovery'
+    | 'ready'
+    | 'rate_limited'
+    | 'daily_cap_reached'
+    | 'monthly_quota_reached';
+
+  if (!cfg.groqConfigured) {
+    status = 'not_configured';
+  } else if (cfg.groqConfiguredModel && !primaryCheck.ok) {
+    status = 'invalid_primary_model';
+  } else if (isRateLimitedNow) {
+    status = 'rate_limited';
+  } else if (dailyRemaining <= 0) {
+    status = 'daily_cap_reached';
+  } else if (monthlyRemaining <= 0) {
+    status = 'monthly_quota_reached';
+  } else if (discoveredGroq.length === 0 && !activeConfiguredGroqModel) {
+    status = 'needs_model_discovery';
+  } else {
+    status = 'ready';
+  }
+
+  return {
+    provider: 'groq' as const,
+    managedAiProvider: cfg.managedAiProvider,
+    isGroqManagedProvider: cfg.isGroqManagedProvider,
+    byokEnabled: cfg.byokEnabled,
+    singleModelMode: cfg.singleModelMode,
+    allowlistIsExplicit: cfg.allowlistIsExplicit,
+    billingLabel: 'Free-tier development access (no paid billing)',
+    configured: cfg.groqConfigured,
+    status,
+    configuredModel: activeConfiguredGroqModel,
+    configSummary: getStartupConfigSummary(cfg),
+    allowlist: cfg.groqAllowlist,
+    discoveredModels: discoveredGroq,
+    modelsDiscoveredAt: cachedGroqModels?.discoveredAt ?? null,
+    quotas: {
+      scope: 'development_single_allowance' as const,
+      monthlyLimit: cfg.devMonthlyLimit,
+      monthlyUsed: usage.monthly.refinementsUsed,
+      monthlyReserved: usage.monthly.refinementsReserved,
+      monthlyRemaining,
+      monthlyResetAt: getNextUtcMonthResetIso(),
+      globalDailyCap: cfg.globalDailyRequestCap,
+      globalDailyUsed: usage.daily.requestsUsed,
+      globalDailyReserved: usage.daily.requestsReserved,
+      globalDailyRemaining: dailyRemaining,
+      globalDailyResetAt: getNextUtcDayResetIso(),
+      globalRpm: cfg.globalRpm,
+      globalTpm: cfg.globalTpm,
+      perUserRpm: cfg.perUserRpm,
+      maxInputTokens: cfg.maxInputTokens,
+      maxOutputTokens: cfg.maxOutputTokens,
+    },
+    providerRateLimit: {
+      limitRequests: usage.daily.providerLimitRequests,
+      remainingRequests: usage.daily.providerRemainingRequests,
+      limitTokens: usage.daily.providerLimitTokens,
+      remainingTokens: usage.daily.providerRemainingTokens,
+      resetRequests: usage.daily.providerResetRequests,
+      resetTokens: usage.daily.providerResetTokens,
+      rateLimitHitsToday: usage.daily.rateLimitHits,
+      rateLimitedUntil: usage.daily.rateLimitedUntil,
+    },
+    ollama: {
+      available: cfg.ollamaEnabled,
+      configuredModel: cfg.ollamaEnabled ? cfg.ollamaModel : '',
+      discoveredModels: cfg.ollamaEnabled ? (cachedOllamaModels?.models ?? []) : [],
+      modelsDiscoveredAt: cfg.ollamaEnabled ? (cachedOllamaModels?.discoveredAt ?? null) : null,
+    },
+    targetProfiles: GENERIC_TARGET_PROFILES,
+  };
+}
+
+app.get('/api/managed-ai/status', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const status = await buildManagedAiStatusPayload(ctx.user.id);
+    res.json(status);
+  } catch (err) {
+    next(err);
+  }
+});
+
+const discoverSchema = z.object({
+  provider: z.enum(['groq', 'ollama']).default('groq'),
+});
+
+app.post('/api/managed-ai/discover-models', aiLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const parsed = discoverSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid model discovery provider.' });
+      return;
+    }
+    const cfg = getManagedAiConfig();
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+
+    if (parsed.data.provider === 'ollama') {
+      if (!cfg.ollamaEnabled) {
+        res.status(400).json({
+          error: 'Local Ollama integration is disabled (development-only, disabled in production).',
+        });
+        return;
+      }
+      const models = await discoverOllamaModels({
+        baseUrl: cfg.ollamaBaseUrl,
+        enabled: cfg.ollamaEnabled,
+        isProduction: cfg.isProduction,
+      });
+      cachedOllamaModels = { models, discoveredAt: new Date().toISOString() };
+      res.json({
+        provider: 'ollama',
+        models,
+        discoveredAt: cachedOllamaModels.discoveredAt,
+        status: await buildManagedAiStatusPayload(ctx.user.id),
+      });
+      return;
+    }
+
+    if (!cfg.isGroqManagedProvider) {
+      res.status(503).json({
+        error: `MANAGED_AI_PROVIDER must be set to "groq" (current: "${cfg.managedAiProvider}"). No fallback provider is enabled.`,
+      });
+      return;
+    }
+
+    if (!cfg.groqConfigured) {
+      res.status(503).json({
+        error: 'Groq free-tier managed mode is not configured (GROQ_API_KEY is missing in server secrets).',
+      });
+      return;
+    }
+
+    const result = await discoverGroqModels(cfg.groqApiKey, cfg.groqAllowlist);
+    await recordGroqRateLimitSnapshot({
+      dayKey: currentUtcDayKey(),
+      rateLimit: result.rateLimit,
+    });
+    cachedGroqModels = { models: result.models, discoveredAt: new Date().toISOString() };
+
+    logStructured('info', 'managed_groq_models_discovered', {
+      allowlistedCount: result.models.length,
+      totalReturned: result.totalReturned,
+      remainingRequests: result.rateLimit.remainingRequests,
+    });
+
+    res.json({
+      provider: 'groq',
+      models: result.models,
+      totalReturned: result.totalReturned,
+      discoveredAt: cachedGroqModels.discoveredAt,
+      status: await buildManagedAiStatusPayload(ctx.user.id),
+    });
+  } catch (err) {
+    if (err instanceof GroqRateLimitError) {
+      await recordGroqRateLimitSnapshot({
+        dayKey: currentUtcDayKey(),
+        rateLimited: true,
+        rateLimit: err.rateLimit,
+      }).catch(() => {});
+      res.status(429).json({
+        error: err.message,
+        stopped: true,
+        rateLimit: err.rateLimit,
+      });
+      return;
+    }
+    if (err instanceof OllamaSecurityError || err instanceof ProviderRequestError) {
+      res.status(err.statusCode).json({ error: sanitizeErrorMessage(err.message) });
+      return;
+    }
+    next(err);
+  }
+});
+
+// =========================================================================
+// PROMPT ENGINEERING STUDIO — HYBRID (MANAGED GROQ FREE TIER | BYOK | OLLAMA)
+// - Zero silent fallback across modes, providers, or Stage 2 GEMINI_API_KEY.
+// =========================================================================
+
+const promptStudioRefineSchema = z.object({
+  mode: z.enum(['managed', 'byok', 'ollama']).default('managed'),
+  prompt: z.string().trim().min(3, 'Enter at least 3 characters to improve.').max(8000),
+  refinementProvider: z.enum(['openai', 'anthropic', 'gemini', 'groq', 'ollama']),
+  refinementModel: z.string().trim().min(1).max(160),
+  targetMode: z.enum(['verified_model', 'profile']).default('verified_model'),
+  targetProvider: z.enum(['openai', 'anthropic', 'gemini', 'generic']),
+  targetModel: z.string().trim().min(1).max(160),
+  action: z.enum(PROMPT_ACTIONS).default('improve'),
+  style: z.enum(PROMPT_STYLES).default('simple'),
+  aiConsent: z.boolean(),
+  idempotencyKey: z.string().trim().min(8).max(120).optional(),
+});
+
+app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  let dedupeKey = '';
+  let plainKey = '';
+  let managedReserved = false;
+  let managedPeriodKey = '';
+  let managedDayKey = '';
+  let managedUserId = 0;
+
+  try {
+    const parsed = promptStudioRefineSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid prompt refinement request.', details: parsed.error.flatten() });
+      return;
+    }
+
+    const {
+      mode,
+      prompt,
+      refinementProvider,
+      refinementModel,
+      targetMode,
+      targetProvider,
+      targetModel,
+      action,
+      style,
+      aiConsent,
+      idempotencyKey,
+    } = parsed.data;
+
+    // Mandatory explicit consent gate BEFORE any external or local AI call
+    if (aiConsent !== true) {
+      const targetDesc =
+        mode === 'managed'
+          ? 'Groq (PolicyGuard free-tier development provider)'
+          : mode === 'ollama'
+            ? 'local Ollama'
+            : refinementProvider;
+      res.status(400).json({
+        error: `Explicit consent is required before sending your prompt to ${targetDesc}.`,
+      });
+      return;
+    }
+
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+
+    // Persistent idempotency check prevents duplicate history rows on retries
+    if (idempotencyKey) {
+      const existing = await findPromptHistoryByIdempotencyKey(
+        ctx.workspace.id,
+        ctx.user.id,
+        idempotencyKey
+      );
+      if (existing) {
+        res.json({
+          idempotentReplay: true,
+          historyId: existing.id,
+          refinementMode: existing.refinementMode,
+          billingSource: existing.billingSource,
+          targetMode: existing.targetMode,
+          refinementProvider: existing.refinementProvider,
+          refinementModel: existing.refinementModel,
+          targetProvider: existing.targetProvider,
+          targetModel: existing.targetModel,
+          actionType: existing.actionType,
+          style: existing.style,
+          improvedPrompt: existing.improvedPrompt,
+          explanation: existing.explanation,
+          keyChanges: JSON.parse(existing.keyChangesJson || '[]'),
+          targetedAspects: JSON.parse(existing.targetedAspectsJson || '[]'),
+          inputTokens: existing.inputTokens,
+          outputTokens: existing.outputTokens,
+          estimatedCostInr: existing.estimatedCostInr,
+          promptStored: existing.promptStored,
+          createdAt: existing.createdAt.toISOString(),
+        });
+        return;
+      }
+    }
+
+    dedupeKey = createRequestDedupeKey('prompt-studio', req.user!.uid, {
+      mode,
+      refinementProvider,
+      refinementModel,
+      targetMode,
+      targetProvider,
+      targetModel,
+      action,
+      style,
+      prompt,
+    });
+    if (!acquireInFlightLock(dedupeKey)) {
+      res.status(409).json({
+        error: 'An identical prompt refinement request is already in progress. Please wait a moment.',
+      });
+      return;
+    }
+
+    const { systemInstruction, promptDirective } = buildPromptRefinementInstructions({
+      action,
+      style,
+      targetProvider,
+      targetModel,
+      targetMode,
+    });
+    const userInput = `${promptDirective}\n\nOriginal prompt:\n"""\n${prompt}\n"""`;
+    const storePrompt = Boolean(ctx.user.storePromptContent);
+    const promptPreview = redactPromptPreview(prompt).slice(0, 180);
+
+    // -----------------------------------------------------------------
+    // MODE A: POLICYGUARD MANAGED FREE-TIER (GROQ ONLY, ZERO FALLBACK)
+    // -----------------------------------------------------------------
+    if (mode === 'managed') {
+      const cfg = getManagedAiConfig();
+      if (!cfg.isGroqManagedProvider) {
+        res.status(503).json({
+          error: `Managed AI is restricted to MANAGED_AI_PROVIDER=groq (current: "${cfg.managedAiProvider}"). No Gemini or BYOK fallback is enabled.`,
+        });
+        return;
+      }
+      if (!cfg.groqConfigured) {
+        res.status(503).json({
+          error:
+            'Managed AI (Groq free tier) is not configured yet. Set GROQ_API_KEY in server secrets or use Manual Prompt Builder.',
+        });
+        return;
+      }
+
+      // Strict single primary model mode: never switch to another Groq model automatically or via request override
+      if (cfg.groqConfiguredModel && refinementModel !== cfg.groqConfiguredModel) {
+        res.status(400).json({
+          error: `Single primary model mode is active (${cfg.groqConfiguredModel}). Automatic or alternate model switching is disabled.`,
+        });
+        return;
+      }
+
+      const eligibility = isGroqTextModelEligible(refinementModel, {
+        allowlist: cfg.groqAllowlist,
+        allowlistIsExplicit: cfg.allowlistIsExplicit,
+        primaryModel: cfg.groqConfiguredModel || undefined,
+      });
+      if (!eligibility.ok) {
+        res.status(400).json({
+          error: eligibility.reason || `Model "${refinementModel}" is not eligible for Groq free-tier Prompt Studio.`,
+        });
+        return;
+      }
+
+      const discoveredList = cachedGroqModels?.models ?? [];
+      if (discoveredList.length > 0 && !discoveredList.some((m) => m.id === refinementModel)) {
+        res.status(400).json({
+          error: `Model "${refinementModel}" was not found in the active Groq model list. Refresh discovered models and try again.`,
+        });
+        return;
+      }
+
+      const estPromptTokens = estimateTokens(prompt);
+      if (estPromptTokens > cfg.maxInputTokens) {
+        res.status(400).json({
+          error: `Prompt exceeds the free-tier input limit (~${estPromptTokens} estimated tokens vs ${cfg.maxInputTokens} max). Shorten the prompt or use Manual Prompt Builder.`,
+        });
+        return;
+      }
+
+      const estTotalTokens = estimateTokens(systemInstruction) + estimateTokens(userInput) + cfg.maxOutputTokens;
+      const limiterCheck = sharedGroqLimiter.checkAndReserve({
+        userId: String(ctx.user.id),
+        estimatedTokens: estTotalTokens,
+        globalRpm: cfg.globalRpm,
+        globalTpm: cfg.globalTpm,
+        perUserRpm: cfg.perUserRpm,
+      });
+      if (!limiterCheck.ok) {
+        res.status(429).json({
+          error: limiterCheck.message,
+          stopped: true,
+          retryAfterSeconds: limiterCheck.retryAfterSeconds,
+        });
+        return;
+      }
+
+      managedUserId = ctx.user.id;
+      managedPeriodKey = currentUtcPeriodKey();
+      managedDayKey = currentUtcDayKey();
+
+      const reservation = await reserveManagedAiSlot({
+        userId: managedUserId,
+        periodKey: managedPeriodKey,
+        dayKey: managedDayKey,
+        provider: 'groq',
+        model: refinementModel,
+        devMonthlyLimit: cfg.devMonthlyLimit,
+        globalDailyRequestCap: cfg.globalDailyRequestCap,
+      });
+
+      if (!reservation.ok) {
+        if (reservation.reason === 'provider_rate_limited') {
+          res.status(429).json({
+            error: `Groq usage limit reached — further requests are paused (${reservation.retryAfterSeconds ?? 60}s cooldown remaining). Use Manual Prompt Builder instead.`,
+            stopped: true,
+            retryAfterSeconds: reservation.retryAfterSeconds,
+          });
+          return;
+        }
+        if (reservation.reason === 'daily_cap_reached') {
+          res.status(429).json({
+            error: `Shared daily free-tier limit reached (${cfg.globalDailyRequestCap}/day). Further requests are stopped until ${getNextUtcDayResetIso()}. Use Manual Prompt Builder instead.`,
+            stopped: true,
+            resetAt: getNextUtcDayResetIso(),
+          });
+          return;
+        }
+        res.status(429).json({
+          error: `Your monthly development allowance is exhausted (${cfg.devMonthlyLimit}/month per user across all workspaces). Further requests are stopped until ${getNextUtcMonthResetIso()}. Use Manual Prompt Builder instead.`,
+          stopped: true,
+          resetAt: getNextUtcMonthResetIso(),
+        });
+        return;
+      }
+      managedReserved = true;
+
+      const groqRes = await refineWithGroq({
+        apiKey: cfg.groqApiKey,
+        model: refinementModel,
+        allowlist: cfg.groqAllowlist,
+        allowlistIsExplicit: cfg.allowlistIsExplicit,
+        primaryModel: cfg.groqConfiguredModel || undefined,
+        systemInstruction,
+        userInput,
+        maxOutputTokens: cfg.maxOutputTokens,
+      });
+
+      const inTok = groqRes.inputTokens ?? estPromptTokens;
+      const outTok = groqRes.outputTokens ?? estimateTokens(groqRes.data.improvedPrompt);
+      sharedGroqLimiter.reconcileTokens(limiterCheck.reserveId, limiterCheck.reservedTokens, inTok + outTok);
+
+      await commitManagedAiSlot({
+        userId: managedUserId,
+        periodKey: managedPeriodKey,
+        dayKey: managedDayKey,
+        provider: 'groq',
+        model: groqRes.model,
+        inputTokens: inTok,
+        outputTokens: outTok,
+        rateLimit: groqRes.rateLimit,
+      });
+      managedReserved = false;
+
+      const [inserted] = await db
+        .insert(promptStudioHistory)
+        .values({
+          workspaceId: ctx.workspace.id,
+          userId: ctx.user.id,
+          idempotencyKey: idempotencyKey ?? null,
+          refinementMode: 'managed',
+          billingSource: 'free_tier_groq',
+          targetMode,
+          refinementProvider: 'groq',
+          refinementModel: groqRes.model,
+          targetProvider,
+          targetModel,
+          actionType: action,
+          style,
+          originalPrompt: storePrompt ? prompt : '',
+          improvedPrompt: storePrompt ? groqRes.data.improvedPrompt : '',
+          promptStored: storePrompt,
+          promptPreview,
+          explanation: storePrompt ? groqRes.data.explanation : '',
+          keyChangesJson: storePrompt ? JSON.stringify(groqRes.data.keyChanges) : '[]',
+          targetedAspectsJson: JSON.stringify(groqRes.data.targetedAspects),
+          inputTokens: groqRes.inputTokens,
+          outputTokens: groqRes.outputTokens,
+          estimatedCostInr: 0,
+          aiConsentUsed: true,
+        })
+        .returning();
+
+      await recordAuditLog({
+        workspaceId: ctx.workspace.id,
+        userId: ctx.user.id,
+        actorLabel: ctx.user.displayName || ctx.user.email,
+        provider: 'groq',
+        activityType: 'policy_assessment',
+        severity: 'Low',
+        summary: `Refined prompt via Groq free-tier (${groqRes.model}) targeting ${targetProvider}`,
+        decision: 'Allowed',
+      });
+
+      res.status(200).json({
+        idempotentReplay: false,
+        historyId: inserted.id,
+        refinementMode: 'managed',
+        billingSource: 'free_tier_groq',
+        targetMode,
+        refinementProvider: 'groq',
+        refinementModel: groqRes.model,
+        targetProvider,
+        targetModel,
+        actionType: action,
+        style,
+        improvedPrompt: groqRes.data.improvedPrompt,
+        explanation: groqRes.data.explanation,
+        keyChanges: groqRes.data.keyChanges,
+        targetedAspects: groqRes.data.targetedAspects,
+        inputTokens: groqRes.inputTokens,
+        outputTokens: groqRes.outputTokens,
+        estimatedCostInr: 0,
+        promptStored: storePrompt,
+        rateLimit: groqRes.rateLimit,
+        createdAt: inserted.createdAt.toISOString(),
+      });
+      return;
+    }
+
+    // -----------------------------------------------------------------
+    // MODE C-DEV: OPTIONAL LOCAL OLLAMA (DEV ONLY, BLOCKED IN PROD)
+    // -----------------------------------------------------------------
+    if (mode === 'ollama') {
+      const cfg = getManagedAiConfig();
+      if (!cfg.ollamaEnabled) {
+        res.status(400).json({
+          error: 'Local Ollama integration is disabled (development-only, never exposed in production).',
+        });
+        return;
+      }
+      const ollamaRes = await refineWithOllama({
+        baseUrl: cfg.ollamaBaseUrl,
+        enabled: cfg.ollamaEnabled,
+        isProduction: cfg.isProduction,
+        model: refinementModel,
+        systemInstruction,
+        userInput,
+        maxOutputTokens: cfg.maxOutputTokens,
+      });
+
+      const [inserted] = await db
+        .insert(promptStudioHistory)
+        .values({
+          workspaceId: ctx.workspace.id,
+          userId: ctx.user.id,
+          idempotencyKey: idempotencyKey ?? null,
+          refinementMode: 'ollama',
+          billingSource: 'local_ollama',
+          targetMode,
+          refinementProvider: 'ollama',
+          refinementModel: ollamaRes.model,
+          targetProvider,
+          targetModel,
+          actionType: action,
+          style,
+          originalPrompt: storePrompt ? prompt : '',
+          improvedPrompt: storePrompt ? ollamaRes.data.improvedPrompt : '',
+          promptStored: storePrompt,
+          promptPreview,
+          explanation: storePrompt ? ollamaRes.data.explanation : '',
+          keyChangesJson: storePrompt ? JSON.stringify(ollamaRes.data.keyChanges) : '[]',
+          targetedAspectsJson: JSON.stringify(ollamaRes.data.targetedAspects),
+          inputTokens: ollamaRes.inputTokens,
+          outputTokens: ollamaRes.outputTokens,
+          estimatedCostInr: 0,
+          aiConsentUsed: true,
+        })
+        .returning();
+
+      res.status(200).json({
+        idempotentReplay: false,
+        historyId: inserted.id,
+        refinementMode: 'ollama',
+        billingSource: 'local_ollama',
+        targetMode,
+        refinementProvider: 'ollama',
+        refinementModel: ollamaRes.model,
+        targetProvider,
+        targetModel,
+        actionType: action,
+        style,
+        improvedPrompt: ollamaRes.data.improvedPrompt,
+        explanation: ollamaRes.data.explanation,
+        keyChanges: ollamaRes.data.keyChanges,
+        targetedAspects: ollamaRes.data.targetedAspects,
+        inputTokens: ollamaRes.inputTokens,
+        outputTokens: ollamaRes.outputTokens,
+        estimatedCostInr: 0,
+        promptStored: storePrompt,
+        createdAt: inserted.createdAt.toISOString(),
+      });
+      return;
+    }
+
+    // -----------------------------------------------------------------
+    // MODE B: INDIVIDUAL BYOK (DISABLED BY DEFAULT IN GROQ-ONLY MODE)
+    // -----------------------------------------------------------------
+    if (!getManagedAiConfig().byokEnabled) {
+      res.status(403).json({
+        error:
+          'BYOK (OpenAI, Anthropic, and Gemini) is disabled in this Groq-only free-tier configuration. Use PolicyGuard AI (Groq free tier) or Manual Prompt Builder.',
+      });
+      return;
+    }
+
+    if (refinementProvider !== 'openai' && refinementProvider !== 'anthropic' && refinementProvider !== 'gemini') {
+      res.status(400).json({ error: 'Unsupported BYOK provider.' });
+      return;
+    }
+
+    const rawConn = await getRawProviderConnectionForOwner(
+      ctx.workspace.id,
+      ctx.user.id,
+      refinementProvider
+    );
+    if (!rawConn) {
+      res.status(400).json({
+        error: `No personal ${refinementProvider} API key is connected for your account. Connect one in Settings → Connected AI Providers.`,
+      });
+      return;
+    }
+
+    let verifiedModels: VerifiedModelInfo[] = [];
+    try {
+      const parsedModels = JSON.parse(rawConn.availableModelsJson);
+      if (Array.isArray(parsedModels)) verifiedModels = parsedModels;
+    } catch {
+      verifiedModels = [];
+    }
+    if (!verifiedModels.some((m) => m.id === refinementModel)) {
+      res.status(400).json({
+        error: `Model "${refinementModel}" is not in your verified ${refinementProvider} model list. Test your connection to refresh models.`,
+      });
+      return;
+    }
+
+    plainKey = decryptCredential(
+      {
+        ciphertext: rawConn.keyCiphertext,
+        iv: rawConn.keyIv,
+        authTag: rawConn.keyAuthTag,
+        keyVersion: rawConn.keyVersion,
+      },
+      {
+        workspaceId: ctx.workspace.id,
+        ownerUserId: ctx.user.id,
+        provider: refinementProvider,
+        keyVersion: rawConn.keyVersion,
+      }
+    );
+
+    const adapter = getProviderAdapter(refinementProvider);
+    const result = await adapter.generateStructuredJson({
+      apiKey: plainKey,
+      model: refinementModel,
+      systemInstruction,
+      userInput,
+      schema: PROMPT_REFINE_OUTPUT_SCHEMA,
+      jsonSchema: PROMPT_REFINE_JSON_SCHEMA,
+      label: `${refinementProvider} prompt refinement`,
+    });
+
+    const estimatedCostInr = await estimateModelCostInr(
+      refinementProvider,
+      result.model,
+      result.inputTokens,
+      result.outputTokens
+    );
+
+    const [inserted] = await db
+      .insert(promptStudioHistory)
+      .values({
+        workspaceId: ctx.workspace.id,
+        userId: ctx.user.id,
+        idempotencyKey: idempotencyKey ?? null,
+        refinementMode: 'byok',
+        billingSource: 'user_byok',
+        targetMode,
+        refinementProvider,
+        refinementModel: result.model,
+        targetProvider,
+        targetModel,
+        actionType: action,
+        style,
+        originalPrompt: storePrompt ? prompt : '',
+        improvedPrompt: storePrompt ? result.data.improvedPrompt : '',
+        promptStored: storePrompt,
+        promptPreview,
+        explanation: storePrompt ? result.data.explanation : '',
+        keyChangesJson: storePrompt ? JSON.stringify(result.data.keyChanges) : '[]',
+        targetedAspectsJson: JSON.stringify(result.data.targetedAspects),
+        inputTokens: result.inputTokens,
+        outputTokens: result.outputTokens,
+        estimatedCostInr,
+        aiConsentUsed: true,
+      })
+      .returning();
+
+    await recordAuditLog({
+      workspaceId: ctx.workspace.id,
+      userId: ctx.user.id,
+      actorLabel: ctx.user.displayName || ctx.user.email,
+      provider: refinementProvider,
+      activityType: 'policy_assessment',
+      severity: 'Low',
+      summary: `Refined prompt via ${refinementProvider} (${result.model}) targeting ${targetProvider}`,
+      decision: 'Allowed',
+    });
+
+    res.status(200).json({
+      idempotentReplay: false,
+      historyId: inserted.id,
+      refinementMode: 'byok',
+      billingSource: 'user_byok',
+      targetMode,
+      refinementProvider,
+      refinementModel: result.model,
+      targetProvider,
+      targetModel,
+      actionType: action,
+      style,
+      improvedPrompt: result.data.improvedPrompt,
+      explanation: result.data.explanation,
+      keyChanges: result.data.keyChanges,
+      targetedAspects: result.data.targetedAspects,
+      inputTokens: result.inputTokens,
+      outputTokens: result.outputTokens,
+      estimatedCostInr,
+      promptStored: storePrompt,
+      createdAt: inserted.createdAt.toISOString(),
+    });
+  } catch (err) {
+    if (managedReserved) {
+      await releaseManagedAiSlot({
+        userId: managedUserId,
+        periodKey: managedPeriodKey,
+        dayKey: managedDayKey,
+        rateLimited: err instanceof GroqRateLimitError,
+        rateLimit: err instanceof GroqRateLimitError ? err.rateLimit : undefined,
+      }).catch(() => {});
+      managedReserved = false;
+    }
+
+    if (err instanceof GroqRateLimitError) {
+      res.status(429).json({
+        error: err.message,
+        stopped: true,
+        rateLimit: err.rateLimit,
+      });
+      return;
+    }
+    if (err instanceof CredentialConfigError || err instanceof CredentialDecryptError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    if (
+      err instanceof OllamaSecurityError ||
+      err instanceof ProviderRequestError ||
+      err instanceof GeminiServiceError
+    ) {
+      res.status(err.statusCode).json({
+        error: sanitizeErrorMessage(err.message, plainKey),
+      });
+      return;
+    }
+    next(err);
+  } finally {
+    plainKey = '';
+    if (dedupeKey) releaseInFlightLock(dedupeKey);
+  }
+});
+
+app.get('/api/prompt-studio/history', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const history = await listPromptHistoryForOwner(
+      ctx.workspace.id,
+      ctx.user.id,
+      ctx.user.promptRetentionDays
+    );
+    res.json({ history });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const patchHistorySchema = z.object({
+  improvedPrompt: z.string().trim().min(1).max(8000).optional(),
+  linkedAssessmentId: z.number().int().positive().nullable().optional(),
+});
+
+app.patch('/api/prompt-studio/history/:id', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid history record ID.' });
+      return;
+    }
+    const parsed = patchHistorySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid update payload.' });
+      return;
+    }
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+
+    if (parsed.data.linkedAssessmentId) {
+      const check = await getAssessmentByIdWithFindings(ctx.workspace.id, parsed.data.linkedAssessmentId);
+      if (!check) {
+        res.status(404).json({ error: 'Linked policy assessment not found in your workspace.' });
+        return;
+      }
+    }
+
+    const updated = await updatePromptHistoryByIdForOwner({
+      workspaceId: ctx.workspace.id,
+      userId: ctx.user.id,
+      id,
+      improvedPrompt: parsed.data.improvedPrompt,
+      linkedAssessmentId: parsed.data.linkedAssessmentId,
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Prompt history item not found.' });
+      return;
+    }
+    res.json({ updated: true, id: updated.id });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.delete('/api/prompt-studio/history/:id', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid history record ID.' });
+      return;
+    }
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const deleted = await deletePromptHistoryByIdForOwner(ctx.workspace.id, ctx.user.id, id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Prompt history item not found.' });
+      return;
+    }
+    res.json({ deleted: true, id });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// =========================================================================
+// PERSONAL AI HUB SUMMARY (AGGREGATED FROM EXISTING REAL DATA ONLY)
+// =========================================================================
+
+app.get('/api/hub/summary', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
+  try {
+    const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
+    const [providers, assessments, usageData, history, managedAi] = await Promise.all([
+      listProviderConnectionsForOwner(ctx.workspace.id, ctx.user.id),
+      listAssessmentsWithFindings(ctx.workspace.id, ctx.user.promptRetentionDays),
+      listUsageAndSummary(ctx.workspace.id),
+      listPromptHistoryForOwner(ctx.workspace.id, ctx.user.id, ctx.user.promptRetentionDays),
+      buildManagedAiStatusPayload(ctx.user.id),
+    ]);
+
+    const recordedSpendInr = usageData.records.reduce(
+      (sum, r) => sum + Number(r.recordedCostInr || 0),
+      0
+    );
+
+    res.json({
+      encryptionConfigured: isEncryptionKeyConfigured(),
+      user: {
+        displayName: ctx.user.displayName,
+        email: ctx.user.email,
+        aiConsentDefault: ctx.user.aiConsentDefault,
+        storePromptContent: ctx.user.storePromptContent,
+        promptRetentionDays: ctx.user.promptRetentionDays,
+      },
+      planTier: ctx.subscription.planTier,
+      connectedProviders: providers,
+      managedAi,
+      assessmentsCount: assessments.length,
+      highRiskCount: assessments.filter((a) => a.severity === 'High' || a.severity === 'Critical').length,
+      recordedSpendInr: Number(recordedSpendInr.toFixed(2)),
+      usageRecordsCount: usageData.records.length,
+      projectsCount: usageData.projects.length,
+      recentAssessments: assessments.slice(0, 5),
+      recentPrompts: history.slice(0, 5),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Explicit JSON 404 handler for unknown /api/* routes (never fall through to Vite SPA HTML)
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'API endpoint not found.' });
+});
+
+// Centralised error handler
+app.use(errorHandler);
+
+// Start Vite dev middleware or serve built dist/
+async function startServer() {
+  const isProd = process.env.NODE_ENV === 'production';
+
+  if (!isProd) {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  const port = Number(process.env.PORT ?? 3000);
+  app.listen(port, '0.0.0.0', () => {
+    logStructured('info', 'server_started', { port, mode: isProd ? 'production' : 'development' });
+    // Non-blocking startup config summary (strictly non-secret booleans and active defaults)
+    logStructured('info', 'ai_provider_config_summary', getStartupConfigSummary());
+
+    // Independent multi-tenant prompt retention sweeper (runs regardless of page visits)
+    const runRetentionSweep = async () => {
+      try {
+        const scrubbedCount = await scrubAllExpiredPromptContent();
+        if (scrubbedCount > 0) {
+          logStructured('info', 'prompt_retention_sweep_completed', { scrubbedCount });
+        }
+      } catch (err) {
+        logStructured('warn', 'prompt_retention_sweep_failed', {
+          reason: err instanceof Error ? err.message : 'Unknown error',
+        });
+      }
+    };
+
+    const startupTimer = setTimeout(() => {
+      void runRetentionSweep();
+    }, 10_000);
+    startupTimer.unref();
+
+    const intervalTimer = setInterval(() => {
+      void runRetentionSweep();
+    }, 60 * 60 * 1000);
+    intervalTimer.unref();
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

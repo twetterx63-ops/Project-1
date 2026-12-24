@@ -1,0 +1,358 @@
+import {
+  boolean,
+  doublePrecision,
+  integer,
+  pgTable,
+  serial,
+  text,
+  timestamp,
+  uniqueIndex,
+} from 'drizzle-orm/pg-core';
+
+export const users = pgTable('users', {
+  id: serial('id').primaryKey(),
+  uid: text('uid').notNull().unique(), // Firebase Auth UID
+  email: text('email').notNull(),
+  displayName: text('display_name').notNull().default(''),
+  aiConsentDefault: boolean('ai_consent_default').notNull().default(false),
+  storePromptContent: boolean('store_prompt_content').notNull().default(false),
+  promptRetentionDays: integer('prompt_retention_days').notNull().default(30),
+  onboardingComplete: boolean('onboarding_complete').notNull().default(false),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const workspaces = pgTable('workspaces', {
+  id: serial('id').primaryKey(),
+  ownerUserId: integer('owner_user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  name: text('name').notNull(),
+  description: text('description').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const subscriptions = pgTable('subscriptions', {
+  id: serial('id').primaryKey(),
+  workspaceId: integer('workspace_id')
+    .references(() => workspaces.id, { onDelete: 'cascade' })
+    .notNull()
+    .unique(),
+  planTier: text('plan_tier').notNull().default('starter'), // starter | professional | business
+  billingCycle: text('billing_cycle').notNull().default('monthly'), // monthly | annual
+  status: text('status').notNull().default('mvp_preview'), // mvp_preview (no real charge)
+  monthlyAssessmentLimit: integer('monthly_assessment_limit').notNull().default(50),
+  monthlyUsageRecordLimit: integer('monthly_usage_record_limit').notNull().default(250),
+  maxProjects: integer('max_projects').notNull().default(3),
+  assessmentsUsed: integer('assessments_used').notNull().default(0),
+  usageRecordsUsed: integer('usage_records_used').notNull().default(0),
+  periodStart: text('period_start').notNull(), // YYYY-MM
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const projects = pgTable('projects', {
+  id: serial('id').primaryKey(),
+  workspaceId: integer('workspace_id')
+    .references(() => workspaces.id, { onDelete: 'cascade' })
+    .notNull(),
+  name: text('name').notNull(),
+  description: text('description').notNull().default(''),
+  ownerLabel: text('owner_label').notNull().default('Owner'),
+  primaryProvider: text('primary_provider').notNull().default('openai'),
+  monthlyBudgetInr: doublePrecision('monthly_budget_inr').notNull().default(5000),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const policyLibrary = pgTable('policy_library', {
+  id: serial('id').primaryKey(),
+  slug: text('slug').notNull().unique(),
+  provider: text('provider').notNull(), // openai | anthropic | gemini
+  title: text('title').notNull(),
+  category: text('category').notNull(),
+  officialSourceUrl: text('official_source_url').notNull(),
+  factualSummary: text('factual_summary').notNull(),
+  lastVerifiedDate: text('last_verified_date').notNull(),
+  versionOrDate: text('version_or_date').notNull(),
+  verificationStatus: text('verification_status').notNull(), // portal_verified | requires_manual_review
+  applicableRegion: text('applicable_region').notNull().default('Global'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const policyAssessments = pgTable('policy_assessments', {
+  id: serial('id').primaryKey(),
+  workspaceId: integer('workspace_id')
+    .references(() => workspaces.id, { onDelete: 'cascade' })
+    .notNull(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  provider: text('provider').notNull(), // openai | anthropic | gemini
+  promptText: text('prompt_text').notNull().default(''),
+  promptStored: boolean('prompt_stored').notNull().default(false),
+  promptPreview: text('prompt_preview').notNull().default(''),
+  parentAssessmentId: integer('parent_assessment_id'),
+  revisionNumber: integer('revision_number').notNull().default(1),
+  aiConsentUsed: boolean('ai_consent_used').notNull().default(false),
+  engineMode: text('engine_mode').notNull().default('deterministic'), // deterministic | deterministic_plus_gemini
+  severity: text('severity').notNull().default('Low'), // Low | Medium | High | Critical
+  riskScore: integer('risk_score').notNull().default(0),
+  category: text('category').notNull(),
+  findingsCount: integer('findings_count').notNull().default(0),
+  saferAlternative: text('safer_alternative').notNull().default(''),
+  conceptualDiffsJson: text('conceptual_diffs_json').notNull().default('[]'),
+  geminiSummary: text('gemini_summary').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const policyFindings = pgTable('policy_findings', {
+  id: serial('id').primaryKey(),
+  assessmentId: integer('assessment_id')
+    .references(() => policyAssessments.id, { onDelete: 'cascade' })
+    .notNull(),
+  workspaceId: integer('workspace_id')
+    .references(() => workspaces.id, { onDelete: 'cascade' })
+    .notNull(),
+  findingCode: text('finding_code').notNull(),
+  source: text('source').notNull().default('deterministic'), // deterministic | gemini_contextual
+  category: text('category').notNull(),
+  findingClass: text('finding_class').notNull(), // A | B | C | D
+  severity: text('severity').notNull(), // Low | Medium | High | Critical
+  title: text('title').notNull(),
+  explanation: text('explanation').notNull(),
+  detectedEvidence: text('detected_evidence').notNull(),
+  recommendedAction: text('recommended_action').notNull(),
+  saferAlternative: text('safer_alternative').notNull(),
+  policyReferenceLabel: text('policy_reference_label').notNull(),
+  policyReferenceUrl: text('policy_reference_url').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const modelPricing = pgTable('model_pricing', {
+  id: serial('id').primaryKey(),
+  slug: text('slug').notNull().unique(),
+  provider: text('provider').notNull(),
+  model: text('model').notNull(),
+  inputPricePerMillionUsd: doublePrecision('input_price_per_million_usd').notNull(),
+  outputPricePerMillionUsd: doublePrecision('output_price_per_million_usd').notNull(),
+  usdToInrRate: doublePrecision('usd_to_inr_rate').notNull().default(84),
+  effectiveDate: text('effective_date').notNull(),
+  sourceUrl: text('source_url').notNull(),
+  lastVerificationDate: text('last_verification_date').notNull(),
+  verificationNote: text('verification_note').notNull().default('Illustrative reference — verify on official pricing page'),
+});
+
+export const usageRecords = pgTable('usage_records', {
+  id: serial('id').primaryKey(),
+  workspaceId: integer('workspace_id')
+    .references(() => workspaces.id, { onDelete: 'cascade' })
+    .notNull(),
+  projectId: integer('project_id').references(() => projects.id, { onDelete: 'set null' }),
+  provider: text('provider').notNull(),
+  model: text('model').notNull(),
+  inputTokens: integer('input_tokens').notNull().default(0),
+  outputTokens: integer('output_tokens').notNull().default(0),
+  recordedCostInr: doublePrecision('recorded_cost_inr').notNull().default(0),
+  costBasis: text('cost_basis').notNull().default('estimated'), // actual | estimated
+  usageDate: text('usage_date').notNull(), // YYYY-MM-DD
+  source: text('source').notNull().default('manual'), // manual | csv
+  batchId: text('batch_id').notNull().default(''),
+  note: text('note').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const budgets = pgTable('budgets', {
+  id: serial('id').primaryKey(),
+  workspaceId: integer('workspace_id')
+    .references(() => workspaces.id, { onDelete: 'cascade' })
+    .notNull()
+    .unique(),
+  monthlyCapInr: doublePrecision('monthly_cap_inr').notNull().default(18000),
+  threshold50Enabled: boolean('threshold_50_enabled').notNull().default(true),
+  threshold75Enabled: boolean('threshold_75_enabled').notNull().default(true),
+  threshold90Enabled: boolean('threshold_90_enabled').notNull().default(true),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const governanceRules = pgTable('governance_rules', {
+  id: serial('id').primaryKey(),
+  workspaceId: integer('workspace_id')
+    .references(() => workspaces.id, { onDelete: 'cascade' })
+    .notNull(),
+  projectId: integer('project_id').references(() => projects.id, { onDelete: 'set null' }),
+  name: text('name').notNull(),
+  description: text('description').notNull(),
+  actionType: text('action_type').notNull(), // secret_file | db_delete | env_access | network_egress | terminal_destructive | dependency_install | code_edit | file_read
+  defaultDecision: text('default_decision').notNull().default('Review'), // Allowed | Review | Blocked
+  enabled: boolean('enabled').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const agentEvents = pgTable('agent_events', {
+  id: serial('id').primaryKey(),
+  workspaceId: integer('workspace_id')
+    .references(() => workspaces.id, { onDelete: 'cascade' })
+    .notNull(),
+  projectId: integer('project_id').references(() => projects.id, { onDelete: 'set null' }),
+  agentName: text('agent_name').notNull(),
+  provider: text('provider').notNull(),
+  actionType: text('action_type').notNull(),
+  actionSummary: text('action_summary').notNull(),
+  detail: text('detail').notNull().default(''),
+  riskSeverity: text('risk_severity').notNull().default('Medium'), // Low | Medium | High | Critical
+  matchedRuleId: integer('matched_rule_id').references(() => governanceRules.id, {
+    onDelete: 'set null',
+  }),
+  decision: text('decision').notNull().default('Review'), // Allowed | Review | Blocked
+  reviewedByUid: text('reviewed_by_uid').notNull().default(''),
+  reviewedAt: timestamp('reviewed_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const activityLogs = pgTable('activity_logs', {
+  id: serial('id').primaryKey(),
+  workspaceId: integer('workspace_id')
+    .references(() => workspaces.id, { onDelete: 'cascade' })
+    .notNull(),
+  userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+  actorLabel: text('actor_label').notNull(),
+  projectLabel: text('project_label').notNull().default(''),
+  provider: text('provider').notNull().default('system'),
+  activityType: text('activity_type').notNull(), // auth | policy_assessment | policy_library | usage_import | project | governance | approval | settings | privacy
+  severity: text('severity').notNull().default('Low'), // Low | Medium | High | Critical
+  summary: text('summary').notNull(),
+  decision: text('decision').notNull().default('Allowed'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+// =========================================================================
+// PERSONAL AI HUB — BYOK PROVIDER CONNECTIONS & PROMPT STUDIO HISTORY
+// =========================================================================
+
+export const providerConnections = pgTable(
+  'provider_connections',
+  {
+    id: serial('id').primaryKey(),
+    workspaceId: integer('workspace_id')
+      .references(() => workspaces.id, { onDelete: 'cascade' })
+      .notNull(),
+    ownerUserId: integer('owner_user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    credentialScope: text('credential_scope').notNull().default('personal'), // personal (extensible for future team scope)
+    provider: text('provider').notNull(), // openai | anthropic | gemini
+    keyCiphertext: text('key_ciphertext').notNull(),
+    keyIv: text('key_iv').notNull(),
+    keyAuthTag: text('key_auth_tag').notNull(),
+    keyVersion: integer('key_version').notNull().default(1),
+    keyLast4: text('key_last4').notNull(),
+    status: text('status').notNull().default('untested'), // verified | error | untested
+    lastError: text('last_error').notNull().default(''),
+    lastTestedAt: timestamp('last_tested_at'),
+    availableModelsJson: text('available_models_json').notNull().default('[]'),
+    modelsVerifiedAt: timestamp('models_verified_at'),
+    defaultModel: text('default_model').notNull().default(''),
+    isDefault: boolean('is_default').notNull().default(false),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('provider_connections_ws_owner_provider_idx').on(
+      table.workspaceId,
+      table.ownerUserId,
+      table.provider
+    ),
+  ]
+);
+
+export const promptStudioHistory = pgTable(
+  'prompt_studio_history',
+  {
+    id: serial('id').primaryKey(),
+    workspaceId: integer('workspace_id')
+      .references(() => workspaces.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    idempotencyKey: text('idempotency_key'),
+    refinementMode: text('refinement_mode').notNull().default('byok'), // managed | byok | ollama | manual
+    billingSource: text('billing_source').notNull().default('user_byok'), // free_tier_groq | local_ollama | user_byok | none
+    targetMode: text('target_mode').notNull().default('verified_model'), // verified_model | profile
+    refinementProvider: text('refinement_provider').notNull(), // openai | anthropic | gemini | groq | ollama
+    refinementModel: text('refinement_model').notNull(),
+    targetProvider: text('target_provider').notNull(), // openai | anthropic | gemini | generic
+    targetModel: text('target_model').notNull(),
+    actionType: text('action_type').notNull(),
+    style: text('style').notNull(),
+    originalPrompt: text('original_prompt').notNull().default(''),
+    improvedPrompt: text('improved_prompt').notNull().default(''),
+    promptStored: boolean('prompt_stored').notNull().default(false),
+    promptPreview: text('prompt_preview').notNull().default(''),
+    explanation: text('explanation').notNull().default(''),
+    keyChangesJson: text('key_changes_json').notNull().default('[]'),
+    targetedAspectsJson: text('targeted_aspects_json').notNull().default('[]'),
+    inputTokens: integer('input_tokens'),
+    outputTokens: integer('output_tokens'),
+    estimatedCostInr: doublePrecision('estimated_cost_inr'),
+    aiConsentUsed: boolean('ai_consent_used').notNull().default(false),
+    linkedAssessmentId: integer('linked_assessment_id').references(() => policyAssessments.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('prompt_studio_history_ws_user_idem_idx').on(
+      table.workspaceId,
+      table.userId,
+      table.idempotencyKey
+    ),
+  ]
+);
+
+// Individual monthly allowance — keyed strictly by (user_id, period_key)
+// so creating extra workspaces never multiplies an individual's allowance.
+export const managedAiMonthlyUsage = pgTable(
+  'managed_ai_monthly_usage',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    periodKey: text('period_key').notNull(), // YYYY-MM (UTC)
+    refinementsUsed: integer('refinements_used').notNull().default(0),
+    refinementsReserved: integer('refinements_reserved').notNull().default(0),
+    inputTokensTotal: integer('input_tokens_total').notNull().default(0),
+    outputTokensTotal: integer('output_tokens_total').notNull().default(0),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('managed_ai_monthly_usage_user_period_idx').on(
+      table.userId,
+      table.periodKey
+    ),
+  ]
+);
+
+// Shared organisation-level daily counter & rate-limit header snapshot for free-tier Groq
+export const managedAiDailyUsage = pgTable('managed_ai_daily_usage', {
+  id: serial('id').primaryKey(),
+  dayKey: text('day_key').notNull().unique(), // YYYY-MM-DD (UTC)
+  provider: text('provider').notNull().default('groq'),
+  model: text('model').notNull().default(''),
+  requestsUsed: integer('requests_used').notNull().default(0),
+  requestsReserved: integer('requests_reserved').notNull().default(0),
+  inputTokensTotal: integer('input_tokens_total').notNull().default(0),
+  outputTokensTotal: integer('output_tokens_total').notNull().default(0),
+  rateLimitHits: integer('rate_limit_hits').notNull().default(0),
+  providerLimitRequests: integer('provider_limit_requests'),
+  providerRemainingRequests: integer('provider_remaining_requests'),
+  providerLimitTokens: integer('provider_limit_tokens'),
+  providerRemainingTokens: integer('provider_remaining_tokens'),
+  providerResetRequests: text('provider_reset_requests').notNull().default(''),
+  providerResetTokens: text('provider_reset_tokens').notNull().default(''),
+  rateLimitedUntil: timestamp('rate_limited_until'),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+

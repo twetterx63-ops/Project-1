@@ -1,0 +1,6 @@
+{
+  "name": "PolicyGuard",
+  "description": "Cross-provider AI governance and intelligence platform prototype for understanding AI policies, monitoring API usage and expenditure, and governing authorised AI-agent activities.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

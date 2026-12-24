@@ -11,6 +11,8 @@ export interface ConsentScopeKey {
   provider: string;
   model: string;
   dataScope: string;
+  /** Explicit list of external providers covered by this consent grant (e.g. ['cloudflare', 'groq']). */
+  authorizedProviders?: string[];
 }
 
 export interface ConsentGrant extends ConsentScopeKey {
@@ -53,12 +55,40 @@ export function isConsentGrantValid(
   if (!grant || !currentScope) return false;
   if (!grant.accountId || !currentScope.accountId) return false;
   if (!grant.provider || !currentScope.provider) return false;
-  return (
-    grant.accountId === currentScope.accountId &&
-    grant.provider === currentScope.provider &&
-    grant.model === currentScope.model &&
-    grant.dataScope === currentScope.dataScope
-  );
+  if (
+    grant.accountId !== currentScope.accountId ||
+    grant.provider !== currentScope.provider ||
+    grant.model !== currentScope.model ||
+    grant.dataScope !== currentScope.dataScope
+  ) {
+    return false;
+  }
+
+  // If the current scope lists specific external providers (e.g. ['cloudflare', 'groq']),
+  // every required provider must have been explicitly authorized by the grant.
+  if (currentScope.authorizedProviders && currentScope.authorizedProviders.length > 0) {
+    const granted = grant.authorizedProviders ?? (grant.provider === 'groq' ? ['groq'] : []);
+    return currentScope.authorizedProviders.every((p) => granted.includes(p));
+  }
+
+  return true;
+}
+
+/**
+ * Checks whether a specific provider is authorized under a consent grant.
+ * Legacy Groq-only grants NEVER authorize Cloudflare.
+ */
+export function isConsentGrantedForProvider(
+  grant: ConsentGrant | null,
+  accountId: string,
+  provider: string
+): boolean {
+  if (!grant || !accountId || grant.accountId !== accountId) return false;
+  if (grant.dataScope !== EXTERNAL_REFINEMENT_SCOPE) return false;
+  if (Array.isArray(grant.authorizedProviders) && grant.authorizedProviders.length > 0) {
+    return grant.authorizedProviders.includes(provider);
+  }
+  return grant.provider === provider;
 }
 
 /**

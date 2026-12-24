@@ -106,9 +106,9 @@ const WELCOME_SHORTCUTS: { label: string; prompt: string }[] = [
 ];
 
 const PROCESSING_OPTIONS: { id: ProcessingPreference; label: string; hint: string }[] = [
-  { id: 'auto', label: 'Auto', hint: 'Uses authorised AI when available, otherwise refines locally.' },
+  { id: 'auto', label: 'Auto refinement', hint: 'Uses authorised AI when available, otherwise refines locally.' },
   { id: 'local_only', label: 'Local only', hint: 'Never sends prompts to external AI providers.' },
-  { id: 'ai_only', label: 'AI only', hint: 'Requires an available provider and explicit consent.' },
+  { id: 'ai_only', label: 'AI-assisted refinement', hint: 'Requires an available provider and explicit consent.' },
 ];
 
 const STRATEGY_OVERRIDES: { id: RefinementStrategyId | 'auto'; label: string }[] = [
@@ -459,20 +459,29 @@ export function HomePage({
         signal: controller.signal,
         nowIso: now,
         executeExternalRefine: async ({ strategy, signal }) => {
+          const cfAllowed =
+            consentValid && (currentConsentScope?.authorizedProviders?.includes('cloudflare') ?? false);
+          const groqAllowed =
+            consentValid && (currentConsentScope?.authorizedProviders?.includes('groq') ?? false);
           const refineRes = await authFetch('/api/prompt-studio/refine', {
             method: 'POST',
             signal,
             body: JSON.stringify({
               mode: 'managed',
               prompt: promptText,
-              refinementProvider: 'groq',
+              refinementProvider: cfAllowed ? 'cloudflare' : groqAllowed ? 'groq' : 'auto',
               refinementModel: providerStatus.resolvedModel || 'auto',
               targetMode: 'profile',
               targetProvider: targetProfile.backendTargetProvider,
               targetModel: targetProfile.backendTargetModel,
               action: mapStrategyToBackendAction(strategy),
               style: selectedStyle,
-              aiConsent: true,
+              preference: processingPreference,
+              aiConsent: consentValid,
+              consentProviders: {
+                cloudflare: cfAllowed,
+                groq: groqAllowed,
+              },
               idempotencyKey: `improve-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
             }),
           });
@@ -480,7 +489,19 @@ export function HomePage({
             improvedPrompt?: string;
             explanation?: string;
             keyChanges?: string[];
+            refinementProvider?: string;
             refinementModel?: string;
+            fallbackUsed?: boolean;
+            fallbackReason?: string;
+            contradictory?: boolean;
+            clarificationQuestions?: string[];
+            inputTokens?: number | null;
+            outputTokens?: number | null;
+            inputTokensSource?: 'provider_reported' | 'estimated' | 'none';
+            outputTokensSource?: 'provider_reported' | 'estimated' | 'none';
+            estimatedQuotaUnits?: number | null;
+            estimatedQuotaUnitLabel?: string;
+            quotaSource?: 'estimated_from_tokens' | 'estimated_conservative' | 'none';
             detectedTasks?: import('../../intelligence-knowledge/schemas').TaskCategoryId[];
             refinementDepth?: import('../../intelligence-knowledge/schemas').RefinementDepthId;
             knowledgeBaseVersion?: string;
@@ -737,10 +758,15 @@ export function HomePage({
                 className="mt-0.5 h-4 w-4 rounded border-[#353B46] bg-[#101217] accent-[#5687ED]"
               />
               <span className="leading-relaxed">
-                Allow sending my prompt to <strong className="text-[#E8ECF3] font-medium">Groq</strong>{' '}
-                ({activeScopeModel}) for prompt refinement during this session. Persists across New
-                Chat, may reset after a full page refresh, and is revoked automatically if you sign
-                out, switch accounts, or if the provider/scope changes.
+                Allow sending my prompt for refinement to{' '}
+                <strong className="text-[#E8ECF3] font-medium">
+                  {providerStatus.authorizedProviders
+                    .map((p) => (p === 'cloudflare' ? 'Cloudflare Workers AI' : 'Groq'))
+                    .join(' and ')}
+                </strong>{' '}
+                (when needed for fallback). Persists across New Chat, may reset after a full page
+                refresh, does not send unrelated history or project files, and can be revoked
+                anytime.
               </span>
             </label>
           )}
@@ -847,10 +873,16 @@ export function HomePage({
               onChange={(e) => (e.target.checked ? onGrantConsent() : onRevokeConsent())}
               className="h-3.5 w-3.5 rounded border-[#353B46] bg-[#20242D] accent-[#5687ED]"
             />
-            <span>Allow AI processing ({activeScopeModel})</span>
+            <span>
+              Allow AI processing (
+              {providerStatus.authorizedProviders
+                .map((p) => (p === 'cloudflare' ? 'Cloudflare Workers AI' : 'Groq'))
+                .join(' + ') || activeScopeModel}
+              )
+            </span>
           </label>
           <span className="text-[11px] text-[#6E7789]">
-            Session only · persists across New Chat, may reset on refresh
+            Session only · revocable anytime · history stays local
           </span>
           {consentValid && (
             <button

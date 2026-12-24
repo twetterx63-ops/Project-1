@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
 import { SkeletonBlock } from '../ui/StateViews';
+import type { MultiProviderStatusPayload } from '../../utils/providerStatus';
 
 interface ConfigSummary {
   managedAiProvider: string;
@@ -52,6 +53,7 @@ interface ManagedStatusResponse {
     cacheExpiresAt: string | null;
   };
   configSummary?: ConfigSummary;
+  multiProvider?: MultiProviderStatusPayload;
 }
 
 interface AiProviderConfigSectionProps {
@@ -238,8 +240,14 @@ export function AiProviderConfigSection({
                 </span>
               )}
               <span>
-                Automatic switching:{' '}
-                <strong className="text-[#E8ECF3] font-medium">Off</strong>
+                Hierarchy:{' '}
+                <strong className="text-[#E8ECF3] font-medium">
+                  {data?.multiProvider
+                    ? data.multiProvider.summary.fallbackEnabled
+                      ? 'Cloudflare → Groq → Local'
+                      : 'Cloudflare → Local'
+                    : 'Managed → Local'}
+                </strong>
               </span>
               <span>
                 Personal API keys (BYOK):{' '}
@@ -290,6 +298,69 @@ export function AiProviderConfigSection({
 
             {devInfoOpen && (
               <div className="p-4 pt-3 border-t border-[#2E3440] space-y-4">
+                {/* Stage 2A.5 Multi-Provider Hierarchy (non-secret) */}
+                {data?.multiProvider && (
+                  <div className="space-y-2.5 pb-3 border-b border-[#2E3440]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-[#E8ECF3]">
+                        Multi-Provider Hierarchy (Free-Only: {data.multiProvider.summary.freeOnly ? 'On' : 'Off'})
+                      </p>
+                      <span className="text-[11px] text-[#8690A2]">
+                        UTC reset: {new Date(data.multiProvider.resetAtUtc).toUTCString()}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                      <div className="rounded-lg border border-[#2E3440] bg-[#101217] p-3 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-[#E8ECF3]">1. Cloudflare Workers AI (Primary)</span>
+                          <span className="text-[11px] text-[#A9B1C0]">
+                            {data.multiProvider.providers.cloudflare.health.state}
+                          </span>
+                        </div>
+                        <p className="font-mono text-[11px] text-[#A9B1C0] break-all">
+                          {data.multiProvider.summary.cloudflare.model}
+                        </p>
+                        <p className="text-[11px] text-[#8690A2]">
+                          Cap: {data.multiProvider.summary.cloudflare.dailyNeuronCap.toLocaleString()} /{' '}
+                          {data.multiProvider.summary.cloudflare.officialDailyFreeNeurons.toLocaleString()} neurons/day · Used (est.):{' '}
+                          {data.multiProvider.providers.cloudflare.quota.unitsUsed}
+                        </p>
+                        <p className="text-[11px] text-[#8690A2]">
+                          Token: {data.multiProvider.summary.cloudflare.tokenConfigured ? 'Set' : 'Missing'} · Account ID:{' '}
+                          {data.multiProvider.summary.cloudflare.accountIdConfigured
+                            ? data.multiProvider.summary.cloudflare.accountIdFormatValid
+                              ? 'Set (hidden)'
+                              : 'Invalid format'
+                            : 'Missing'}{' '}
+                          · Free plan:{' '}
+                          {data.multiProvider.summary.cloudflare.freePlanConfirmed ? 'Confirmed' : 'Unconfirmed'}
+                        </p>
+                      </div>
+
+                      <div className="rounded-lg border border-[#2E3440] bg-[#101217] p-3 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-[#E8ECF3]">2. Groq (Secondary Fallback)</span>
+                          <span className="text-[11px] text-[#A9B1C0]">
+                            {data.multiProvider.providers.groq.health.state}
+                          </span>
+                        </div>
+                        <p className="font-mono text-[11px] text-[#A9B1C0] break-all">
+                          {data.multiProvider.summary.groq.model || 'Auto-discovered'}
+                        </p>
+                        <p className="text-[11px] text-[#8690A2]">
+                          Cap: {data.multiProvider.summary.groq.dailyRequestCap} req/day · Used:{' '}
+                          {data.multiProvider.providers.groq.quota.requestsUsed} · Fallback:{' '}
+                          {data.multiProvider.summary.fallbackEnabled ? 'Enabled' : 'Disabled'}
+                        </p>
+                        <p className="text-[11px] text-[#8690A2]">
+                          Key: {data.multiProvider.summary.groq.keyConfigured ? 'Detected (hidden)' : 'Not detected'} · RPM:{' '}
+                          {data.multiProvider.summary.groq.rpm}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Technical env status */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                   <div className="rounded-lg border border-[#2E3440] bg-[#101217] p-3 space-y-1">
@@ -297,7 +368,7 @@ export function AiProviderConfigSection({
                     <p className="text-sm font-semibold text-[#E8ECF3] font-mono">
                       {summary?.managedAiProvider ?? 'groq'}
                     </p>
-                    <p className="text-[11px] text-[#8690A2]">Single provider (no fallback)</p>
+                    <p className="text-[11px] text-[#8690A2]">Legacy Groq selector</p>
                   </div>
 
                   <div className="rounded-lg border border-[#2E3440] bg-[#101217] p-3 space-y-1">

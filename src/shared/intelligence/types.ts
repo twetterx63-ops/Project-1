@@ -23,6 +23,25 @@ export type RefinementStyleId = 'simple' | 'balanced' | 'expert';
 
 export type ProvenanceMode = 'ai_refined' | 'local_refined';
 
+export type RefinementOutcomeKind =
+  | 'refined'
+  | 'already_clear'
+  | 'unable_to_refine'
+  | 'missing_information'
+  | 'contradictory';
+
+export interface ProviderTokenTelemetry {
+  originalPromptEstimatedTokens: number;
+  refinedPromptEstimatedTokens: number;
+  providerInputTokens: number | null;
+  providerOutputTokens: number | null;
+  providerInputSource: 'provider_reported' | 'estimated' | 'none';
+  providerOutputSource: 'provider_reported' | 'estimated' | 'none';
+  estimatedQuotaUnits?: number | null;
+  estimatedQuotaUnitLabel?: string;
+  quotaSource?: 'estimated_from_tokens' | 'estimated_conservative' | 'none';
+}
+
 export interface ContextBreakdown {
   alreadyProvided: string[];
   requiredMissing: string[];
@@ -45,6 +64,8 @@ export interface IntentAnalysisResult {
   refinementDepthCode: 'A' | 'B' | 'C' | 'D' | 'E';
   refinementDepthReason: string;
   isUncertain: boolean;
+  contradictions?: string[];
+  outcomeKind?: RefinementOutcomeKind;
   detectionMethod: 'deterministic_knowledge_heuristic' | 'user_override';
   knowledgeBaseVersion: string;
 }
@@ -102,6 +123,8 @@ export interface LocalRefinementResult {
   refinementDepthReason?: string;
   knowledgeBaseVersion?: string;
   isNoChange?: boolean;
+  isContradictory?: boolean;
+  outcomeKind?: RefinementOutcomeKind;
   clarificationQuestions?: string[];
   contextBreakdown?: ContextBreakdown;
   detectionMethod?: 'deterministic_knowledge_heuristic' | 'user_override';
@@ -155,6 +178,13 @@ export interface PromptIntelligenceResult {
   refinementDepthReason?: string;
   knowledgeBaseVersion?: string;
   isNoChange?: boolean;
+  isContradictory?: boolean;
+  outcomeKind?: RefinementOutcomeKind;
+  refinementProvider?: string;
+  refinementModel?: string;
+  fallbackUsed?: boolean;
+  fallbackReason?: string;
+  tokenTelemetry?: ProviderTokenTelemetry;
   clarificationQuestions?: string[];
   contextBreakdown?: ContextBreakdown;
   detectionMethod?: 'deterministic_knowledge_heuristic' | 'user_override';

@@ -474,18 +474,20 @@ export default function App() {
     if (!firebaseUser?.uid || authStatus !== 'authenticated' || !resolvedTopBarProvider.canCallExternal) {
       return null;
     }
+    const providers = resolvedTopBarProvider.authorizedProviders;
     return {
       accountId: firebaseUser.uid,
-      provider: managedAiSummary?.isGroqManagedProvider === false ? 'disabled' : 'groq',
+      provider: providers.length > 0 ? providers.join('+') : 'none',
       model: resolvedTopBarProvider.resolvedModel || 'auto',
       dataScope: EXTERNAL_REFINEMENT_SCOPE,
+      authorizedProviders: providers,
     };
   }, [
     firebaseUser?.uid,
     authStatus,
     resolvedTopBarProvider.canCallExternal,
     resolvedTopBarProvider.resolvedModel,
-    managedAiSummary?.isGroqManagedProvider,
+    resolvedTopBarProvider.authorizedProviders,
   ]);
 
   // Automatically clear stale consent if account, provider, model, or data scope changes
@@ -554,9 +556,8 @@ export default function App() {
           activeProjectId={activeProjectId}
           onSelectProject={setActiveProjectId}
           activeProviderLabel={
-            resolvedTopBarProvider.state === 'Provider available' &&
-            (resolvedTopBarProvider.resolvedModel || managedAiSummary?.configuredModel)
-              ? `Groq · ${resolvedTopBarProvider.resolvedModel || managedAiSummary?.configuredModel}`
+            resolvedTopBarProvider.state === 'Provider available' && resolvedTopBarProvider.activeProviderLabel
+              ? resolvedTopBarProvider.activeProviderLabel
               : resolvedTopBarProvider.state
           }
           activeProviderState={resolvedTopBarProvider.state}

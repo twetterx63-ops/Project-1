@@ -145,17 +145,17 @@ export function isGroqTextModelEligible(
   };
 }
 
-export function getManagedAiConfig(): ManagedAiConfig {
-  const managedAiProvider = (process.env['MANAGED_AI_PROVIDER'] ?? 'groq').trim().toLowerCase() || 'groq';
+export function getManagedAiConfig(env: NodeJS.ProcessEnv = process.env): ManagedAiConfig {
+  const managedAiProvider = (env['MANAGED_AI_PROVIDER'] ?? 'groq').trim().toLowerCase() || 'groq';
   const isGroqManagedProvider = managedAiProvider === 'groq';
-  const groqApiKey = (process.env['GROQ_API_KEY'] ?? '').trim();
-  const groqConfiguredModel = (process.env['GROQ_MODEL'] ?? '').trim();
-  const allowlistIsExplicit = Boolean((process.env['GROQ_ALLOWED_MODELS'] ?? '').trim());
-  const isProduction = process.env['NODE_ENV'] === 'production';
-  const byokEnabled = process.env['ENABLE_BYOK'] === 'true';
-  const ollamaEnabled = !isProduction && process.env['ENABLE_LOCAL_OLLAMA'] === 'true';
+  const groqApiKey = (env['GROQ_API_KEY'] ?? '').trim();
+  const groqConfiguredModel = (env['GROQ_MODEL'] ?? '').trim();
+  const allowlistIsExplicit = Boolean((env['GROQ_ALLOWED_MODELS'] ?? '').trim());
+  const isProduction = env['NODE_ENV'] === 'production';
+  const byokEnabled = env['ENABLE_BYOK'] === 'true';
+  const ollamaEnabled = !isProduction && env['ENABLE_LOCAL_OLLAMA'] === 'true';
 
-  const baseAllowlist = parseGroqAllowlist();
+  const baseAllowlist = parseGroqAllowlist(env['GROQ_ALLOWED_MODELS']);
   const groqAllowlist =
     !allowlistIsExplicit && groqConfiguredModel && isGroqTextModelEligible(groqConfiguredModel, { allowlist: baseAllowlist, primaryModel: groqConfiguredModel }).ok
       ? Array.from(new Set([groqConfiguredModel, ...baseAllowlist]))

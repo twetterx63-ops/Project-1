@@ -112,6 +112,13 @@ import {
   type DiscoveredManagedModel,
 } from './src/server/managedAi.ts';
 import { getProviderReadinessService } from './src/server/providerReadiness.ts';
+import {
+  getMultiProviderConfig,
+  getSafeMultiProviderSummary,
+} from './src/server/ai/providerRegistry.ts';
+import { defaultHealthTracker } from './src/server/ai/providerHealth.ts';
+import { defaultQuotaManager } from './src/server/ai/quotaManager.ts';
+import { routeManagedRefinement } from './src/server/ai/providerRouter.ts';
 import { PLAN_ENTITLEMENTS } from './src/server/seedData.ts';
 
 dotenv.config();
@@ -1753,7 +1760,17 @@ async function buildManagedAiStatusPayload(userId: number) {
     providerRateLimitedUntil: usage.daily.rateLimitedUntil,
   });
 
-  return {
+    const mpCfg = getMultiProviderConfig();
+    const cfHealth = defaultHealthTracker.getProviderHealth('cloudflare', mpCfg, defaultQuotaManager, {
+      userMonthlyRemaining: monthlyRemaining,
+    });
+    const groqHealth = defaultHealthTracker.getProviderHealth('groq', mpCfg, defaultQuotaManager, {
+      userMonthlyRemaining: monthlyRemaining,
+    });
+    const cfQuota = defaultQuotaManager.getSnapshot('cloudflare');
+    const groqQuota = defaultQuotaManager.getSnapshot('groq');
+
+    return {
     provider: 'groq' as const,
     managedAiProvider: cfg.managedAiProvider,
     isGroqManagedProvider: cfg.isGroqManagedProvider,
@@ -1761,7 +1778,7 @@ async function buildManagedAiStatusPayload(userId: number) {
     singleModelMode: cfg.singleModelMode,
     allowlistIsExplicit: cfg.allowlistIsExplicit,
     billingLabel: 'Free-tier development access (no paid billing)',
-    configured: cfg.groqConfigured,
+    configured: cfg.groqConfigured || (mpCfg.cloudflare.enabled && mpCfg.cloudflare.configured),
     status: readiness.status,
     configuredModel: readiness.resolvedModel,
     resolvedModel: readiness.resolvedModel,
@@ -1784,6 +1801,23 @@ async function buildManagedAiStatusPayload(userId: number) {
       lastInferenceError: readiness.lastInferenceError,
       lastInferenceVerifiedAt: readiness.lastInferenceVerifiedAt,
       primaryModelIssue: readiness.primaryModelIssue,
+    },
+    multiProvider: {
+      summary: getSafeMultiProviderSummary(mpCfg),
+      providers: {
+        cloudflare: {
+          health: cfHealth,
+          quota: cfQuota,
+        },
+        groq: {
+          health: groqHealth,
+          quota: groqQuota,
+        },
+      },
+      resetAtUtc: getNextUtcDayResetIso(),
+      primaryProvider: 'cloudflare' as const,
+      secondaryProvider: 'groq' as const,
+      finalFallback: 'local' as const,
     },
     configSummary: getStartupConfigSummary(cfg),
     allowlist: cfg.groqAllowlist,
@@ -1946,14 +1980,21 @@ app.post('/api/managed-ai/discover-models', aiLimiter, requireAuth, async (req: 
 const promptStudioRefineSchema = z.object({
   mode: z.enum(['managed', 'byok', 'ollama']).default('managed'),
   prompt: z.string().trim().min(3, 'Enter at least 3 characters to improve.').max(8000),
-  refinementProvider: z.enum(['openai', 'anthropic', 'gemini', 'groq', 'ollama']),
+  refinementProvider: z.enum(['openai', 'anthropic', 'gemini', 'groq', 'cloudflare', 'auto', 'ollama']),
   refinementModel: z.string().trim().max(160).default('auto'),
   targetMode: z.enum(['verified_model', 'profile']).default('verified_model'),
   targetProvider: z.enum(['openai', 'anthropic', 'gemini', 'generic']),
   targetModel: z.string().trim().min(1).max(160),
   action: z.enum(PROMPT_ACTIONS).default('improve'),
   style: z.enum(PROMPT_STYLES).default('simple'),
+  preference: z.enum(['auto', 'local_only', 'ai_only']).default('auto'),
   aiConsent: z.boolean(),
+  consentProviders: z
+    .object({
+      cloudflare: z.boolean().optional(),
+      groq: z.boolean().optional(),
+    })
+    .optional(),
   idempotencyKey: z.string().trim().min(8).max(120).optional(),
 });
 
@@ -2068,188 +2109,201 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
     const promptPreview = redactPromptPreview(prompt).slice(0, 180);
 
     // -----------------------------------------------------------------
-    // MODE A: POLICYGUARD MANAGED FREE-TIER (GROQ ONLY, ZERO FALLBACK)
+    // MODE A: STAGE 2A.5 MULTI-PROVIDER MANAGED FREE-TIER
+    //   Primary: Cloudflare Workers AI (@cf/google/gemma-4-26b-a4b-it)
+    //   Secondary: Groq (configured GROQ_MODEL)
+    //   Final fallback: deterministic local refinement
     // -----------------------------------------------------------------
     if (mode === 'managed') {
+      const { preference, consentProviders } = parsed.data;
       const cfg = getManagedAiConfig();
-      if (!cfg.isGroqManagedProvider) {
-        res.status(503).json({
-          error: `Managed AI is restricted to MANAGED_AI_PROVIDER=groq (current: "${cfg.managedAiProvider}"). No Gemini or BYOK fallback is enabled.`,
-        });
-        return;
-      }
-      if (!cfg.groqConfigured) {
-        res.status(503).json({
-          error:
-            'Managed AI (Groq free tier) is not configured yet. Set GROQ_API_KEY in server secrets or use Manual Prompt Builder.',
-        });
-        return;
-      }
 
-      // Resolve model centrally via ProviderReadinessService (single-flight + cached + allowlisted).
-      // Refresh expired discovery cache even when a previously resolved model string was supplied.
-      // Never switches models automatically when GROQ_MODEL is explicitly set.
-      let effectiveGroqModel = refinementModel === 'auto' ? '' : refinementModel;
-      const shouldRefreshCache = providerReadiness.needsDiscoveryRefresh(cfg);
-      const initialResolution = providerReadiness.resolveModel(cfg);
+      // CRITICAL CONSENT BOUNDARY:
+      // Legacy callers sending { refinementProvider: 'groq', aiConsent: true }
+      // without explicit consentProviders MUST ONLY authorize Groq — NEVER Cloudflare!
+      const cloudflareConsented = consentProviders
+        ? Boolean(consentProviders.cloudflare)
+        : refinementProvider === 'cloudflare' && aiConsent === true;
+      const groqConsented = consentProviders
+        ? Boolean(consentProviders.groq)
+        : refinementProvider === 'groq' && aiConsent === true;
 
-      if ((!effectiveGroqModel && !initialResolution.resolvedModel && !initialResolution.primaryModelIssue) || shouldRefreshCache) {
-        const discovered = await providerReadiness.ensureModelsDiscovered(cfg);
-        if (discovered.rateLimit && !discovered.fromCache && !discovered.cooldownSkipped) {
-          await recordGroqRateLimitSnapshot({
-            dayKey: currentUtcDayKey(),
-            rateLimited: discovered.error?.code === 'rate_limited',
-            rateLimit: discovered.rateLimit,
-          }).catch(() => {});
-        }
-        if (discovered.error?.code === 'rate_limited' && !cfg.groqConfiguredModel) {
-          res.status(429).json({
-            error: discovered.error.message,
-            stopped: true,
-            rateLimit: discovered.rateLimit,
-          });
-          return;
-        }
-      }
-
-      if (!effectiveGroqModel) {
-        const resolution = providerReadiness.resolveModel(cfg);
-        effectiveGroqModel = resolution.resolvedModel;
-        if (!effectiveGroqModel) {
-          res.status(503).json({
-            error:
-              resolution.primaryModelIssue ||
-              'No eligible Groq model could be resolved yet. Use local refinement or check Developer Information in Settings.',
-          });
-          return;
-        }
-      }
-
-      // Strict single primary model mode: never switch to another Groq model automatically or via request override
-      if (cfg.groqConfiguredModel && effectiveGroqModel !== cfg.groqConfiguredModel) {
+      if (!cloudflareConsented && !groqConsented && preference !== 'local_only') {
         res.status(400).json({
-          error: `Single primary model mode is active (${cfg.groqConfiguredModel}). Automatic or alternate model switching is disabled.`,
+          error: 'Explicit per-provider consent is required before sending your prompt to Cloudflare Workers AI or Groq.',
         });
         return;
       }
 
-      const eligibility = isGroqTextModelEligible(effectiveGroqModel, {
-        allowlist: cfg.groqAllowlist,
-        allowlistIsExplicit: cfg.allowlistIsExplicit,
-        primaryModel: cfg.groqConfiguredModel || undefined,
+      const requestAbort = new AbortController();
+      req.on('close', () => {
+        if (!res.writableEnded) {
+          requestAbort.abort();
+        }
       });
-      if (!eligibility.ok) {
-        res.status(400).json({
-          error: eligibility.reason || `Model "${effectiveGroqModel}" is not eligible for Groq free-tier Prompt Studio.`,
-        });
-        return;
-      }
-
-      const cachedEntry = providerReadiness.getCachedModels();
-      if (
-        cachedEntry &&
-        cachedEntry.fresh &&
-        cachedEntry.models.length > 0 &&
-        !cachedEntry.models.some((m) => m.id === effectiveGroqModel)
-      ) {
-        res.status(400).json({
-          error: `Model "${effectiveGroqModel}" was not found in the active Groq model list. Check Developer Information in Settings.`,
-        });
-        return;
-      }
-
-      const estPromptTokens = estimateTokens(prompt);
-      if (estPromptTokens > cfg.maxInputTokens) {
-        res.status(400).json({
-          error: `Prompt exceeds the free-tier input limit (~${estPromptTokens} estimated tokens vs ${cfg.maxInputTokens} max). Shorten the prompt or use Manual Prompt Builder.`,
-        });
-        return;
-      }
-
-      const estTotalTokens = estimateTokens(systemInstruction) + estimateTokens(userInput) + cfg.maxOutputTokens;
-      const limiterCheck = sharedGroqLimiter.checkAndReserve({
-        userId: String(ctx.user.id),
-        estimatedTokens: estTotalTokens,
-        globalRpm: cfg.globalRpm,
-        globalTpm: cfg.globalTpm,
-        perUserRpm: cfg.perUserRpm,
-      });
-      if (!limiterCheck.ok) {
-        res.status(429).json({
-          error: limiterCheck.message,
-          stopped: true,
-          retryAfterSeconds: limiterCheck.retryAfterSeconds,
-        });
-        return;
-      }
 
       managedUserId = ctx.user.id;
       managedPeriodKey = currentUtcPeriodKey();
       managedDayKey = currentUtcDayKey();
 
-      const reservation = await reserveManagedAiSlot({
-        userId: managedUserId,
-        periodKey: managedPeriodKey,
-        dayKey: managedDayKey,
-        provider: 'groq',
-        model: effectiveGroqModel,
-        devMonthlyLimit: cfg.devMonthlyLimit,
-        globalDailyRequestCap: cfg.globalDailyRequestCap,
-      });
+      const routerRes = await routeManagedRefinement(
+        {
+          prompt,
+          systemInstruction,
+          userInput,
+          preference,
+          consent: {
+            cloudflare: cloudflareConsented,
+            groq: groqConsented,
+            isStillAuthorized: () => !requestAbort.signal.aborted,
+          },
+          userId: String(ctx.user.id),
+          targetProfileId: targetProvider,
+          strategyOverride: action,
+          signal: requestAbort.signal,
+          checkAndReserveUserAllowance: async (prov, mod) => {
+            const reservation = await reserveManagedAiSlot({
+              userId: managedUserId,
+              periodKey: managedPeriodKey,
+              dayKey: managedDayKey,
+              provider: prov,
+              model: mod,
+              devMonthlyLimit: cfg.devMonthlyLimit,
+              globalDailyRequestCap: cfg.globalDailyRequestCap,
+            });
+            if (!reservation.ok) {
+              if (reservation.reason === 'provider_rate_limited') {
+                return {
+                  ok: false as const,
+                  reason: 'provider_rate_limited' as const,
+                  message: `Usage limit reached — further requests are paused (${reservation.retryAfterSeconds ?? 60}s cooldown remaining).`,
+                  retryAfterSeconds: reservation.retryAfterSeconds,
+                };
+              }
+              if (reservation.reason === 'daily_cap_reached') {
+                return {
+                  ok: false as const,
+                  reason: 'daily_cap_reached' as const,
+                  message: `Shared daily free-tier limit reached (${cfg.globalDailyRequestCap}/day). Further requests stop until ${getNextUtcDayResetIso()}.`,
+                  resetAt: getNextUtcDayResetIso(),
+                };
+              }
+              return {
+                ok: false as const,
+                reason: 'monthly_quota_reached' as const,
+                message: `Your monthly development allowance is exhausted (${cfg.devMonthlyLimit}/month per user). Further requests stop until ${getNextUtcMonthResetIso()}.`,
+                resetAt: getNextUtcMonthResetIso(),
+              };
+            }
+            managedReserved = true;
+            return { ok: true as const, reserveHandle: { reserved: true } };
+          },
+          commitUserAllowance: async (_handle, prov, mod, inTok, outTok, rl) => {
+            if (!managedReserved) return;
+            await commitManagedAiSlot({
+              userId: managedUserId,
+              periodKey: managedPeriodKey,
+              dayKey: managedDayKey,
+              provider: prov,
+              model: mod,
+              inputTokens: inTok,
+              outputTokens: outTok,
+              rateLimit: rl,
+            });
+            managedReserved = false;
+          },
+          releaseUserAllowance: async (_handle, opts) => {
+            if (!managedReserved) return;
+            await releaseManagedAiSlot({
+              userId: managedUserId,
+              periodKey: managedPeriodKey,
+              dayKey: managedDayKey,
+              rateLimited: opts?.rateLimited,
+              rateLimit: opts?.rateLimit,
+            }).catch(() => {});
+            managedReserved = false;
+          },
+        },
+        {
+          resolveGroqModel: async (mpCfg) => {
+            const shouldRefresh = providerReadiness.needsDiscoveryRefresh(mpCfg.groq);
+            const initial = providerReadiness.resolveModel(mpCfg.groq);
+            if ((!initial.resolvedModel && !initial.primaryModelIssue) || shouldRefresh) {
+              const discovered = await providerReadiness.ensureModelsDiscovered(mpCfg.groq);
+              if (discovered.rateLimit && !discovered.fromCache && !discovered.cooldownSkipped) {
+                await recordGroqRateLimitSnapshot({
+                  dayKey: currentUtcDayKey(),
+                  rateLimited: discovered.error?.code === 'rate_limited',
+                  rateLimit: discovered.rateLimit,
+                }).catch(() => {});
+              }
+            }
+            return providerReadiness.resolveModel(mpCfg.groq).resolvedModel;
+          },
+        }
+      );
 
-      if (!reservation.ok) {
-        if (reservation.reason === 'provider_rate_limited') {
-          res.status(429).json({
-            error: `Groq usage limit reached — further requests are paused (${reservation.retryAfterSeconds ?? 60}s cooldown remaining). Use local refinement instead.`,
-            stopped: true,
-            retryAfterSeconds: reservation.retryAfterSeconds,
-          });
-          return;
+      if (routerRes.outcome === 'cancelled') {
+        if (!res.headersSent) {
+          res.status(499).json({ error: routerRes.message, stopped: true });
         }
-        if (reservation.reason === 'daily_cap_reached') {
-          res.status(429).json({
-            error: `Shared daily free-tier limit reached (${cfg.globalDailyRequestCap}/day). Further requests are stopped until ${getNextUtcDayResetIso()}. Use local refinement instead.`,
-            stopped: true,
-            resetAt: getNextUtcDayResetIso(),
-          });
-          return;
-        }
-        res.status(429).json({
-          error: `Your monthly development allowance is exhausted (${cfg.devMonthlyLimit}/month per user across all workspaces). Further requests are stopped until ${getNextUtcMonthResetIso()}. Use local refinement instead.`,
-          stopped: true,
-          resetAt: getNextUtcMonthResetIso(),
+        return;
+      }
+
+      if (routerRes.outcome !== 'success') {
+        res.status(routerRes.statusCode).json({
+          error: routerRes.message,
+          stopped: routerRes.stopped,
+          errorKind: routerRes.errorKind,
+          resetAt: routerRes.resetAt,
+          retryAfterSeconds: routerRes.retryAfterSeconds,
+          attempts: routerRes.attempts,
         });
         return;
       }
-      managedReserved = true;
 
-      const groqRes = await refineWithGroq({
-        apiKey: cfg.groqApiKey,
-        model: effectiveGroqModel,
-        allowlist: cfg.groqAllowlist,
-        allowlistIsExplicit: cfg.allowlistIsExplicit,
-        primaryModel: cfg.groqConfiguredModel || undefined,
-        systemInstruction,
-        userInput,
-        maxOutputTokens: cfg.maxOutputTokens,
-      });
-      providerReadiness.markInferenceSuccess();
-
-      const inTok = groqRes.inputTokens ?? estPromptTokens;
-      const outTok = groqRes.outputTokens ?? estimateTokens(groqRes.data.improvedPrompt);
-      sharedGroqLimiter.reconcileTokens(limiterCheck.reserveId, limiterCheck.reservedTokens, inTok + outTok);
-
-      await commitManagedAiSlot({
-        userId: managedUserId,
-        periodKey: managedPeriodKey,
-        dayKey: managedDayKey,
-        provider: 'groq',
-        model: groqRes.model,
-        inputTokens: inTok,
-        outputTokens: outTok,
-        rateLimit: groqRes.rateLimit,
-      });
-      managedReserved = false;
+      // Only persist DB history rows & audit logs when an external AI model actually ran
+      // (avoid polluting history with local fallback/contradiction stops).
+      if (routerRes.provider === 'local') {
+        res.status(200).json({
+          idempotentReplay: false,
+          refinementMode: 'managed',
+          billingSource: routerRes.billingSource,
+          targetMode,
+          refinementProvider: 'local',
+          refinementModel: routerRes.model,
+          targetProvider,
+          targetModel,
+          actionType: action,
+          style,
+          improvedPrompt: routerRes.improvedPrompt,
+          explanation: routerRes.explanation,
+          keyChanges: routerRes.keyChanges,
+          targetedAspects: routerRes.targetedAspects,
+          fallbackUsed: routerRes.fallbackUsed,
+          fallbackReason: routerRes.fallbackReason,
+          contradictory: Boolean(routerRes.isContradictory),
+          isNoChange: Boolean(routerRes.isNoChange),
+          outcomeKind: routerRes.outcomeKind,
+          clarificationQuestions: routerRes.clarificationQuestions,
+          inputTokens: null,
+          outputTokens: null,
+          inputTokensSource: 'none',
+          outputTokensSource: 'none',
+          estimatedQuotaUnits: 0,
+          estimatedQuotaUnitLabel: 'none',
+          quotaSource: 'none',
+          estimatedCostInr: 0,
+          promptStored: false,
+          attempts: routerRes.attempts,
+          detectedTasks: guided.detectedTasks,
+          refinementDepth: guided.refinementDepth,
+          knowledgeBaseVersion: guided.knowledgeBaseVersion,
+          detectionMethod: guided.detectionMethod,
+          createdAt: new Date().toISOString(),
+        });
+        return;
+      }
 
       const [inserted] = await db
         .insert(promptStudioHistory)
@@ -2258,23 +2312,23 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
           userId: ctx.user.id,
           idempotencyKey: idempotencyKey ?? null,
           refinementMode: 'managed',
-          billingSource: 'free_tier_groq',
+          billingSource: routerRes.billingSource,
           targetMode,
-          refinementProvider: 'groq',
-          refinementModel: groqRes.model,
+          refinementProvider: routerRes.provider,
+          refinementModel: routerRes.model,
           targetProvider,
           targetModel,
           actionType: action,
           style,
           originalPrompt: storePrompt ? prompt : '',
-          improvedPrompt: storePrompt ? groqRes.data.improvedPrompt : '',
+          improvedPrompt: storePrompt ? routerRes.improvedPrompt : '',
           promptStored: storePrompt,
           promptPreview,
-          explanation: storePrompt ? groqRes.data.explanation : '',
-          keyChangesJson: storePrompt ? JSON.stringify(groqRes.data.keyChanges) : '[]',
-          targetedAspectsJson: JSON.stringify(groqRes.data.targetedAspects),
-          inputTokens: groqRes.inputTokens,
-          outputTokens: groqRes.outputTokens,
+          explanation: storePrompt ? routerRes.explanation : '',
+          keyChangesJson: storePrompt ? JSON.stringify(routerRes.keyChanges) : '[]',
+          targetedAspectsJson: JSON.stringify(routerRes.targetedAspects),
+          inputTokens: routerRes.tokenAccounting.providerInputTokens,
+          outputTokens: routerRes.tokenAccounting.providerOutputTokens,
           estimatedCostInr: 0,
           aiConsentUsed: true,
         })
@@ -2284,10 +2338,10 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
         workspaceId: ctx.workspace.id,
         userId: ctx.user.id,
         actorLabel: ctx.user.displayName || ctx.user.email,
-        provider: 'groq',
+        provider: routerRes.provider,
         activityType: 'policy_assessment',
         severity: 'Low',
-        summary: `Refined prompt via Groq free-tier (${groqRes.model}) targeting ${targetProvider}`,
+        summary: `Refined prompt via ${routerRes.provider} (${routerRes.model})${routerRes.fallbackUsed ? ' [fallback]' : ''} targeting ${targetProvider}`,
         decision: 'Allowed',
       });
 
@@ -2295,23 +2349,31 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
         idempotentReplay: false,
         historyId: inserted.id,
         refinementMode: 'managed',
-        billingSource: 'free_tier_groq',
+        billingSource: routerRes.billingSource,
         targetMode,
-        refinementProvider: 'groq',
-        refinementModel: groqRes.model,
+        refinementProvider: routerRes.provider,
+        refinementModel: routerRes.model,
         targetProvider,
         targetModel,
         actionType: action,
         style,
-        improvedPrompt: groqRes.data.improvedPrompt,
-        explanation: groqRes.data.explanation,
-        keyChanges: groqRes.data.keyChanges,
-        targetedAspects: groqRes.data.targetedAspects,
-        inputTokens: groqRes.inputTokens,
-        outputTokens: groqRes.outputTokens,
+        improvedPrompt: routerRes.improvedPrompt,
+        explanation: routerRes.explanation,
+        keyChanges: routerRes.keyChanges,
+        targetedAspects: routerRes.targetedAspects,
+        fallbackUsed: routerRes.fallbackUsed,
+        fallbackReason: routerRes.fallbackReason,
+        inputTokens: routerRes.tokenAccounting.providerInputTokens,
+        outputTokens: routerRes.tokenAccounting.providerOutputTokens,
+        inputTokensSource: routerRes.tokenAccounting.providerInputSource,
+        outputTokensSource: routerRes.tokenAccounting.providerOutputSource,
+        estimatedQuotaUnits: routerRes.tokenAccounting.estimatedQuotaUnits,
+        estimatedQuotaUnitLabel: routerRes.tokenAccounting.estimatedQuotaUnitLabel,
+        quotaSource: routerRes.tokenAccounting.quotaSource,
         estimatedCostInr: 0,
         promptStored: storePrompt,
-        rateLimit: groqRes.rateLimit,
+        rateLimit: routerRes.rateLimit,
+        attempts: routerRes.attempts,
         detectedTasks: guided.detectedTasks,
         refinementDepth: guided.refinementDepth,
         knowledgeBaseVersion: guided.knowledgeBaseVersion,
@@ -2735,7 +2797,7 @@ async function startServer() {
   app.listen(port, '0.0.0.0', () => {
     logStructured('info', 'server_started', { port, mode: isProd ? 'production' : 'development' });
     // Non-blocking startup config summary (strictly non-secret booleans and active defaults)
-    logStructured('info', 'ai_provider_config_summary', getStartupConfigSummary());
+    logStructured('info', 'ai_provider_config_summary', getSafeMultiProviderSummary());
 
     // Independent multi-tenant prompt retention sweeper (runs regardless of page visits)
     const runRetentionSweep = async () => {

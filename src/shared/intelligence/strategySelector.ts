@@ -108,7 +108,7 @@ export function selectRefinementStrategy(
 }
 
 const HONEST_RECOMMENDATION_NOTE =
-  'Based on general platform prompting guidance (not verified live pricing, subscription limits, benchmarks, or guaranteed savings).';
+  'Heuristic platform suggestion based on general prompting profiles — not a verified model benchmark, cost-saving claim, or live subscription availability check.';
 
 /**
  * Returns an honest, transparent task-based destination recommendation using

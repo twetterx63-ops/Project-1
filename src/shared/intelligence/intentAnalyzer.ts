@@ -43,10 +43,10 @@ const EXTRA_TASK_REGEXES: Partial<Record<TaskCategoryId, { en: RegExp[]; ta: Reg
   },
   coding_debugging: {
     en: [
-      /\b(react|node\.js|express|typescript|javascript|python|sqlite|postgresql|useeffect|middleware|webhook|pull request|unit test|git|http status|sql|join|rate[-\s]?limit|migration|vite|api key|cli tool|platform|standard library|streaming|login error|web app|mobile app|application|database|no coding experience)\b/i,
-      /\bbuild\s+(?:a|an)\s+[^.]{0,40}\bapp\b/i,
+      /\b(react|node\.js|express|typescript|javascript|python|bash|shell|powershell|sqlite|postgresql|useeffect|middleware|webhook|pull request|unit test|git|http status|sql|join|rate[-\s]?limit|migration|vite|api key|cli tool|platform|standard library|streaming|login error|web app|mobile app|application|database|no coding experience|script|dependencies)\b/i,
+      /\bbuild\s+(?:a|an)\s+[^.]{0,60}\bapp\b/i,
     ],
-    ta: [/நிரல்/, /குறியீடு/, /பிழை/, /டீபக்/, /application-ல்/i, /error வருகிறது/i],
+    ta: [/நிரல்/, /குறியீடு/, /பிழை/, /டீபக்/, /செயலி/, /செயலியை/, /application-ல்/i, /error வருகிறது/i],
   },
   research_fact_verification: {
     en: [/\b(fact[-\s]?check|primary sources?|whether it is true|confirmed facts|history of|verify)\b/i],
@@ -69,7 +69,7 @@ const EXTRA_TASK_REGEXES: Partial<Record<TaskCategoryId, { en: RegExp[]; ta: Reg
     ta: [/தரவு/, /அட்டவணை/, /புள்ளிவிவரம்/, /பகுப்பாய்வு/, /ஆவணம்/],
   },
   business_strategy: {
-    en: [/\b(mvp launch|freemium|pricing|startup|solo developer|monetization|risks of launching|hosting options|zero budget|no budget|personal finance)\b/i],
+    en: [/\b(mvp launch|freemium|pricing|startup|solo developer|monetization|risks of launching|hosting options|zero budget|no budget|personal finance|ecommerce|e-commerce)\b/i],
     ta: [/வணிகம்/, /சந்தை/, /பட்ஜெட்/, /startup/i],
   },
   planning: {
@@ -111,9 +111,9 @@ function extractConstraintAndRequirementItems(prompt: string): {
     arr.push(clean);
   };
 
-  // Explicit length limits (digits AND word numbers like "three bullet points")
+  // Explicit length limits (digits, word numbers, and Tamil word/sentence limits)
   const lengthMatches = prompt.match(
-    /(?:in\s+exactly|under|at most|max(?:imum)?|exactly|limit to|in)\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s*(?:bullet\s+points?|words?|sentences?|bullets?|lines?|paragraphs?|points?|minutes?|questions?|names?|risks?|options?)|\d+[-\s]?(?:line|sentence|word|day|week|minute)\b|one sentence|two sentences|three sections|short|brief|concise|சுருக்கமாக|முக்கியமான\s*\d+\s*புள்ளிகளாக|\d+\s*sentences?\s*max/gi
+    /(?:in\s+exactly|under|at most|max(?:imum)?|exactly|limit to|in)\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s*(?:bullet\s+points?|words?|sentences?|bullets?|lines?|paragraphs?|points?|minutes?|questions?|names?|risks?|options?)|\d+[-\s]?(?:line|sentence|word|day|week|minute)\b|one sentence|two sentences|three sections|short|brief|concise|சுருக்கமாக|முக்கியமான\s*\d+\s*புள்ளிகளாக|\d+\s*வார்த்தைகளுக்குள்|\d+\s*வார்த்தைகளில்|(?:ஒரு|இரண்டு|மூன்று|நான்கு|ஐந்து|\d+)\s*வாக்கியங்களில்|\d+\s*sentences?\s*max/gi
   );
   if (lengthMatches) {
     for (const m of lengthMatches) pushUnique(constraints, m);
@@ -121,7 +121,7 @@ function extractConstraintAndRequirementItems(prompt: string): {
 
   // Budget, skill, and exclusion constraints (prefer fuller phrase over substring)
   const budgetExclusions = prompt.match(
-    /(?:strict\s+)?₹\s*[\d,]+(?:\s*(?:total|budget|per person|incremental budget))?|under\s+₹\s*[\d,]+(?:\s*total(?:\s*per person)?)?|(?:a\s+)?zero[-\s]?(?:budget|latency|cost|downtime|third[-\s]?party services)|no paid (?:ads|tools|upgrades?)|no coding experience|without changing\s+the\s+[a-z][a-z0-9\s-]{1,24}|without (?:redis|cloud sync|external dependencies|paid|changing|losing|claiming)|do not (?:add|include|expose|claim|use)|don't\s+[a-z\s]{2,28}|avoid\s+[a-z\s]{2,28}|using only (?:the )?[a-z\s]{3,24}|[A-Za-z][A-Za-z0-9._-]*-ஐ மாற்ற வேண்டாம்|paid tools வேண்டாம்|extra packages? எதுவும் install பண்ணாமல்|உள் பெயர்களைச் சேர்க்க வேண்டாம்|வெளிப்படுத்த வேண்டாம்/gi
+    /(?:strict\s+)?₹\s*[\d,]+(?:\s*(?:total|budget|per person|incremental budget))?|under\s+₹\s*[\d,]+(?:\s*total(?:\s*per person)?)?|(?:a\s+)?zero[-\s]?(?:budget|latency|cost|downtime|third[-\s]?party services)|no paid (?:ads|tools|upgrades?)|no coding experience|\bfree\b(?=\s+[a-z][a-z\s-]{2,35}\bapp\b)|without adding\s+(?:any\s+)?[a-z][a-z0-9\s-]{1,28}|without changing\s+the\s+[a-z][a-z0-9\s-]{1,24}|without (?:redis|cloud sync|external dependencies|paid|changing|losing|claiming)|do not (?:add|include|expose|claim|use)|don't\s+[a-z\s]{2,28}|avoid\s+[a-z\s]{2,28}|using only (?:the )?[a-z\s]{3,24}|பட்ஜெட் இல்லை|[A-Za-z][A-Za-z0-9._-]*-ஐ மாற்ற வேண்டாம்|paid tools வேண்டாம்|extra packages? எதுவும் install பண்ணாமல்|உள் பெயர்களைச் சேர்க்க வேண்டாம்|வெளிப்படுத்த வேண்டாம்|[\u0B80-\u0BFF]+\s+வேண்டாம்/gi
   );
   if (budgetExclusions) {
     for (const m of budgetExclusions) pushUnique(constraints, m);
@@ -137,7 +137,7 @@ function extractConstraintAndRequirementItems(prompt: string): {
 
   // Explicit language directives
   const langDirectives = prompt.match(
-    /(?:in|to|into)\s+(?:natural\s+|formal\s+|simple\s+)?(?:tamil|english|french|spanish|hindi|german|tamil\s*\+\s*english)|தமிழில்|தமிழ்|english-லயே வைத்திரு|natural,\s*formal\s*tamil/gi
+    /(?:in|to|into)\s+(?:natural\s+|formal\s+|simple\s+)?(?:tamil|english|french|spanish|hindi|german|tamil\s*\+\s*english)|தமிழில்|ஆங்கிலத்தில்|english-லயே வைத்திரு|natural,\s*formal\s*tamil/gi
   );
   if (langDirectives) {
     for (const m of langDirectives) pushUnique(requirements, `Language: ${m}`);
@@ -145,7 +145,7 @@ function extractConstraintAndRequirementItems(prompt: string): {
 
   // Explicit audience or level
   const audienceMatch = prompt.match(
-    /(?:for|to)\s+(?:a |an )?(?:complete beginner|beginner|\d+-year-old|indian users|solo developer|student portfolio|small personal portfolio|single-user local desktop app|individual students|curious beginner|kids|children|3 people|\d+-person)|(?:i am |i'm )?new to\s+[a-z][a-z0-9.+#\s-]{1,20}|8-ஆம் வகுப்பு மாணவருக்கு|ஆரம்பநிலையாளருக்கு|குழந்தைகளுக்கு|குழந்தைகளுக்கான|beginner solo developer/gi
+    /(?:for|to)\s+(?:a |an )?(?:complete beginner|beginner|\d+-year-old|indian users|rural farmers|farmers|students|solo developer|student portfolio|small personal portfolio|single-user local desktop app|individual students|curious beginner|kids|children|3 people|\d+-person)|(?:i am |i'm )?new to\s+[a-z][a-z0-9.+#\s-]{1,20}|8-ஆம் வகுப்பு மாணவருக்கு|ஆரம்பநிலையாளருக்கு|குழந்தைகளுக்காக|குழந்தைகளுக்கு|குழந்தைகளுக்கான|beginner solo developer/gi
   );
   if (audienceMatch) {
     for (const m of audienceMatch) pushUnique(requirements, `Audience/context: ${m}`);
@@ -210,20 +210,139 @@ function detectExpectedOutput(prompt: string): string | null {
   return null;
 }
 
+function parseCountWord(raw: string): number | null {
+  const cleaned = raw.trim().toLowerCase().replace(/,/g, '');
+  if (/^\d+$/.test(cleaned)) {
+    const n = Number(cleaned);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+  const map: Record<string, number> = {
+    one: 1,
+    single: 1,
+    two: 2,
+    three: 3,
+    four: 4,
+    five: 5,
+    six: 6,
+    seven: 7,
+    eight: 8,
+    nine: 9,
+    ten: 10,
+    ஒரு: 1,
+    ஒரே: 1,
+    இரண்டு: 2,
+    மூன்று: 3,
+    நான்கு: 4,
+    ஐந்து: 5,
+  };
+  return map[cleaned] ?? null;
+}
+
 function detectConflictingRequirements(prompt: string): string[] {
   const lower = prompt.toLowerCase();
   const conflicts: string[] = [];
 
-  const asksExhaustive = /\b(exhaustive|textbook[-\s]?length|extremely detailed|comprehensive encyclopedia)\b/.test(lower);
-  const tinyCap = /\b(under\s+(?:[1-9]|[1-4]\d|50)\s+words?|one sentence|10 words)\b/.test(lower);
-  if (asksExhaustive && tinyCap) {
-    conflicts.push('Conflicting length requirement: asks for an exhaustive/textbook-length guide within a very small word cap.');
+  // 1) Parse ALL numeric/worded word-count targets (supports commas like "1,000-word" and "in exactly 50 words")
+  const wordTargets: number[] = [];
+  const wordPatterns = [
+    /\b([\d,]{1,9})[-\s]?words?\b/gi,
+    /([\d,]{1,9})\s*வார்த்தை(?:களில்|களுக்குள்|கள்)?/g,
+  ];
+  for (const rx of wordPatterns) {
+    let m: RegExpExecArray | null;
+    while ((m = rx.exec(prompt)) !== null) {
+      const n = parseCountWord(m[1]);
+      if (n !== null) wordTargets.push(n);
+    }
+  }
+  const uniqueWordTargets = Array.from(new Set(wordTargets)).sort((a, b) => a - b);
+  if (uniqueWordTargets.length >= 2) {
+    const minWords = uniqueWordTargets[0];
+    const maxWords = uniqueWordTargets[uniqueWordTargets.length - 1];
+    const isRange = new RegExp(`\\b${minWords}\\s*(?:-|to|–|—)\\s*${maxWords}\\s*words?\\b`, 'i').test(
+      prompt.replace(/,/g, '')
+    );
+    if (!isRange && maxWords >= minWords * 1.5) {
+      conflicts.push(
+        `Conflicting word limits: asks for both ${maxWords.toLocaleString('en-US')} words and ${minWords.toLocaleString('en-US')} words. Which word limit do you prefer?`
+      );
+    }
   }
 
+  // 2) Parse numeric/worded sentence-count targets
+  const sentenceTargets: number[] = [];
+  const sentencePatterns = [
+    /\b(one|single|two|three|four|five|six|seven|eight|nine|ten|\d{1,4})[-\s]?sentences?\b/gi,
+    /(ஒரு|ஒரே|இரண்டு|மூன்று|நான்கு|ஐந்து|\d{1,4})\s*வாக்கிய(?:ங்களில்|த்தில்|ங்கள்)?/g,
+  ];
+  for (const rx of sentencePatterns) {
+    let m: RegExpExecArray | null;
+    while ((m = rx.exec(prompt)) !== null) {
+      const n = parseCountWord(m[1]);
+      if (n !== null) sentenceTargets.push(n);
+    }
+  }
+  const uniqueSentences = Array.from(new Set(sentenceTargets)).sort((a, b) => a - b);
+  if (uniqueSentences.length >= 2) {
+    const minS = uniqueSentences[0];
+    const maxS = uniqueSentences[uniqueSentences.length - 1];
+    const isRange = new RegExp(`\\b${minS}\\s*(?:-|to|–|—)\\s*${maxS}\\s*sentences?\\b`, 'i').test(prompt);
+    if (!isRange && maxS !== minS && (maxS >= minS * 2 || maxS - minS >= 2)) {
+      conflicts.push(
+        `Conflicting sentence limits: asks for both ${maxS} sentences and ${minS} sentence(s). Which limit do you prefer?`
+      );
+    }
+  }
+
+  // 3) Exhaustive/textbook-length vs tiny cap (only if word-count conflict wasn't already flagged)
+  const asksExhaustive = /\b(exhaustive|textbook[-\s]?length|extremely detailed|comprehensive encyclopedia)\b/.test(lower);
+  const tinyCap = /\b((?:under|at most|in exactly|exactly)\s+(?:[1-9]|[1-4]\d|50)\s+words?|one sentence|10 words)\b/.test(lower);
+  if (asksExhaustive && tinyCap && !conflicts.some((c) => c.startsWith('Conflicting word limits'))) {
+    conflicts.push('Conflicting length requirement: asks for an exhaustive/textbook-length guide within a very small word cap. Which constraint should take priority?');
+  }
+
+  // 4) Conflicting exclusive output languages (never flag normal translation "from A to B" or bilingual "A and B")
+  const exclusiveLangs = new Set<string>();
+  const exclusiveEnRx = /\b(?:only|strictly|exclusively|entirely)\s+in\s+(english|tamil|french|spanish|hindi|german|japanese)\b|\bin\s+(english|tamil|french|spanish|hindi|german|japanese)\s+only\b/gi;
+  let langMatch: RegExpExecArray | null;
+  while ((langMatch = exclusiveEnRx.exec(lower)) !== null) {
+    const lang = (langMatch[1] || langMatch[2] || '').toLowerCase();
+    if (lang) exclusiveLangs.add(lang);
+  }
+  if (/தமிழில்\s+மட்டும்/.test(prompt)) exclusiveLangs.add('tamil');
+  if (/ஆங்கிலத்தில்\s+மட்டும்/.test(prompt)) exclusiveLangs.add('english');
+  if (/இந்தியில்\s+மட்டும்/.test(prompt)) exclusiveLangs.add('hindi');
+  if (exclusiveLangs.size >= 2) {
+    const list = Array.from(exclusiveLangs)
+      .map((l) => l.charAt(0).toUpperCase() + l.slice(1))
+      .join(' and ');
+    conflicts.push(
+      `Conflicting output languages: asks to respond exclusively in ${list}. Which single output language (or bilingual mix) do you prefer?`
+    );
+  }
+
+  // 5) Conflicting output formats
+  const wantsJsonOnly = /\b(?:strict(?:ly)?\s+json\s+only|json\s+only|valid\s+json\s+only|return\s+only\s+json)\b/.test(lower);
+  const wantsProseOnly = /\b(?:plain\s+(?:text|prose)\s+only|prose\s+only|no\s+json|essay\s+only|no\s+formatting)\b/.test(lower);
+  if (wantsJsonOnly && wantsProseOnly) {
+    conflicts.push('Conflicting output formats: asks for both strict JSON only and plain prose/text only. Which format do you prefer?');
+  }
+  const wantsBulletsOnly = /\b(?:bullet\s+points?\s+only|only\s+(?:use\s+)?bullet\s+points?|bullets?\s+only)\b/.test(lower);
+  const wantsNoBulletsOrSinglePara = /\b(?:no\s+bullet\s+points?|no\s+bullets?|without\s+bullet\s+points?|single\s+paragraph\s+only|one\s+paragraph\s+only)\b/.test(lower);
+  if (wantsBulletsOnly && wantsNoBulletsOrSinglePara) {
+    conflicts.push('Conflicting output formats: asks for bullet points only while also forbidding bullets or requiring a single paragraph. Which format do you prefer?');
+  }
+  const wantsTableOnly = /\b(?:markdown\s+table\s+only|table\s+only|only\s+(?:a\s+)?table)\b/.test(lower);
+  const wantsNoTable = /\b(?:no\s+tables?|without\s+tables?|single\s+paragraph\s+only)\b/.test(lower);
+  if (wantsTableOnly && wantsNoTable) {
+    conflicts.push('Conflicting output formats: asks for a table only while forbidding tables or requiring a single paragraph. Which format do you prefer?');
+  }
+
+  // 6) Tone & feasibility conflicts
   const asksFormal = /\b(formal\s+(?:corporate\s+)?legal|strictly formal)\b/.test(lower);
   const asksCasual = /\b(super casual|like texting a (?:college )?friend|slangy|very informal)\b/.test(lower);
   if (asksFormal && asksCasual) {
-    conflicts.push('Conflicting tone requirement: asks for both formal legal tone and very casual texting tone.');
+    conflicts.push('Conflicting tone requirement: asks for both formal legal tone and very casual texting tone. Which tone do you prefer?');
   }
 
   const hasZeroLatency = /\bzero latency\b/.test(lower);
@@ -459,6 +578,14 @@ export function analyzePromptIntent(
       ) {
         continue;
       }
+      // Avoid classifying programming scripts ("Python script", "bash script") as creative writing.
+      if (
+        profile.id === 'creative_work' &&
+        sig.toLowerCase() === 'script' &&
+        /\b(python|bash|shell|node|node\.js|js|javascript|ts|typescript|sql|powershell|automation|fix|debug|error|dependencies)\b/i.test(lower)
+      ) {
+        continue;
+      }
       const rx = new RegExp(`\\b${escapeRegExp(sig)}\\b`, 'i');
       if (rx.test(lower)) score += sig.includes(' ') ? 3 : 2;
     }
@@ -522,11 +649,11 @@ export function analyzePromptIntent(
     secondaryTasks[idx] = 'general_informational';
   }
 
-  // If the user asks to "build a ... app" with budget/skill cues, keep coding_debugging
+  // If the user asks to "build a ... app" (or Tamil "செயலியை உருவாக்க"), keep coding_debugging
   // as primary (and business_strategy / planning secondary) for actionable app-building structure.
   if (
     primaryTask !== 'coding_debugging' &&
-    /\bbuild\s+(?:a|an)\s+[^.]{0,40}\bapp\b/i.test(lower)
+    (/\bbuild\s+(?:a|an)\s+[^.]{0,60}\bapp\b/i.test(lower) || /(செயலி|செயலியை)/.test(prompt))
   ) {
     if (!secondaryTasks.includes(primaryTask)) {
       secondaryTasks.unshift(primaryTask);
@@ -634,6 +761,17 @@ export function analyzePromptIntent(
     mustNotInvent,
   };
 
+  const outcomeKind =
+    conflicts.length > 0
+      ? ('contradictory' as const)
+      : requiredMissing.length > 0
+        ? ('missing_information' as const)
+        : refinementDepth === 'no_change'
+          ? ('already_clear' as const)
+          : isUncertain
+            ? ('unable_to_refine' as const)
+            : ('refined' as const);
+
   return {
     primaryTask,
     secondaryTasks,
@@ -648,6 +786,8 @@ export function analyzePromptIntent(
     refinementDepthCode: DEPTH_CODE_MAP[refinementDepth],
     refinementDepthReason,
     isUncertain,
+    contradictions: conflicts,
+    outcomeKind,
     detectionMethod:
       options.strategyOverride && options.strategyOverride !== 'auto'
         ? 'user_override'

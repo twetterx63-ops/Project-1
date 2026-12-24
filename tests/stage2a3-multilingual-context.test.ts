@@ -131,7 +131,7 @@ test('Stage 2A.3: Transparent task-based recommendations include alternative AI,
   assert.equal(codingRec.label, 'Claude');
   assert.equal(codingRec.alternativeLabel, 'ChatGPT / GPT');
   assert.equal(codingRec.approxPromptTokens, 42);
-  assert.match(codingRec.dataNote ?? '', /not verified live pricing/i);
+  assert.match(codingRec.dataNote ?? '', /not a verified model benchmark/i);
 
   const taRec = buildRecommendedAiHint('auto', 'concise', {
     primaryTask: 'spiritual_philosophical_cultural',
@@ -189,7 +189,7 @@ test('Stage 2A.3: Mocked AI refinement receives language-matched instructions an
       assert.ok(outcome.result.recommendedAi?.label);
       assert.ok(outcome.result.recommendedAi?.alternativeLabel);
       assert.ok((outcome.result.recommendedAi?.approxPromptTokens ?? 0) > 0);
-      assert.match(outcome.result.recommendedAi?.dataNote ?? '', /not verified/i);
+      assert.match(outcome.result.recommendedAi?.dataNote ?? '', /not a verified/i);
     }
   }
 });

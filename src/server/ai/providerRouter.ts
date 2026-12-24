@@ -1,0 +1,575 @@
+// Central Stage 2A.5 Multi-Provider AI Router.
+// Hierarchy:
+//   1. Cloudflare Workers AI (@cf/google/gemma-4-26b-a4b-it)  — Primary
+//   2. Groq (configured GROQ_MODEL, e.g. openai/gpt-oss-120b) — Secondary
+//   3. Project 1 deterministic local refinement engine        — Final fallback
+//
+// Guarantees:
+// - Never runs both external providers simultaneously.
+// - Never retries repeatedly against a failing provider.
+// - Never consumes external AI quota for contradictory prompts.
+// - Never bypasses safety refusals, invalid requests, policy restrictions,
+//   user-level allowance exhaustion, revoked consent, or cancellation.
+// - Rechecks explicit per-provider consent BEFORE switching from Cloudflare to Groq.
+
+import { analyzePromptIntent } from '../../shared/intelligence/intentAnalyzer.ts';
+import { refinePromptLocally } from '../../shared/intelligence/localRefiner.ts';
+import type { RefinementStrategyId, TargetAiProfileId } from '../../shared/intelligence/types.ts';
+import { estimateTokens } from '../managedAi.ts';
+import {
+  defaultHealthTracker,
+  type MultiProviderHealthTracker,
+} from './providerHealth.ts';
+import {
+  getMultiProviderConfig,
+  type MultiProviderRegistryConfig,
+} from './providerRegistry.ts';
+import { refineWithCloudflare } from './providers/cloudflare.ts';
+import { refineWithGroqAdapter } from './providers/groq.ts';
+import {
+  defaultQuotaManager,
+  type MultiProviderQuotaManager,
+} from './quotaManager.ts';
+import {
+  isEligibleForFallback,
+  type ExternalManagedProviderId,
+  type ProviderAttemptAudit,
+  type ProviderCallResponse,
+  type RouterRefinementInput,
+  type RouterRefinementResult,
+} from './providerTypes.ts';
+
+export interface ProviderRouterDependencies {
+  config?: MultiProviderRegistryConfig;
+  quotaManager?: MultiProviderQuotaManager;
+  healthTracker?: MultiProviderHealthTracker;
+  cloudflareCall?: typeof refineWithCloudflare;
+  groqCall?: typeof refineWithGroqAdapter;
+  resolveGroqModel?: (cfg: MultiProviderRegistryConfig) => Promise<string>;
+}
+
+function buildLocalFallbackSuccess(params: {
+  prompt: string;
+  targetProfileId?: string;
+  strategyOverride?: string;
+  fallbackUsed: boolean;
+  fallbackReason?: string;
+  attempts: ProviderAttemptAudit[];
+}): RouterRefinementResult {
+  const local = refinePromptLocally(params.prompt, {
+    targetProfileId: (params.targetProfileId as TargetAiProfileId | undefined) ?? 'auto',
+    strategyOverride: (params.strategyOverride as RefinementStrategyId | 'auto' | undefined) ?? 'auto',
+  });
+  return {
+    outcome: 'success',
+    provider: 'local',
+    model: 'deterministic-local',
+    improvedPrompt: local.improvedPrompt,
+    explanation: local.explanation,
+    keyChanges: local.keyChanges,
+    targetedAspects: local.targetedAspects,
+    fallbackUsed: params.fallbackUsed,
+    fallbackReason: params.fallbackReason,
+    isContradictory: local.isContradictory,
+    isNoChange: local.isNoChange,
+    outcomeKind: local.outcomeKind,
+    clarificationQuestions: local.clarificationQuestions,
+    attempts: params.attempts,
+    tokenAccounting: {
+      originalPromptEstimatedTokens: local.tokenEstimate.originalEstimatedTokens,
+      refinedPromptEstimatedTokens: local.tokenEstimate.refinedEstimatedTokens,
+      providerInputTokens: null,
+      providerOutputTokens: null,
+      providerInputSource: 'none',
+      providerOutputSource: 'none',
+      estimatedQuotaUnits: 0,
+      estimatedQuotaUnitLabel: 'none',
+      quotaSource: 'none',
+    },
+    billingSource: 'local_deterministic',
+    estimatedCostInr: 0,
+  };
+}
+
+/**
+ * Adaptive output token budget sized to prompt complexity so short prompts
+ * do not unnecessarily reserve huge generation budgets.
+ */
+export function computeAdaptiveMaxOutputTokens(
+  prompt: string,
+  providerCap: number
+): number {
+  const est = estimateTokens(prompt);
+  if (est <= 40) return Math.min(providerCap, 320);
+  if (est <= 150) return Math.min(providerCap, 500);
+  if (est <= 400) return Math.min(providerCap, 650);
+  return Math.min(providerCap, 900);
+}
+
+function isProviderConsented(
+  consent: RouterRefinementInput['consent'],
+  provider: ExternalManagedProviderId
+): boolean {
+  if (!consent[provider]) return false;
+  if (consent.isStillAuthorized && !consent.isStillAuthorized(provider)) return false;
+  return true;
+}
+
+export async function routeManagedRefinement(
+  input: RouterRefinementInput,
+  deps: ProviderRouterDependencies = {}
+): Promise<RouterRefinementResult> {
+  const cfg = deps.config ?? getMultiProviderConfig();
+  const quotaManager = deps.quotaManager ?? defaultQuotaManager;
+  const healthTracker = deps.healthTracker ?? defaultHealthTracker;
+  const callCloudflare = deps.cloudflareCall ?? refineWithCloudflare;
+  const callGroq = deps.groqCall ?? refineWithGroqAdapter;
+  const now = input.now ?? new Date();
+  const attempts: ProviderAttemptAudit[] = [];
+
+  if (input.signal?.aborted) {
+    return {
+      outcome: 'cancelled',
+      statusCode: 499,
+      errorKind: 'cancelled',
+      message: 'Request cancelled by user.',
+      stopped: true,
+      attempts,
+    };
+  }
+
+  // Step 1: Local deterministic analysis — contradictory prompts NEVER consume external AI quota!
+  const analysis = analyzePromptIntent(input.prompt, {
+    strategyOverride: (input.strategyOverride as RefinementStrategyId | 'auto' | undefined) ?? 'auto',
+  });
+  if ((analysis.contradictions?.length ?? 0) > 0) {
+    return buildLocalFallbackSuccess({
+      prompt: input.prompt,
+      targetProfileId: input.targetProfileId,
+      strategyOverride: input.strategyOverride,
+      fallbackUsed: false,
+      fallbackReason: 'Stopped locally before calling external AI because instructions conflict.',
+      attempts,
+    });
+  }
+
+  // Policy restriction guard — never bypass with fallback
+  if (input.policyRestricted) {
+    return {
+      outcome: 'blocked',
+      statusCode: 403,
+      errorKind: 'policy_restricted',
+      message: 'This request is restricted by policy and cannot be sent to external AI providers.',
+      stopped: true,
+      attempts,
+    };
+  }
+
+  // Step 2: Local-only preference — zero external calls
+  if (input.preference === 'local_only') {
+    return buildLocalFallbackSuccess({
+      prompt: input.prompt,
+      targetProfileId: input.targetProfileId,
+      strategyOverride: input.strategyOverride,
+      fallbackUsed: false,
+      attempts,
+    });
+  }
+
+  const estPromptTokens = estimateTokens(input.prompt);
+  const estProviderInputTokens =
+    estimateTokens(input.systemInstruction) + estimateTokens(input.userInput);
+
+  // Validate input token limit against the widest enabled provider ceiling
+  const maxAllowedInput = Math.max(cfg.cloudflare.maxInputTokens, cfg.groq.maxInputTokens);
+  if (estPromptTokens > maxAllowedInput) {
+    return {
+      outcome: 'error',
+      statusCode: 400,
+      errorKind: 'invalid_request',
+      message: `Prompt exceeds the free-tier input limit (~${estPromptTokens} estimated tokens vs ${maxAllowedInput} max). Shorten the prompt or use local refinement.`,
+      stopped: false,
+      attempts,
+    };
+  }
+
+  const providerOrder: ExternalManagedProviderId[] = cfg.fallbackEnabled
+    ? ['cloudflare', 'groq']
+    : ['cloudflare'];
+
+  let lastFailureReason = '';
+  let lastFailureStatus = 503;
+  let lastFailureKind: 'quota_exhausted' | 'rate_limited' | 'timeout' | 'network' | 'upstream_5xx' | 'invalid_output' | 'auth_error' | 'disabled' | 'not_configured' = 'not_configured';
+  let userAllowanceHandle: unknown = null;
+  let userAllowanceReserved = false;
+
+  for (let i = 0; i < providerOrder.length; i++) {
+    const provider = providerOrder[i];
+    const isFallbackAttempt = i > 0;
+
+    if (input.signal?.aborted) {
+      return {
+        outcome: 'cancelled',
+        statusCode: 499,
+        errorKind: 'cancelled',
+        message: 'Request cancelled by user.',
+        stopped: true,
+        attempts,
+      };
+    }
+
+    // Recheck explicit consent IMMEDIATELY before each provider (including before switching!)
+    if (!isProviderConsented(input.consent, provider)) {
+      attempts.push({
+        provider,
+        model: provider === 'cloudflare' ? cfg.cloudflare.model : cfg.groq.groqConfiguredModel,
+        status: 'skipped',
+        reason: isFallbackAttempt
+          ? `Consent not granted or revoked for ${provider} fallback.`
+          : `Explicit consent not granted for ${provider}.`,
+      });
+      if (!lastFailureReason) {
+        lastFailureReason = `Explicit consent is required before sending your prompt to ${provider}.`;
+      }
+      continue;
+    }
+
+    // Check health/config without sending any network call
+    const health = healthTracker.getProviderHealth(provider, cfg, quotaManager, { now });
+    if (
+      health.state === 'Disabled' ||
+      health.state === 'Not configured' ||
+      health.state === 'Daily quota exhausted' ||
+      health.state === 'Authentication error' ||
+      health.state === 'Temporarily unavailable'
+    ) {
+      const mappedKind =
+        health.state === 'Daily quota exhausted'
+          ? 'quota_exhausted'
+          : health.state === 'Authentication error'
+            ? 'auth_error'
+            : health.state === 'Disabled'
+              ? 'disabled'
+              : health.state === 'Not configured'
+                ? 'not_configured'
+                : 'upstream_5xx';
+      attempts.push({
+        provider,
+        model: health.model,
+        status: 'skipped',
+        errorKind: mappedKind,
+        reason: health.detail,
+      });
+      lastFailureKind = mappedKind;
+      lastFailureReason = health.detail;
+      lastFailureStatus = mappedKind === 'quota_exhausted' ? 429 : 503;
+      continue;
+    }
+
+    // Resolve model strictly from server configuration / discovery (never arbitrary frontend IDs)
+    const model =
+      provider === 'cloudflare'
+        ? cfg.cloudflare.model
+        : deps.resolveGroqModel
+          ? await deps.resolveGroqModel(cfg)
+          : cfg.groq.groqConfiguredModel;
+
+    if (!model) {
+      attempts.push({
+        provider,
+        model: '',
+        status: 'skipped',
+        errorKind: 'not_configured',
+        reason: `No eligible model available for ${provider}.`,
+      });
+      lastFailureKind = 'not_configured';
+      lastFailureReason = `No eligible model available for ${provider}.`;
+      continue;
+    }
+
+    // Step 3: Enforce individual user allowance ONCE before first external call.
+    // Exhausted user allowance MUST stop immediately — NEVER fall back to another provider!
+    if (!userAllowanceReserved && input.checkAndReserveUserAllowance) {
+      const allowanceRes = await input.checkAndReserveUserAllowance(provider, model);
+      if (!allowanceRes.ok) {
+        attempts.push({
+          provider,
+          model,
+          status: 'skipped',
+          errorKind: 'user_allowance_exhausted',
+          reason: allowanceRes.message,
+        });
+        return {
+          outcome: 'blocked',
+          statusCode: 429,
+          errorKind: 'user_allowance_exhausted',
+          message: allowanceRes.message,
+          stopped: true,
+          resetAt: allowanceRes.resetAt,
+          retryAfterSeconds: allowanceRes.retryAfterSeconds,
+          attempts,
+        };
+      }
+      userAllowanceHandle = allowanceRes.reserveHandle;
+      userAllowanceReserved = true;
+    }
+
+    // Step 4: Reserve per-provider quota synchronously BEFORE making the HTTP call
+    const adaptiveMaxOut = computeAdaptiveMaxOutputTokens(
+      input.prompt,
+      provider === 'cloudflare' ? cfg.cloudflare.maxOutputTokens : cfg.groq.maxOutputTokens
+    );
+
+    const quotaRes = quotaManager.reserve({
+      provider,
+      userId: input.userId,
+      estimatedInputTokens: estProviderInputTokens,
+      maxOutputTokens: adaptiveMaxOut,
+      dailyRequestCap:
+        provider === 'cloudflare' ? cfg.cloudflare.dailyRequestCap : cfg.groq.globalDailyRequestCap,
+      dailyUnitCap:
+        provider === 'cloudflare' ? cfg.cloudflare.dailyNeuronCap : cfg.groq.globalDailyRequestCap,
+      rpm: provider === 'cloudflare' ? cfg.cloudflare.rpm : cfg.groq.globalRpm,
+      tpm: provider === 'cloudflare' ? cfg.cloudflare.tpm : cfg.groq.globalTpm,
+      perUserRpm: cfg.perUserRpm,
+      now,
+    });
+
+    if (!quotaRes.ok) {
+      attempts.push({
+        provider,
+        model,
+        status: 'skipped',
+        errorKind: quotaRes.reason === 'daily_quota_exhausted' ? 'quota_exhausted' : 'rate_limited',
+        reason: quotaRes.message,
+      });
+      lastFailureKind = quotaRes.reason === 'daily_quota_exhausted' ? 'quota_exhausted' : 'rate_limited';
+      lastFailureReason = quotaRes.message;
+      lastFailureStatus = 429;
+      continue;
+    }
+
+    // Step 5: Execute SINGLE non-retrying call to this provider
+    let response: ProviderCallResponse;
+    try {
+      if (provider === 'cloudflare') {
+        response = await callCloudflare({
+          apiToken: cfg.cloudflare.apiToken,
+          accountId: cfg.cloudflare.accountId,
+          freeOnly: cfg.freeOnly,
+          model,
+          systemInstruction: input.systemInstruction,
+          userInput: input.userInput,
+          maxOutputTokens: adaptiveMaxOut,
+          timeoutMs: cfg.cloudflare.timeoutMs,
+          signal: input.signal,
+          fetchImpl: input.fetchImpl,
+        });
+      } else {
+        response = await callGroq({
+          groqConfig: cfg.groq,
+          model,
+          systemInstruction: input.systemInstruction,
+          userInput: input.userInput,
+          maxOutputTokens: adaptiveMaxOut,
+          signal: input.signal,
+          fetchImpl: input.fetchImpl,
+        });
+      }
+    } catch {
+      response = {
+        ok: false,
+        provider,
+        model,
+        errorKind: input.signal?.aborted ? 'cancelled' : 'network',
+        statusCode: input.signal?.aborted ? 499 : 502,
+        message: input.signal?.aborted
+          ? 'Request cancelled by user.'
+          : `Unexpected error calling ${provider}.`,
+        durationMs: 0,
+      };
+    }
+
+    // Step 6: Handle SUCCESS
+    if (response.ok) {
+      const actualIn = response.inputTokens ?? estProviderInputTokens;
+      const actualOut = response.outputTokens ?? estimateTokens(response.data.improvedPrompt);
+      const reconciledUnits = quotaManager.reconcile({
+        reservation: quotaRes.reservation,
+        outcome: 'success',
+        actualInputTokens: response.inputTokens ?? estProviderInputTokens,
+        actualOutputTokens: response.outputTokens ?? estimateTokens(response.data.improvedPrompt),
+        reasoningTokens: response.reasoningTokens ?? 0,
+        now,
+      });
+      healthTracker.recordSuccess(provider, now);
+
+      if (userAllowanceReserved && input.commitUserAllowance) {
+        await input.commitUserAllowance(
+          userAllowanceHandle,
+          provider,
+          response.model,
+          actualIn,
+          actualOut,
+          response.rateLimit
+        );
+        userAllowanceReserved = false;
+      }
+
+      attempts.push({
+        provider,
+        model: response.model,
+        status: 'success',
+        durationMs: response.durationMs,
+      });
+
+      const refinedEstTokens = estimateTokens(response.data.improvedPrompt);
+
+      return {
+        outcome: 'success',
+        provider,
+        model: response.model,
+        improvedPrompt: response.data.improvedPrompt,
+        explanation: response.data.explanation,
+        keyChanges: response.data.keyChanges,
+        targetedAspects: response.data.targetedAspects,
+        fallbackUsed: isFallbackAttempt,
+        fallbackReason: isFallbackAttempt
+          ? `Primary provider unavailable (${lastFailureReason || 'operational error'}) — refined via ${provider === 'groq' ? 'Groq' : provider}.`
+          : undefined,
+        isNoChange: response.data.improvedPrompt.trim() === input.prompt.trim(),
+        outcomeKind: response.data.improvedPrompt.trim() === input.prompt.trim() ? 'already_clear' : 'refined',
+        attempts,
+        tokenAccounting: {
+          originalPromptEstimatedTokens: estPromptTokens,
+          refinedPromptEstimatedTokens: refinedEstTokens,
+          providerInputTokens: response.inputTokens ?? estProviderInputTokens,
+          providerOutputTokens: response.outputTokens ?? refinedEstTokens,
+          providerInputSource: response.inputTokensSource,
+          providerOutputSource: response.outputTokensSource,
+          estimatedQuotaUnits: provider === 'cloudflare' ? reconciledUnits : 1,
+          estimatedQuotaUnitLabel: provider === 'cloudflare' ? 'neurons (est.)' : 'request',
+          quotaSource:
+            provider === 'cloudflare'
+              ? response.inputTokens !== null && response.outputTokens !== null
+                ? 'estimated_from_tokens'
+                : 'estimated_conservative'
+              : 'estimated_from_tokens',
+        },
+        rateLimit: response.rateLimit,
+        billingSource: provider === 'cloudflare' ? 'free_tier_cloudflare' : 'free_tier_groq',
+        estimatedCostInr: 0,
+      };
+    }
+
+    // Step 7: Handle FAILURE — reconcile conservatively!
+    if (response.errorKind === 'quota_exhausted' || response.isDailyExhaustion) {
+      quotaManager.reconcile({
+        reservation: quotaRes.reservation,
+        outcome: 'daily_exhausted',
+        exhaustionReason: response.message,
+        errorCode: response.errorCode ?? '3036',
+        now,
+      });
+    } else if (response.errorKind === 'cancelled') {
+      // Request may have reached upstream already — keep conservative estimate if Cloudflare
+      quotaManager.reconcile({
+        reservation: quotaRes.reservation,
+        outcome: provider === 'cloudflare' ? 'failed_upstream' : 'failed_before_send',
+        now,
+      });
+    } else {
+      quotaManager.reconcile({
+        reservation: quotaRes.reservation,
+        outcome: 'failed_upstream',
+        actualInputTokens: response.inputTokensHint,
+        actualOutputTokens: response.outputTokensHint,
+        now,
+      });
+    }
+
+    healthTracker.recordFailure(provider, response.errorKind, response.message, {
+      retryAfterSeconds: response.retryAfterSeconds,
+      now,
+    });
+
+    attempts.push({
+      provider,
+      model: response.model,
+      status: 'failed',
+      errorKind: response.errorKind,
+      reason: response.message,
+      durationMs: response.durationMs,
+    });
+
+    // Non-eligible failures MUST stop immediately — NEVER fall back!
+    if (!isEligibleForFallback(response.errorKind)) {
+      if (userAllowanceReserved && input.releaseUserAllowance) {
+        await input.releaseUserAllowance(userAllowanceHandle, {
+          rateLimited: false,
+          rateLimit: response.rateLimit,
+        }).catch(() => {});
+        userAllowanceReserved = false;
+      }
+
+      if (response.errorKind === 'cancelled') {
+        return {
+          outcome: 'cancelled',
+          statusCode: 499,
+          errorKind: 'cancelled',
+          message: 'Request cancelled by user.',
+          stopped: true,
+          attempts,
+        };
+      }
+
+      return {
+        outcome: 'blocked',
+        statusCode: response.statusCode,
+        errorKind: response.errorKind,
+        message: response.message,
+        stopped: true,
+        attempts,
+      };
+    }
+
+    lastFailureKind = response.errorKind as typeof lastFailureKind;
+    lastFailureReason = response.message;
+    lastFailureStatus = response.statusCode;
+  }
+
+  // Release reserved user allowance because NO external provider succeeded
+  if (userAllowanceReserved && input.releaseUserAllowance) {
+    await input.releaseUserAllowance(userAllowanceHandle, {
+      rateLimited: lastFailureKind === 'rate_limited',
+    }).catch(() => {});
+    userAllowanceReserved = false;
+  }
+
+  // Step 8: No external provider succeeded.
+  // In AI-only mode, DO NOT substitute local refinement!
+  if (input.preference === 'ai_only') {
+    return {
+      outcome: lastFailureKind === 'quota_exhausted' || lastFailureKind === 'rate_limited' ? 'blocked' : 'error',
+      statusCode: lastFailureStatus,
+      errorKind: lastFailureKind,
+      message:
+        lastFailureReason ||
+        'No consented external AI provider is currently available. Local refinement was not applied because AI-assisted only mode is active.',
+      stopped: lastFailureKind === 'quota_exhausted' || lastFailureKind === 'rate_limited',
+      attempts,
+    };
+  }
+
+  // Auto mode final fallback: deterministic local refinement
+  return buildLocalFallbackSuccess({
+    prompt: input.prompt,
+    targetProfileId: input.targetProfileId,
+    strategyOverride: input.strategyOverride,
+    fallbackUsed: true,
+    fallbackReason: lastFailureReason
+      ? `AI temporarily unavailable — improved locally (${lastFailureReason})`
+      : 'AI temporarily unavailable — improved locally.',
+    attempts,
+  });
+}

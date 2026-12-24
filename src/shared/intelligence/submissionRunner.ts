@@ -32,7 +32,19 @@ export interface ExternalRefineResponsePayload {
   improvedPrompt?: string;
   explanation?: string;
   keyChanges?: string[];
+  refinementProvider?: string;
   refinementModel?: string;
+  fallbackUsed?: boolean;
+  fallbackReason?: string;
+  contradictory?: boolean;
+  clarificationQuestions?: string[];
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  inputTokensSource?: 'provider_reported' | 'estimated' | 'none';
+  outputTokensSource?: 'provider_reported' | 'estimated' | 'none';
+  estimatedQuotaUnits?: number | null;
+  estimatedQuotaUnitLabel?: string;
+  quotaSource?: 'estimated_from_tokens' | 'estimated_conservative' | 'none';
   detectedTasks?: TaskCategoryId[];
   refinementDepth?: RefinementDepthId;
   knowledgeBaseVersion?: string;
@@ -148,6 +160,21 @@ function buildLocalResultCard(params: {
     refinementDepthReason: local.refinementDepthReason,
     knowledgeBaseVersion: local.knowledgeBaseVersion,
     isNoChange: local.isNoChange,
+    isContradictory: local.isContradictory,
+    outcomeKind: local.outcomeKind,
+    refinementProvider: 'local',
+    refinementModel: 'deterministic-local',
+    tokenTelemetry: {
+      originalPromptEstimatedTokens: local.tokenEstimate.originalEstimatedTokens,
+      refinedPromptEstimatedTokens: local.tokenEstimate.refinedEstimatedTokens,
+      providerInputTokens: null,
+      providerOutputTokens: null,
+      providerInputSource: 'none',
+      providerOutputSource: 'none',
+      estimatedQuotaUnits: 0,
+      estimatedQuotaUnitLabel: 'none',
+      quotaSource: 'none',
+    },
     clarificationQuestions: local.clarificationQuestions,
     contextBreakdown: local.contextBreakdown,
     detectionMethod: local.detectionMethod,
@@ -165,6 +192,30 @@ export async function executePromptSubmission(
 
   if (input.signal.aborted) {
     return { outcome: 'cancelled' };
+  }
+
+  // Contradictory prompt guard: ALWAYS stop before any external AI call so zero quota is consumed.
+  const preAnalysis = analyzePromptIntent(promptText, {
+    strategyOverride: input.strategyOverride,
+  });
+  if ((preAnalysis.contradictions?.length ?? 0) > 0) {
+    const policyCheck = input.policyCheckEnabled
+      ? evaluateLocalPolicyCheck(promptText, policyProvider)
+      : null;
+    return {
+      outcome: 'result',
+      result: buildLocalResultCard({
+        id: `local-${idSeed}`,
+        promptText,
+        targetAi: input.targetAi,
+        strategyOverride: input.strategyOverride,
+        policyCheck,
+        provenanceReason: 'Contradictory instructions detected — stopped before calling external AI so no quota was used.',
+        nowIso,
+      }),
+      rateLimited: false,
+      shouldRefreshWorkspace: false,
+    };
   }
 
   const plan = resolveProcessingPlan({
@@ -341,9 +392,38 @@ export async function executePromptSubmission(
   }
 
   const improved = refinePayload.improvedPrompt || '';
-  const localAnalysis = analyzePromptIntent(promptText, {
-    strategyOverride: input.strategyOverride,
-  });
+  const localAnalysis = preAnalysis;
+  const tokenEstimate = computeTokenEstimateSummary(promptText, improved);
+  const actualProvider = refinePayload.refinementProvider || 'groq';
+  const displayProvider =
+    actualProvider === 'cloudflare'
+      ? 'Cloudflare Workers AI'
+      : actualProvider === 'groq'
+        ? 'Groq'
+        : actualProvider === 'local'
+          ? 'Local'
+          : actualProvider;
+
+  // If the server itself fell back cleanly to local deterministic refinement
+  if (actualProvider === 'local') {
+    return {
+      outcome: 'result',
+      result: buildLocalResultCard({
+        id: `local-${idSeed}`,
+        promptText,
+        targetAi: input.targetAi,
+        strategyOverride: input.strategyOverride,
+        policyCheck: existingPolicyCheck,
+        provenanceReason:
+          refinePayload.fallbackReason ||
+          'AI temporarily unavailable — improved locally without retrying.',
+        nowIso,
+      }),
+      rateLimited: false,
+      shouldRefreshWorkspace: false,
+    };
+  }
+
   return {
     outcome: 'result',
     result: {
@@ -353,19 +433,40 @@ export async function executePromptSubmission(
       provenance: 'ai_refined',
       provenanceLabel: 'AI-generated refinement',
       refinementEngineLabel: refinePayload.refinementModel
-        ? `Groq (${refinePayload.refinementModel})`
-        : 'Groq',
+        ? `${displayProvider} (${refinePayload.refinementModel})`
+        : displayProvider,
+      refinementProvider: actualProvider,
+      refinementModel: refinePayload.refinementModel,
+      fallbackUsed: Boolean(refinePayload.fallbackUsed),
+      fallbackReason: refinePayload.fallbackReason,
+      tokenTelemetry: {
+        originalPromptEstimatedTokens: tokenEstimate.originalEstimatedTokens,
+        refinedPromptEstimatedTokens: tokenEstimate.refinedEstimatedTokens,
+        providerInputTokens:
+          typeof refinePayload.inputTokens === 'number' ? refinePayload.inputTokens : null,
+        providerOutputTokens:
+          typeof refinePayload.outputTokens === 'number' ? refinePayload.outputTokens : null,
+        providerInputSource:
+          refinePayload.inputTokensSource ??
+          (typeof refinePayload.inputTokens === 'number' ? 'provider_reported' : 'none'),
+        providerOutputSource:
+          refinePayload.outputTokensSource ??
+          (typeof refinePayload.outputTokens === 'number' ? 'provider_reported' : 'none'),
+        estimatedQuotaUnits: refinePayload.estimatedQuotaUnits ?? null,
+        estimatedQuotaUnitLabel: refinePayload.estimatedQuotaUnitLabel,
+        quotaSource: refinePayload.quotaSource ?? 'none',
+      },
       targetProfile,
       adaptedForTargetId: targetProfile.id,
       strategy: selection,
       explanation: refinePayload.explanation || '',
       keyChanges: Array.isArray(refinePayload.keyChanges) ? refinePayload.keyChanges : [],
       missingInformation: localAnalysis.contextAnalysis.helpfulOptional,
-      tokenEstimate: computeTokenEstimateSummary(promptText, improved),
+      tokenEstimate,
       scriptInfo,
       recommendedAi: buildRecommendedAiHint(input.targetAi, selection.strategy, {
         primaryTask: refinePayload.detectedTasks?.[0] ?? localAnalysis.primaryTask,
-        approxPromptTokens: computeTokenEstimateSummary(promptText, improved).refinedEstimatedTokens,
+        approxPromptTokens: tokenEstimate.refinedEstimatedTokens,
         hasTamil: scriptInfo.hasTamil,
       }),
       policyCheck: existingPolicyCheck,
@@ -374,7 +475,13 @@ export async function executePromptSubmission(
       refinementDepthReason: localAnalysis.refinementDepthReason,
       knowledgeBaseVersion: refinePayload.knowledgeBaseVersion ?? localAnalysis.knowledgeBaseVersion,
       isNoChange: improved.trim() === promptText.trim(),
-      clarificationQuestions: localAnalysis.importantAmbiguities,
+      isContradictory: Boolean(refinePayload.contradictory),
+      outcomeKind: refinePayload.contradictory
+        ? 'contradictory'
+        : improved.trim() === promptText.trim()
+          ? 'already_clear'
+          : 'refined',
+      clarificationQuestions: refinePayload.clarificationQuestions ?? localAnalysis.importantAmbiguities,
       contextBreakdown: localAnalysis.contextAnalysis,
       detectionMethod: refinePayload.detectionMethod ?? localAnalysis.detectionMethod,
       createdAtIso: nowIso,

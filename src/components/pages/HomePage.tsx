@@ -13,10 +13,16 @@ import {
   buildRecommendedAiHint,
   computePromptFingerprint,
   computeTokenEstimateSummary,
+  detectScriptInfo,
   getTargetAiProfile,
+  isConsentGrantValid,
   refinePromptLocally,
+  resolveProcessingPlan,
   selectRefinementStrategy,
+  type ConsentGrant,
+  type ConsentScopeKey,
   type PolicySummarySnapshot,
+  type ProcessingPreference,
   type PromptIntelligenceResult,
   type RefinementStrategyId,
   type TargetAiProfileId,
@@ -59,6 +65,12 @@ interface HomePageProps {
   sessionRateLimited: boolean;
   onSessionRateLimited: () => void;
   defaultTargetAi: TargetAiProfileId;
+  processingPreference: ProcessingPreference;
+  onChangeProcessingPreference: (next: ProcessingPreference) => void;
+  consentGrant: ConsentGrant | null;
+  currentConsentScope: ConsentScopeKey | null;
+  onGrantConsent: () => void;
+  onRevokeConsent: () => void;
   chatResetKey: number;
   onRefreshWorkspaceData: () => void;
   onOpenAuth: () => void;
@@ -90,6 +102,12 @@ const WELCOME_SHORTCUTS: { label: string; prompt: string }[] = [
     label: 'Work on code',
     prompt: 'Review a TypeScript API handler for input validation gaps, error handling, and edge cases.',
   },
+];
+
+const PROCESSING_OPTIONS: { id: ProcessingPreference; label: string; hint: string }[] = [
+  { id: 'auto', label: 'Auto', hint: 'Uses authorised AI when available, otherwise refines locally.' },
+  { id: 'local_only', label: 'Local only', hint: 'Never sends prompts to external AI providers.' },
+  { id: 'ai_only', label: 'AI only', hint: 'Requires an available provider and explicit consent.' },
 ];
 
 const STRATEGY_OVERRIDES: { id: RefinementStrategyId | 'auto'; label: string }[] = [
@@ -130,6 +148,12 @@ export function HomePage({
   sessionRateLimited,
   onSessionRateLimited,
   defaultTargetAi,
+  processingPreference,
+  onChangeProcessingPreference,
+  consentGrant,
+  currentConsentScope,
+  onGrantConsent,
+  onRevokeConsent,
   chatResetKey,
   onRefreshWorkspaceData,
   onRetryAuth,
@@ -151,10 +175,6 @@ export function HomePage({
   const [policyCheckEnabled, setPolicyCheckEnabled] = useState(false);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
 
-  // Explicit, revocable consent — NEVER preselected
-  const [consentChecked, setConsentChecked] = useState(false);
-  const prevProviderRef = useRef<string>('');
-
   const isLive = isAuthenticated && authStatus === 'authenticated';
   const providerStatus = resolveProviderStatus({
     isLive,
@@ -162,12 +182,15 @@ export function HomePage({
     sessionRateLimited,
   });
 
+  // Scope-bound consent stays valid across New Chat as long as account/provider/model/scope match
+  const consentValid = isConsentGrantValid(consentGrant, currentConsentScope);
+
   // Sync default Target AI when changed in Settings
   useEffect(() => {
     setTargetAi(defaultTargetAi || 'auto');
   }, [defaultTargetAi]);
 
-  // Reset conversation & consent cleanly on New Chat
+  // Reset conversation cleanly on New Chat — deliberately preserves valid unchanged consent!
   useEffect(() => {
     abortRef.current?.abort();
     setMessages([]);
@@ -175,21 +198,8 @@ export function HomePage({
     setPreferencesOpen(false);
     setPolicyCheckEnabled(false);
     setStrategyOverride('auto');
-    setConsentChecked(false);
     setBusy(false);
   }, [chatResetKey]);
-
-  // Revoke consent if signed out or provider/model changes
-  useEffect(() => {
-    if (!isLive) {
-      setConsentChecked(false);
-    }
-    const providerKey = providerStatus.resolvedModel || providerStatus.state;
-    if (prevProviderRef.current && prevProviderRef.current !== providerKey && consentChecked) {
-      setConsentChecked(false);
-    }
-    prevProviderRef.current = providerKey;
-  }, [isLive, providerStatus.resolvedModel, providerStatus.state, consentChecked]);
 
   // Auto-scroll when messages arrive
   useEffect(() => {
@@ -286,14 +296,17 @@ export function HomePage({
     }
   };
 
-  // Integrated Local Refinement — zero external AI calls, zero quota
-  const handleRunLocalRefinement = async (rawText: string, skipUserBubble = false) => {
+  // Integrated Local Refinement — zero external AI calls, zero quota consumed
+  const handleRunLocalRefinement = async (
+    rawText: string,
+    options?: { skipUserBubble?: boolean; provenanceReason?: string }
+  ) => {
     const promptText = rawText.trim();
     if (!promptText || busy) return;
 
     const now = new Date().toISOString();
     setBusy(true);
-    if (!skipUserBubble) {
+    if (!options?.skipUserBubble) {
       setDraft('');
       setMessages((prev) => [
         ...prev,
@@ -320,7 +333,9 @@ export function HomePage({
       improvedPrompt: local.improvedPrompt,
       provenance: 'local_refined',
       provenanceLabel: local.provenanceLabel,
+      provenanceReason: options?.provenanceReason,
       targetProfile,
+      adaptedForTargetId: targetProfile.id,
       strategy: {
         strategy: local.strategy,
         reason: local.strategyReason,
@@ -331,6 +346,7 @@ export function HomePage({
       missingInformation: local.missingInformation,
       sensitiveDataWarnings: local.sensitiveDataWarnings,
       tokenEstimate: local.tokenEstimate,
+      scriptInfo: local.scriptInfo,
       recommendedAi: buildRecommendedAiHint(targetAi, local.strategy),
       policyCheck,
       createdAtIso: now,
@@ -352,14 +368,26 @@ export function HomePage({
     setBusy(false);
   };
 
-  // Default submit handler: AI refinement (with explicit consent) OR graceful local choice
+  // Single-submission planner honoring Auto / Local only / AI only + scope-bound consent
   const handleSubmit = async () => {
     const promptText = draft.trim();
     if (!promptText || busy) return;
 
-    // If external AI cannot be called right now, run honest local refinement option
-    // without silently pretending it was AI output.
-    if (!providerStatus.canCallExternal) {
+    const plan = resolveProcessingPlan({
+      preference: processingPreference,
+      externalAvailable: providerStatus.canCallExternal,
+      externalStateLabel: providerStatus.state,
+      consentGrantedForScope: consentValid,
+    });
+
+    if (plan.mode === 'local') {
+      await handleRunLocalRefinement(promptText, {
+        provenanceReason: plan.autoFallbackToLocal ? plan.reason : undefined,
+      });
+      return;
+    }
+
+    if (plan.mode === 'blocked') {
       setMessages((prev) => [
         ...prev,
         {
@@ -373,27 +401,9 @@ export function HomePage({
           id: `a-${Date.now() + 1}`,
           role: 'assistant',
           kind: 'notice',
-          text: `External AI refinement isn't available right now (${providerStatus.state}). Your prompt is preserved below — you can refine it locally with zero external calls.`,
+          text: plan.reason,
           originalPrompt: promptText,
-          offerLocalAction: true,
-          status: providerStatus.state === 'Limit reached' ? 'rate_limited' : 'notice',
-          createdAt: new Date().toISOString(),
-        },
-      ]);
-      return;
-    }
-
-    // Require explicit, revocable permission before sending prompt externally
-    if (!consentChecked) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}`,
-          role: 'assistant',
-          kind: 'notice',
-          text: 'Before sending this prompt to the AI refinement service, allow external processing below — or refine it locally with no AI model called.',
-          originalPrompt: promptText,
-          offerConsentPrompt: true,
+          offerConsentPrompt: plan.blockReason === 'consent_required',
           offerLocalAction: true,
           status: 'notice',
           createdAt: new Date().toISOString(),
@@ -402,8 +412,10 @@ export function HomePage({
       return;
     }
 
+    // plan.mode === 'ai'
     const selection = selectRefinementStrategy(promptText, strategyOverride);
     const targetProfile = getTargetAiProfile(targetAi);
+    const scriptInfo = detectScriptInfo(promptText);
     const now = new Date().toISOString();
 
     setDraft('');
@@ -455,8 +467,16 @@ export function HomePage({
 
       if (refineRes.status === 429 || body.stopped) {
         onSessionRateLimited();
-        setConsentChecked(false);
         setDraft(promptText);
+        if (processingPreference === 'auto') {
+          // Provide immediate value without charging quota or pretending it was AI output
+          await handleRunLocalRefinement(promptText, {
+            skipUserBubble: true,
+            provenanceReason:
+              'Usage limit reached — stopped external request without switching models and refined locally instead.',
+          });
+          return;
+        }
         setMessages((prev) => [
           ...prev,
           {
@@ -465,7 +485,7 @@ export function HomePage({
             kind: 'notice',
             text:
               body.error ||
-              'Usage limit reached. Requests stopped automatically without switching models. You can refine this prompt locally below.',
+              'Usage limit reached. Requests stopped automatically without switching models. No local substitute was applied because AI only mode is active.',
             originalPrompt: promptText,
             offerLocalAction: true,
             status: 'rate_limited',
@@ -483,7 +503,7 @@ export function HomePage({
             id: `a-${Date.now()}`,
             role: 'assistant',
             kind: 'notice',
-            text: `${body.error || 'Could not refine prompt right now.'} Your prompt is preserved and you can refine it locally below.`,
+            text: `${body.error || 'Could not refine prompt right now.'} This attempt was not counted as a successful refinement.`,
             originalPrompt: promptText,
             offerLocalAction: true,
             status: 'error',
@@ -502,10 +522,12 @@ export function HomePage({
         provenanceLabel: 'AI-generated refinement',
         refinementEngineLabel: body.refinementModel ? `Groq (${body.refinementModel})` : 'Groq',
         targetProfile,
+        adaptedForTargetId: targetProfile.id,
         strategy: selection,
         explanation: body.explanation || '',
         keyChanges: Array.isArray(body.keyChanges) ? body.keyChanges : [],
         tokenEstimate: computeTokenEstimateSummary(promptText, improved),
+        scriptInfo,
         recommendedAi: buildRecommendedAiHint(targetAi, selection.strategy),
         policyCheck,
         createdAtIso: new Date().toISOString(),
@@ -537,7 +559,7 @@ export function HomePage({
           id: `a-${Date.now()}`,
           role: 'assistant',
           kind: 'notice',
-          text: 'Network issue while refining. Your prompt is preserved and you can refine it locally below.',
+          text: 'Network issue while refining. Your prompt is preserved and this attempt was not counted.',
           originalPrompt: promptText,
           offerLocalAction: true,
           status: 'error',
@@ -565,7 +587,7 @@ export function HomePage({
         };
       })
     );
-    onNotify('Updated', 'Refined prompt updated in this session.', 'info');
+    onNotify('Updated', 'Refined prompt and estimated tokens updated.', 'info');
   };
 
   const handleChangeResultTarget = (resultId: string, nextTarget: TargetAiProfileId) => {
@@ -573,19 +595,32 @@ export function HomePage({
       prev.map((turn) => {
         if (!turn.result || turn.result.id !== resultId) return turn;
         const nextProfile = getTargetAiProfile(nextTarget);
+        const adaptedId = turn.result.adaptedForTargetId ?? turn.result.targetProfile.id;
+        const changedAfterAdaptation = adaptedId !== nextTarget;
         return {
           ...turn,
           result: {
             ...turn.result,
             targetProfile: nextProfile,
-            recommendedAi: buildRecommendedAiHint(nextTarget, turn.result.strategy.strategy),
+            targetChangedNotice: changedAfterAdaptation
+              ? `Destination label updated to ${nextProfile.label}. The prompt text above has not been re-adapted for ${nextProfile.label}.`
+              : undefined,
+            recommendedAi: changedAfterAdaptation
+              ? {
+                  targetId: nextProfile.id,
+                  label: nextProfile.label,
+                  reason: `Selected destination changed to ${nextProfile.label} (no API call made; prompt text unchanged).`,
+                  websiteUrl: nextProfile.websiteUrl,
+                  isHeuristic: false,
+                }
+              : buildRecommendedAiHint(nextTarget, turn.result.strategy.strategy),
           },
         };
       })
     );
     onNotify(
-      'Destination updated',
-      `Prepared label updated to ${getTargetAiProfile(nextTarget).label} (no external API call).`,
+      'Destination label updated',
+      `Set to ${getTargetAiProfile(nextTarget).label} — prompt text was not re-adapted.`,
       'info'
     );
   };
@@ -598,6 +633,7 @@ export function HomePage({
   };
 
   const isEmpty = messages.length === 0;
+  const activeScopeModel = currentConsentScope?.model || 'auto';
 
   const composerElement = (
     <div className="w-full max-w-[760px] mx-auto space-y-2.5">
@@ -616,7 +652,32 @@ export function HomePage({
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-4">
+          <div className="space-y-1.5">
+            <span className="text-[12px] text-[#8690A2]">Processing mode</span>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {PROCESSING_OPTIONS.map((opt) => {
+                const active = processingPreference === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onChangeProcessingPreference(opt.id)}
+                    className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+                      active
+                        ? 'border-[#5687ED] bg-[#282D38] text-[#E8ECF3]'
+                        : 'border-[#353B46] bg-[#171A21] text-[#A9B1C0] hover:text-[#E8ECF3]'
+                    }`}
+                  >
+                    <p className="text-[12.5px] font-medium">{opt.label}</p>
+                    <p className="text-[11px] text-[#8690A2] leading-snug mt-0.5">{opt.hint}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4 pt-1">
             <div className="flex items-center gap-2 text-[#A9B1C0]">
               <span>Destination AI</span>
               <TargetAiSelect
@@ -659,17 +720,18 @@ export function HomePage({
             </label>
           </div>
 
-          {providerStatus.canCallExternal && (
+          {providerStatus.canCallExternal && processingPreference !== 'local_only' && (
             <label className="flex items-start gap-2.5 pt-2 border-t border-[#2E3440] text-[12.5px] text-[#A9B1C0] cursor-pointer select-none">
               <input
                 type="checkbox"
-                checked={consentChecked}
-                onChange={(e) => setConsentChecked(e.target.checked)}
+                checked={consentValid}
+                onChange={(e) => (e.target.checked ? onGrantConsent() : onRevokeConsent())}
                 className="mt-0.5 h-4 w-4 rounded border-[#353B46] bg-[#101217] accent-[#5687ED]"
               />
               <span className="leading-relaxed">
-                Allow sending my prompt to external AI refinement (you can turn this off anytime).
-                Leave unchecked to refine locally in your browser.
+                Allow sending my prompt to <strong className="text-[#E8ECF3] font-medium">Groq</strong>{' '}
+                ({activeScopeModel}) for prompt refinement during this session. Revoked
+                automatically if you sign out, switch accounts, or if the provider/scope changes.
               </span>
             </label>
           )}
@@ -716,7 +778,7 @@ export function HomePage({
               onClick={() => setPreferencesOpen((v) => !v)}
               aria-expanded={preferencesOpen}
               aria-label="Preferences"
-              title="Optional preferences (Destination AI, Strategy, Style)"
+              title="Optional preferences (Processing mode, Destination AI, Strategy, Style)"
               className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[12.5px] font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5687ED] ${
                 preferencesOpen
                   ? 'bg-[#2E3442] text-[#5687ED]'
@@ -724,7 +786,13 @@ export function HomePage({
               }`}
             >
               <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">Preferences</span>
+              <span className="hidden sm:inline">
+                {processingPreference === 'local_only'
+                  ? 'Local only'
+                  : processingPreference === 'ai_only'
+                    ? 'AI only'
+                    : 'Preferences'}
+              </span>
             </button>
           </div>
 
@@ -754,22 +822,22 @@ export function HomePage({
         </div>
       </div>
 
-      {/* Single quiet consent line only when external AI is available */}
-      {providerStatus.canCallExternal && !preferencesOpen && (
+      {/* Quiet consent line only when external AI is usable and not local_only */}
+      {providerStatus.canCallExternal && processingPreference !== 'local_only' && !preferencesOpen && (
         <div className="flex items-center justify-center gap-2.5 text-[12px] text-[#8690A2]">
           <label className="inline-flex items-center gap-2 cursor-pointer select-none">
             <input
               type="checkbox"
-              checked={consentChecked}
-              onChange={(e) => setConsentChecked(e.target.checked)}
+              checked={consentValid}
+              onChange={(e) => (e.target.checked ? onGrantConsent() : onRevokeConsent())}
               className="h-3.5 w-3.5 rounded border-[#353B46] bg-[#20242D] accent-[#5687ED]"
             />
-            <span>Allow AI processing</span>
+            <span>Allow AI processing ({activeScopeModel})</span>
           </label>
-          {consentChecked && (
+          {consentValid && (
             <button
               type="button"
-              onClick={() => setConsentChecked(false)}
+              onClick={onRevokeConsent}
               className="text-[#5687ED] hover:underline underline-offset-2"
             >
               Revoke
@@ -848,7 +916,14 @@ export function HomePage({
                     {turn.kind === 'result' && turn.result ? (
                       <RefinementResultCard
                         result={turn.result}
-                        onCopy={() => onNotify('Copied', 'Refined prompt copied.', 'info')}
+                        onCopySuccess={() => onNotify('Copied', 'Refined prompt copied.', 'info')}
+                        onCopyError={() =>
+                          onNotify(
+                            'Clipboard blocked',
+                            'Use the manual copy box to copy your prompt.',
+                            'warning'
+                          )
+                        }
                         onEditSave={handleEditResultPrompt}
                         onChangeTargetAi={handleChangeResultTarget}
                         onOpenPolicyWorkspace={(orig, prov) =>
@@ -871,7 +946,10 @@ export function HomePage({
                                 type="button"
                                 disabled={busy}
                                 onClick={() =>
-                                  void handleRunLocalRefinement(turn.originalPrompt!, true)
+                                  void handleRunLocalRefinement(turn.originalPrompt!, {
+                                    skipUserBubble: true,
+                                    provenanceReason: 'Manually refined locally (no AI model called).',
+                                  })
                                 }
                                 className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-emerald-500/40 bg-emerald-950/25 hover:bg-emerald-900/35 text-[12.5px] font-medium text-emerald-200 transition-colors"
                               >
@@ -883,10 +961,10 @@ export function HomePage({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setConsentChecked(true);
+                                  onGrantConsent();
                                   onNotify(
                                     'AI processing allowed',
-                                    'Click Improve or press Enter to refine your prompt.',
+                                    'Press Enter or click Improve to run AI refinement.',
                                     'info'
                                   );
                                 }}

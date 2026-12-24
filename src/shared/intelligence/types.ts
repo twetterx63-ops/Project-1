@@ -1,6 +1,8 @@
 // Pure shared intelligence contracts — zero React, Node, Express, or database dependencies.
 // Designed for reuse across the Project 1 web workspace and future browser extension.
 
+import type { ScriptSummary } from './multilingual';
+
 export type TargetAiProfileId = 'auto' | 'generic' | 'openai' | 'anthropic' | 'gemini' | 'grok';
 
 export type RefinementStrategyId =
@@ -37,7 +39,7 @@ export interface TokenEstimateSummary {
   refinedEstimatedTokens: number;
   deltaTokens: number;
   deltaLabel: string;
-  estimationMethod: 'approx_chars_div_4';
+  estimationMethod: 'approx_chars_div_4' | 'approx_unicode_chars';
   complexityLabel: 'Short' | 'Moderate' | 'Detailed';
 }
 
@@ -60,6 +62,7 @@ export interface LocalRefinementResult {
   provenanceLabel: 'Local refinement — no AI model called.';
   sensitiveDataWarnings: string[];
   tokenEstimate: TokenEstimateSummary;
+  scriptInfo: ScriptSummary;
 }
 
 export interface PolicySummarySnapshot {
@@ -86,14 +89,21 @@ export interface PromptIntelligenceResult {
   improvedPrompt: string;
   provenance: ProvenanceMode;
   provenanceLabel: string;
+  provenanceReason?: string;
   refinementEngineLabel?: string;
+  /** The destination profile currently selected on the card. */
   targetProfile: TargetAiProfile;
+  /** The destination profile the current prompt text was actually generated/structured for. */
+  adaptedForTargetId?: TargetAiProfileId;
+  /** Explicit notice when targetProfile changed after generation without re-adapting the text. */
+  targetChangedNotice?: string;
   strategy: StrategySelectionResult;
   explanation: string;
   keyChanges: string[];
   missingInformation?: string[];
   sensitiveDataWarnings?: string[];
   tokenEstimate: TokenEstimateSummary;
+  scriptInfo?: ScriptSummary;
   recommendedAi?: RecommendedAiSummary | null;
   policyCheck?: PolicySummarySnapshot | null;
   createdAtIso: string;
@@ -108,5 +118,6 @@ export interface IntelligenceKnowledgeEngineHook {
   getRelevantGuidelines(query: {
     strategy: RefinementStrategyId;
     targetProfile: TargetAiProfileId;
+    script?: ScriptSummary['script'];
   }): Promise<{ guidelines: string[] }>;
 }

@@ -1775,6 +1775,8 @@ async function buildManagedAiStatusPayload(userId: number) {
       discoveryVerified: readiness.discoveryVerified,
       inferenceVerified: readiness.inferenceVerified,
       cacheExpiresAt: readiness.cacheExpiresAt,
+      cacheExpired: readiness.cacheExpired,
+      needsDiscoveryRefresh: readiness.needsDiscoveryRefresh,
       cooldownActive: readiness.cooldownActive,
       retryAfterAt: readiness.retryAfterAt,
       lastDiscoveryError: readiness.lastDiscoveryError,
@@ -2083,30 +2085,33 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
       }
 
       // Resolve model centrally via ProviderReadinessService (single-flight + cached + allowlisted).
+      // Refresh expired discovery cache even when a previously resolved model string was supplied.
       // Never switches models automatically when GROQ_MODEL is explicitly set.
       let effectiveGroqModel = refinementModel === 'auto' ? '' : refinementModel;
+      const shouldRefreshCache = providerReadiness.needsDiscoveryRefresh(cfg);
+      const initialResolution = providerReadiness.resolveModel(cfg);
+
+      if ((!effectiveGroqModel && !initialResolution.resolvedModel && !initialResolution.primaryModelIssue) || shouldRefreshCache) {
+        const discovered = await providerReadiness.ensureModelsDiscovered(cfg);
+        if (discovered.rateLimit && !discovered.fromCache && !discovered.cooldownSkipped) {
+          await recordGroqRateLimitSnapshot({
+            dayKey: currentUtcDayKey(),
+            rateLimited: discovered.error?.code === 'rate_limited',
+            rateLimit: discovered.rateLimit,
+          }).catch(() => {});
+        }
+        if (discovered.error?.code === 'rate_limited' && !cfg.groqConfiguredModel) {
+          res.status(429).json({
+            error: discovered.error.message,
+            stopped: true,
+            rateLimit: discovered.rateLimit,
+          });
+          return;
+        }
+      }
 
       if (!effectiveGroqModel) {
-        let resolution = providerReadiness.resolveModel(cfg);
-        if (!resolution.resolvedModel && !resolution.primaryModelIssue) {
-          const discovered = await providerReadiness.ensureModelsDiscovered(cfg);
-          if (discovered.rateLimit && !discovered.fromCache) {
-            await recordGroqRateLimitSnapshot({
-              dayKey: currentUtcDayKey(),
-              rateLimited: discovered.error?.code === 'rate_limited',
-              rateLimit: discovered.rateLimit,
-            }).catch(() => {});
-          }
-          if (discovered.error?.code === 'rate_limited') {
-            res.status(429).json({
-              error: discovered.error.message,
-              stopped: true,
-              rateLimit: discovered.rateLimit,
-            });
-            return;
-          }
-          resolution = providerReadiness.resolveModel(cfg);
-        }
+        const resolution = providerReadiness.resolveModel(cfg);
         effectiveGroqModel = resolution.resolvedModel;
         if (!effectiveGroqModel) {
           res.status(503).json({
@@ -2138,8 +2143,13 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
         return;
       }
 
-      const discoveredList = providerReadiness.getCachedModels()?.models ?? [];
-      if (discoveredList.length > 0 && !discoveredList.some((m) => m.id === effectiveGroqModel)) {
+      const cachedEntry = providerReadiness.getCachedModels();
+      if (
+        cachedEntry &&
+        cachedEntry.fresh &&
+        cachedEntry.models.length > 0 &&
+        !cachedEntry.models.some((m) => m.id === effectiveGroqModel)
+      ) {
         res.status(400).json({
           error: `Model "${effectiveGroqModel}" was not found in the active Groq model list. Check Developer Information in Settings.`,
         });

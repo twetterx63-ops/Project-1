@@ -53,6 +53,8 @@ export interface ProviderReadinessSnapshot {
   discoveredModels: DiscoveredManagedModel[];
   modelsDiscoveredAt: string | null;
   cacheExpiresAt: string | null;
+  cacheExpired: boolean;
+  needsDiscoveryRefresh: boolean;
   cooldownActive: boolean;
   retryAfterAt: string | null;
   lastDiscoveryError: string | null;
@@ -131,12 +133,47 @@ export class ProviderReadinessService {
     return this.nowFn() < new Date(this.groqError.retryAfterAt).getTime();
   }
 
-  getCachedModels(): { models: DiscoveredManagedModel[]; discoveredAt: string; expiresAt: string } | null {
+  isDiscoveryCacheFresh(): boolean {
+    return this.isCacheFresh();
+  }
+
+  /**
+   * Determines whether expired or missing discovery metadata should be refreshed
+   * on the next authorised inference call.
+   * - Respects retry cooldowns so repeated failures/429s never hammer Groq.
+   * - Respects explicit GROQ_MODEL: does NOT force discovery on cold start if
+   *   never cached, but refreshes once an existing cache expires.
+   * - When GROQ_MODEL is unset: refreshes if cache is missing or expired.
+   */
+  needsDiscoveryRefresh(cfg: ManagedAiConfig): boolean {
+    if (!cfg.groqConfigured) return false;
+    if (this.isCooldownActive()) return false;
+
+    if (cfg.groqConfiguredModel) {
+      const check = isGroqTextModelEligible(cfg.groqConfiguredModel, {
+        allowlist: cfg.groqAllowlist,
+        allowlistIsExplicit: cfg.allowlistIsExplicit,
+        primaryModel: cfg.groqConfiguredModel,
+      });
+      if (!check.ok) return false;
+      return Boolean(this.groqCache && !this.isCacheFresh());
+    }
+
+    return !this.groqCache || !this.isCacheFresh();
+  }
+
+  getCachedModels(): {
+    models: DiscoveredManagedModel[];
+    discoveredAt: string;
+    expiresAt: string;
+    fresh: boolean;
+  } | null {
     if (!this.groqCache) return null;
     return {
       models: this.groqCache.models,
       discoveredAt: this.groqCache.discoveredAt,
       expiresAt: this.groqCache.expiresAt,
+      fresh: this.isCacheFresh(),
     };
   }
 
@@ -175,6 +212,7 @@ export class ProviderReadinessService {
   } {
     const discovered = this.groqCache?.models ?? [];
     const hasDiscoveryCache = Boolean(this.groqCache);
+    const cacheFresh = this.isCacheFresh();
 
     if (cfg.groqConfiguredModel) {
       const check = isGroqTextModelEligible(cfg.groqConfiguredModel, {
@@ -190,7 +228,12 @@ export class ProviderReadinessService {
           discoveryVerified: false,
         };
       }
-      if (hasDiscoveryCache && discovered.length > 0 && !discovered.some((m) => m.id === cfg.groqConfiguredModel)) {
+      if (
+        hasDiscoveryCache &&
+        cacheFresh &&
+        discovered.length > 0 &&
+        !discovered.some((m) => m.id === cfg.groqConfiguredModel)
+      ) {
         return {
           resolvedModel: '',
           resolutionSource: 'none',
@@ -198,16 +241,17 @@ export class ProviderReadinessService {
           discoveryVerified: false,
         };
       }
-      const verifiedInList = hasDiscoveryCache && discovered.some((m) => m.id === cfg.groqConfiguredModel);
+      const verifiedInFreshList =
+        hasDiscoveryCache && cacheFresh && discovered.some((m) => m.id === cfg.groqConfiguredModel);
       return {
         resolvedModel: cfg.groqConfiguredModel,
         resolutionSource: 'explicit_env',
         primaryModelIssue: '',
-        discoveryVerified: verifiedInList,
+        discoveryVerified: verifiedInFreshList,
       };
     }
 
-    // No explicit GROQ_MODEL: pick first eligible model strictly from allowlist ∩ verified discovery cache
+    // No explicit GROQ_MODEL: pick first eligible model strictly from allowlist ∩ discovery cache
     if (discovered.length > 0) {
       const discoveredIds = new Set(discovered.map((m) => m.id));
       for (const candidate of cfg.groqAllowlist) {
@@ -221,7 +265,8 @@ export class ProviderReadinessService {
             resolvedModel: candidate,
             resolutionSource: 'auto_discovered',
             primaryModelIssue: '',
-            discoveryVerified: true,
+            // Expired caches stay honestly marked unverified until refreshed
+            discoveryVerified: cacheFresh,
           };
         }
       }
@@ -280,6 +325,8 @@ export class ProviderReadinessService {
       discoveredModels: this.groqCache?.models ?? [],
       modelsDiscoveredAt: this.groqCache?.discoveredAt ?? null,
       cacheExpiresAt: this.groqCache?.expiresAt ?? null,
+      cacheExpired: Boolean(this.groqCache && !this.isCacheFresh()),
+      needsDiscoveryRefresh: this.needsDiscoveryRefresh(cfg),
       cooldownActive,
       retryAfterAt: cooldownActive ? (this.groqError?.retryAfterAt ?? null) : null,
       lastDiscoveryError: this.groqError?.message ?? null,

@@ -5,9 +5,11 @@ import type {
   TargetAiProfileId,
 } from './types';
 import { getTargetAiProfile } from './targetProfiles';
+import { detectScriptInfo } from './multilingual';
 
 // Honest deterministic heuristic selector for Auto Intelligence Mode.
-// No semantic classifier or external model call is performed here.
+// Supports basic English and common Tamil keyword cues without claiming
+// full semantic multilingual classification.
 // Stage 2A/2B can replace this behind StrategySelectionResult without changing callers.
 
 export function selectRefinementStrategy(
@@ -23,11 +25,13 @@ export function selectRefinementStrategy(
   }
 
   const lower = prompt.toLowerCase();
+  const scriptInfo = detectScriptInfo(prompt);
 
   if (
     /\b(code|bug|debug|function|typescript|javascript|python|react|api|sql|regex|script|refactor|error|stack trace|unit test|endpoint)\b/.test(
       lower
-    )
+    ) ||
+    /(நிரல்|குறியீடு|பிழை|தீர்வு)/.test(prompt)
   ) {
     return {
       strategy: 'coding',
@@ -39,7 +43,8 @@ export function selectRefinementStrategy(
   if (
     /\b(research|compare|sources|evidence|literature|market analysis|evaluate options|pros and cons|benchmark|study|citations)\b/.test(
       lower
-    )
+    ) ||
+    /(ஆராய்ச்சி|ஒப்பிடு|நன்மை|தீமை|ஆதாரம்)/.test(prompt)
   ) {
     return {
       strategy: 'research',
@@ -51,7 +56,8 @@ export function selectRefinementStrategy(
   if (
     /\b(shorten|concise|brief|tldr|tl;dr|one paragraph|compact|tighten|trim|summari[sz]e in \d+)\b/.test(
       lower
-    )
+    ) ||
+    /(சுருக்க|சுருக்கம்|குறுகிய)/.test(prompt)
   ) {
     return {
       strategy: 'concise',
@@ -63,7 +69,8 @@ export function selectRefinementStrategy(
   if (
     /\b(step by step|reason through|think carefully|trade-?off|architecture|decision matrix|analyze|analyse|first principles)\b/.test(
       lower
-    )
+    ) ||
+    /(படிப்படியாக|பகுப்பாய்வு|விரிவாக சிந்தி)/.test(prompt)
   ) {
     return {
       strategy: 'reasoning',
@@ -75,7 +82,8 @@ export function selectRefinementStrategy(
   if (
     /\b(write|email|blog|post|draft|announcement|newsletter|copy|essay|speech|proposal|letter|article)\b/.test(
       lower
-    )
+    ) ||
+    /(எழுது|மின்னஞ்சல்|கடிதம்|கட்டுரை|செய்தி)/.test(prompt)
   ) {
     return {
       strategy: 'content',
@@ -84,7 +92,10 @@ export function selectRefinementStrategy(
     };
   }
 
-  if (/\b(table|json|csv|checklist|template|outline|schema|bullet)\b/.test(lower)) {
+  if (
+    /\b(table|json|csv|checklist|template|outline|schema|bullet)\b/.test(lower) ||
+    /(பட்டியல்|அட்டவணை|வடிவம்)/.test(prompt)
+  ) {
     return {
       strategy: 'structured',
       reason: 'Detected a structured output format request.',
@@ -92,7 +103,7 @@ export function selectRefinementStrategy(
     };
   }
 
-  if (prompt.trim().length > 350) {
+  if (scriptInfo.codePointCount > 350) {
     return {
       strategy: 'structured',
       reason: 'Longer prompt benefits from clear sectioning.',
@@ -100,7 +111,7 @@ export function selectRefinementStrategy(
     };
   }
 
-  if (prompt.trim().length < 40) {
+  if (scriptInfo.codePointCount < 40) {
     return {
       strategy: 'detailed',
       reason: 'Short prompt benefits from explicit goal and output guidance.',
@@ -134,7 +145,6 @@ export function buildRecommendedAiHint(
     };
   }
 
-  // Honest lightweight workflow hints when Target AI is Auto
   if (strategy === 'coding') {
     const profile = getTargetAiProfile('anthropic');
     return {

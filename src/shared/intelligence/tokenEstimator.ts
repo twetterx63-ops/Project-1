@@ -1,12 +1,21 @@
 import type { TokenEstimateSummary } from './types';
+import { countCodePoints, detectScriptInfo } from './multilingual';
 
-// Pure deterministic token approximation (~4 characters per token).
-// Clearly labeled as approximate — never claims exact tokenizer billing or savings.
+// Pure deterministic token approximation.
+// Uses Unicode code-point counting so Tamil and mixed-language prompts are not
+// distorted by raw UTF-16 length. Clearly labeled as approximate — never exact billing.
 
 export function estimatePromptTokens(text: string): number {
   const trimmed = text.trim();
   if (!trimmed) return 0;
-  return Math.ceil(trimmed.length / 4);
+  const script = detectScriptInfo(trimmed);
+  const codePoints = countCodePoints(trimmed);
+  // Non-Latin scripts such as Tamil typically tokenize into more tokens per character than ASCII English.
+  // Conservative rough factor without claiming exact provider tokenizer counts.
+  if (script.hasTamil) {
+    return Math.ceil(codePoints / 2);
+  }
+  return Math.ceil(codePoints / 4);
 }
 
 export function computeComplexityLabel(tokens: number): TokenEstimateSummary['complexityLabel'] {
@@ -22,6 +31,7 @@ export function computeTokenEstimateSummary(
   const orig = estimatePromptTokens(originalPrompt);
   const refined = estimatePromptTokens(refinedPrompt);
   const delta = refined - orig;
+  const hasNonAscii = detectScriptInfo(originalPrompt).hasTamil || detectScriptInfo(refinedPrompt).hasTamil;
   const deltaLabel =
     delta === 0
       ? 'No size change'
@@ -34,7 +44,7 @@ export function computeTokenEstimateSummary(
     refinedEstimatedTokens: refined,
     deltaTokens: delta,
     deltaLabel,
-    estimationMethod: 'approx_chars_div_4',
+    estimationMethod: hasNonAscii ? 'approx_unicode_chars' : 'approx_chars_div_4',
     complexityLabel: computeComplexityLabel(refined),
   };
 }

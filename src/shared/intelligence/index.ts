@@ -1,4 +1,6 @@
 export * from './types';
+export * from './multilingual';
+export * from './processingMode';
 export * from './targetProfiles';
 export * from './tokenEstimator';
 export * from './strategySelector';

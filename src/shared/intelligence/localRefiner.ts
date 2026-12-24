@@ -1,9 +1,11 @@
 import type { LocalRefinementResult, RefinementStrategyId, TargetAiProfileId } from './types';
+import { detectScriptInfo, preserveMultilingualPrompt } from './multilingual';
 import { selectRefinementStrategy } from './strategySelector';
 import { computeTokenEstimateSummary } from './tokenEstimator';
 
 // Pure deterministic local prompt refinement — ZERO external AI calls, ZERO quota used.
-// Preserves the user's objective and explicit constraints verbatim without inventing facts or intent.
+// Preserves English, Tamil, and mixed-language prompts verbatim without translating
+// or inventing facts/intent.
 
 const SENSITIVE_PATTERNS: { pattern: RegExp; warning: string }[] = [
   {
@@ -22,21 +24,45 @@ const SENSITIVE_PATTERNS: { pattern: RegExp; warning: string }[] = [
 
 function detectMissingInformation(prompt: string): string[] {
   const lower = prompt.toLowerCase();
+  const scriptInfo = detectScriptInfo(prompt);
   const missing: string[] = [];
 
-  if (!/\b(audience|reader|for\s+(?:a|an|my|our)?\s*(?:manager|team|customer|beginner|developer|student|executive|client))\b/.test(lower)) {
+  const hasAudience =
+    /\b(audience|reader|for\s+(?:a|an|my|our)?\s*(?:manager|team|customer|beginner|developer|student|executive|client))\b/.test(
+      lower
+    ) || /(வாடிக்கையாளர்|மாணவர்|குழு|மேலாளர்|ஆரம்பநிலையாளர்)/.test(prompt);
+  if (!hasAudience) {
     missing.push('Target audience (who will read or use the result)');
   }
-  if (!/\b(bullet|table|json|csv|markdown|essay|email|list|outline|summary|paragraph|code|script|step-by-step|steps)\b/.test(lower)) {
+
+  const hasFormat =
+    /\b(bullet|table|json|csv|markdown|essay|email|list|outline|summary|paragraph|code|script|step-by-step|steps)\b/.test(
+      lower
+    ) || /(பட்டியல்|அட்டவணை|மின்னஞ்சல்|சுருக்கம்|குறியீடு|படிப்படியாக)/.test(prompt);
+  if (!hasFormat) {
     missing.push('Preferred output format (e.g. bullet list, table, code block, short email)');
   }
-  if (!/\b(\d+\s*(?:words?|sentences?|bullets?|lines?|paragraphs?|points?|minutes?)|short|brief|concise|detailed|comprehensive)\b/.test(lower)) {
+
+  const hasLength =
+    /\b(\d+\s*(?:words?|sentences?|bullets?|lines?|paragraphs?|points?|minutes?)|short|brief|concise|detailed|comprehensive)\b/.test(
+      lower
+    ) || /(\d+\s*(?:வார்த்தை|வரி|புள்ளி)|சுருக்க|விரிவ)/.test(prompt);
+  if (!hasLength) {
     missing.push('Desired length or level of detail');
   }
-  if (!/\b(tone|style|formal|casual|friendly|professional|neutral|technical|simple|plain english|persuasive)\b/.test(lower)) {
+
+  const hasTone =
+    /\b(tone|style|formal|casual|friendly|professional|neutral|technical|simple|plain english|persuasive)\b/.test(
+      lower
+    ) || /(தொனி|நடை|எளிய|தொழில்முறை|நட்பு)/.test(prompt);
+  if (!hasTone) {
     missing.push('Tone or style preference');
   }
-  if (!/\b(context|background|given|based on|using|for our|we are|i am|my project)\b/.test(lower) && prompt.trim().length < 140) {
+
+  const hasContext =
+    /\b(context|background|given|based on|using|for our|we are|i am|my project)\b/.test(lower) ||
+    /(பின்னணி|திட்டம்|அடிப்படையில்)/.test(prompt);
+  if (!hasContext && scriptInfo.codePointCount < 140) {
     missing.push('Relevant background or source context (only include non-sensitive details)');
   }
 
@@ -49,10 +75,11 @@ function extractExplicitConstraints(prompt: string): string[] {
     .map((l) => l.trim())
     .filter(Boolean);
 
-  const constraintLines = lines.filter((line) =>
-    /\b(must|should|do not|don't|avoid|never|only|limit|under \d+|at most|at least|no more than|maximum|minimum|required|without|exclude|include)\b/i.test(
-      line
-    )
+  const constraintLines = lines.filter(
+    (line) =>
+      /\b(must|should|do not|don't|avoid|never|only|limit|under \d+|at most|at least|no more than|maximum|minimum|required|without|exclude|include)\b/i.test(
+        line
+      ) || /(வேண்டாம்|கூடாது|கண்டிப்பாக|மட்டும்|சேர்க்க|தவிர்க்க|அதிகபட்சம்|குறைந்தபட்சம்)/.test(line)
   );
   return constraintLines.slice(0, 6);
 }
@@ -86,7 +113,8 @@ export function refinePromptLocally(
     targetProfileId?: TargetAiProfileId;
   } = {}
 ): LocalRefinementResult {
-  const original = rawPrompt.trim();
+  const original = preserveMultilingualPrompt(rawPrompt);
+  const scriptInfo = detectScriptInfo(original);
   const selection = selectRefinementStrategy(original, options.strategyOverride);
   const missingInformation = detectMissingInformation(original);
   const explicitConstraints = extractExplicitConstraints(original);
@@ -95,9 +123,15 @@ export function refinePromptLocally(
   );
 
   const keyChanges: string[] = [
-    'Preserved your original request verbatim without changing your intent or inventing context.',
+    'Preserved your original request verbatim without changing your intent, translating text, or inventing context.',
     `Applied a deterministic "${selection.strategy}" structure based on your wording.`,
   ];
+
+  if (scriptInfo.hasTamil) {
+    keyChanges.push(
+      `Preserved ${scriptInfo.label} Unicode text without automatic translation.`
+    );
+  }
 
   const sections: string[] = [];
   sections.push(`Task:\n${original}`);
@@ -107,7 +141,10 @@ export function refinePromptLocally(
     keyChanges.push(`Highlighted ${explicitConstraints.length} explicit constraint line(s) from your prompt.`);
   }
 
-  sections.push(`Output guidance:\n${getStrategyFormatGuidance(selection.strategy)}`);
+  const languageLine = scriptInfo.hasTamil
+    ? ' Reply in the same language mix as the task unless requested otherwise.'
+    : '';
+  sections.push(`Output guidance:\n${getStrategyFormatGuidance(selection.strategy)}${languageLine}`);
 
   if (missingInformation.length > 0) {
     sections.push(
@@ -129,7 +166,9 @@ export function refinePromptLocally(
   return {
     improvedPrompt,
     explanation:
-      'Structured locally using deterministic rules inside your browser. No external AI model was called, no quota was used, and your original objective was preserved without inventing details.',
+      scriptInfo.hasTamil
+        ? `Structured locally in your browser (${scriptInfo.label} preserved verbatim without translation). No external AI model was called and no quota was used.`
+        : 'Structured locally using deterministic rules inside your browser. No external AI model was called, no quota was used, and your original objective was preserved without inventing details.',
     keyChanges,
     missingInformation,
     targetedAspects: ['Clarity', 'Structure', 'Constraints'],
@@ -138,5 +177,6 @@ export function refinePromptLocally(
     provenanceLabel: 'Local refinement — no AI model called.',
     sensitiveDataWarnings,
     tokenEstimate,
+    scriptInfo,
   };
 }

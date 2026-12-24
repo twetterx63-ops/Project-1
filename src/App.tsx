@@ -31,6 +31,13 @@ import { ToastStack } from './components/ui/Toast';
 import { AuthViewStatus } from './components/ui/FeatureStatus';
 import { resolveProviderStatus, type RawManagedAiStatus } from './utils/providerStatus';
 import type { TargetAiProfileId } from './utils/targetAi';
+import {
+  EXTERNAL_REFINEMENT_SCOPE,
+  isConsentGrantValid,
+  type ConsentGrant,
+  type ConsentScopeKey,
+  type ProcessingPreference,
+} from './shared/intelligence';
 import { OverviewPage } from './components/pages/OverviewPage';
 import { HomePage } from './components/pages/HomePage';
 import { PersonalAiHubPage } from './components/pages/PersonalAiHubPage';
@@ -165,6 +172,37 @@ export default function App() {
     }
   };
 
+  // Non-sensitive UI processing preference ('auto' | 'local_only' | 'ai_only').
+  // Consent itself is NEVER enabled by default and stays bound to account/provider/model/scope.
+  const [processingPreference, setProcessingPreference] = useState<ProcessingPreference>(() => {
+    try {
+      const saved = window.localStorage.getItem('p1_processing_preference');
+      if (saved === 'auto' || saved === 'local_only' || saved === 'ai_only') {
+        return saved;
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    return 'auto';
+  });
+
+  const handleSetProcessingPreference = (next: ProcessingPreference) => {
+    setProcessingPreference(next);
+    try {
+      window.localStorage.setItem('p1_processing_preference', next);
+    } catch {
+      // Ignore storage access errors
+    }
+    if (next === 'local_only') {
+      // Immediately clear active in-memory external consent when user chooses Local only
+      setConsentGrant(null);
+    }
+  };
+
+  // In-memory scope-bound consent grant (cleared on logout, account switch, or scope change).
+  // Survives "+ New Chat" when account, provider, model, and scope have NOT changed.
+  const [consentGrant, setConsentGrant] = useState<ConsentGrant | null>(null);
+
   const pushToast = useCallback(
     (title: string, description?: string, tone: ToastMessage['tone'] = 'info') => {
       const id = `t-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -287,6 +325,7 @@ export default function App() {
         setActiveProjectId(null);
         setManagedAiSummary(null);
         setSessionRateLimited(false);
+        setConsentGrant(null);
       }
     });
     return () => unsubscribe();
@@ -431,6 +470,43 @@ export default function App() {
     sessionRateLimited,
   });
 
+  const currentConsentScope: ConsentScopeKey | null = useMemo(() => {
+    if (!firebaseUser?.uid || authStatus !== 'authenticated' || !resolvedTopBarProvider.canCallExternal) {
+      return null;
+    }
+    return {
+      accountId: firebaseUser.uid,
+      provider: managedAiSummary?.isGroqManagedProvider === false ? 'disabled' : 'groq',
+      model: resolvedTopBarProvider.resolvedModel || 'auto',
+      dataScope: EXTERNAL_REFINEMENT_SCOPE,
+    };
+  }, [
+    firebaseUser?.uid,
+    authStatus,
+    resolvedTopBarProvider.canCallExternal,
+    resolvedTopBarProvider.resolvedModel,
+    managedAiSummary?.isGroqManagedProvider,
+  ]);
+
+  // Automatically clear stale consent if account, provider, model, or data scope changes
+  useEffect(() => {
+    if (consentGrant && !isConsentGrantValid(consentGrant, currentConsentScope)) {
+      setConsentGrant(null);
+    }
+  }, [consentGrant, currentConsentScope]);
+
+  const handleGrantConsent = useCallback(() => {
+    if (!currentConsentScope) return;
+    setConsentGrant({
+      ...currentConsentScope,
+      grantedAtIso: new Date().toISOString(),
+    });
+  }, [currentConsentScope]);
+
+  const handleRevokeConsent = useCallback(() => {
+    setConsentGrant(null);
+  }, []);
+
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const matchedPages = QUICK_PAGES.filter(
@@ -478,8 +554,9 @@ export default function App() {
           activeProjectId={activeProjectId}
           onSelectProject={setActiveProjectId}
           activeProviderLabel={
-            resolvedTopBarProvider.state === 'Provider available' && managedAiSummary?.configuredModel
-              ? `Groq · ${managedAiSummary.configuredModel}`
+            resolvedTopBarProvider.state === 'Provider available' &&
+            (resolvedTopBarProvider.resolvedModel || managedAiSummary?.configuredModel)
+              ? `Groq · ${resolvedTopBarProvider.resolvedModel || managedAiSummary?.configuredModel}`
               : resolvedTopBarProvider.state
           }
           activeProviderState={resolvedTopBarProvider.state}
@@ -511,6 +588,12 @@ export default function App() {
               sessionRateLimited={sessionRateLimited}
               onSessionRateLimited={() => setSessionRateLimited(true)}
               defaultTargetAi={defaultTargetAi}
+              processingPreference={processingPreference}
+              onChangeProcessingPreference={handleSetProcessingPreference}
+              consentGrant={consentGrant}
+              currentConsentScope={currentConsentScope}
+              onGrantConsent={handleGrantConsent}
+              onRevokeConsent={handleRevokeConsent}
               chatResetKey={chatResetKey}
               onRefreshWorkspaceData={() => void loadSidebarWorkspaceData()}
               onOpenAuth={() => setAuthModalOpen(true)}

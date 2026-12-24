@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -11,19 +11,28 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
-import type {
-  PromptIntelligenceResult,
-  TargetAiProfileId,
+import {
+  computePromptFingerprint,
+  isPolicyResultStale,
+  type PromptIntelligenceResult,
+  type TargetAiProfileId,
 } from '../../shared/intelligence';
 import { SafeMarkdown } from '../../utils/safeMarkdown';
 import { TargetAiSelect } from '../ui/TargetAiSelect';
 
 interface RefinementResultCardProps {
   result: PromptIntelligenceResult;
-  onCopy?: (text: string) => void;
+  onCopySuccess?: (text: string) => void;
+  onCopyError?: () => void;
   onEditSave?: (id: string, nextPrompt: string) => void;
   onChangeTargetAi?: (id: string, nextTarget: TargetAiProfileId) => void;
   onOpenPolicyWorkspace?: (originalPrompt: string, provider: 'openai' | 'anthropic' | 'gemini') => void;
+}
+
+function mapTargetToPolicyProvider(targetId: TargetAiProfileId): 'openai' | 'anthropic' | 'gemini' {
+  if (targetId === 'anthropic') return 'anthropic';
+  if (targetId === 'gemini') return 'gemini';
+  return 'openai';
 }
 
 /**
@@ -33,18 +42,27 @@ interface RefinementResultCardProps {
  */
 export function RefinementResultCard({
   result,
-  onCopy,
+  onCopySuccess,
+  onCopyError,
   onEditSave,
   onChangeTargetAi,
   onOpenPolicyWorkspace,
 }: RefinementResultCardProps) {
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState(result.improvedPrompt);
   const [openSection, setOpenSection] = useState<
     null | 'recommended' | 'efficiency' | 'improved' | 'policy'
   >(null);
+  const manualCopyRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!editing) {
+      setEditDraft(result.improvedPrompt);
+    }
+  }, [result.improvedPrompt, editing]);
 
   const toggleSection = (key: 'recommended' | 'efficiency' | 'improved' | 'policy') => {
     setOpenSection((prev) => (prev === key ? null : key));
@@ -52,14 +70,26 @@ export function RefinementResultCard({
 
   const handleCopy = async () => {
     const text = editing ? editDraft : result.improvedPrompt;
+    setCopied(false);
+    setCopyFailed(false);
+
+    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+      setCopyFailed(true);
+      onCopyError?.();
+      window.setTimeout(() => manualCopyRef.current?.select(), 0);
+      return;
+    }
+
     try {
       await navigator.clipboard.writeText(text);
+      setCopied(true);
+      onCopySuccess?.(text);
+      window.setTimeout(() => setCopied(false), 1800);
     } catch {
-      // Clipboard may be restricted in sandboxed frames
+      setCopyFailed(true);
+      onCopyError?.();
+      window.setTimeout(() => manualCopyRef.current?.select(), 0);
     }
-    setCopied(true);
-    onCopy?.(text);
-    window.setTimeout(() => setCopied(false), 1800);
   };
 
   const handleSaveEdit = () => {
@@ -75,6 +105,23 @@ export function RefinementResultCard({
     result.keyChanges.length > 0 ||
     Boolean(result.missingInformation && result.missingInformation.length > 0) ||
     Boolean(result.sensitiveDataWarnings && result.sensitiveDataWarnings.length > 0);
+
+  const targetMismatch =
+    Boolean(result.adaptedForTargetId) && result.adaptedForTargetId !== result.targetProfile.id;
+
+  const isPolicyStale = result.policyCheck
+    ? isPolicyResultStale({
+        resultId: `policy-${result.id}`,
+        resultPrompt: result.originalPrompt,
+        resultProvider: result.policyCheck.provider,
+        resultPromptStored: false,
+        sourcePromptFingerprint: result.policyCheck.evaluatedPromptFingerprint,
+        editorPrompt: result.originalPrompt,
+        editorProvider: mapTargetToPolicyProvider(result.targetProfile.id),
+      }) ||
+      result.policyCheck.evaluatedPromptFingerprint !==
+        computePromptFingerprint(result.originalPrompt)
+    : false;
 
   return (
     <article
@@ -94,12 +141,39 @@ export function RefinementResultCard({
           </span>
           <span className="text-[#8690A2]" aria-hidden="true">·</span>
           <span className="text-[#A9B1C0]">For {result.targetProfile.label}</span>
+          {result.scriptInfo?.hasTamil && (
+            <>
+              <span className="text-[#8690A2]" aria-hidden="true">·</span>
+              <span className="text-[#A9B1C0]">{result.scriptInfo.label} preserved</span>
+            </>
+          )}
         </div>
         <span className="text-[11.5px] text-[#8690A2] capitalize">
           {result.strategy.strategy}
           {result.strategy.method === 'deterministic_heuristic' ? ' (auto)' : ''}
         </span>
       </div>
+
+      {/* Honest provenance reason when auto-local ran */}
+      {result.provenanceReason && (
+        <div className="px-4 py-2 border-b border-[#2E3440] bg-[#171A21]/40 text-[12px] text-[#A9B1C0]">
+          {result.provenanceReason}
+        </div>
+      )}
+
+      {/* Honest notice when destination AI label changed after generation */}
+      {(targetMismatch || result.targetChangedNotice) && (
+        <div
+          role="status"
+          className="mx-4 mt-3 rounded-lg border border-amber-500/35 bg-amber-950/20 px-3 py-2 text-[12px] text-amber-200 flex items-start gap-2"
+        >
+          <AlertTriangle className="h-3.5 w-3.5 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+          <span>
+            {result.targetChangedNotice ||
+              `Destination profile updated to ${result.targetProfile.label}. The prompt text above has not been re-adapted for ${result.targetProfile.label} yet.`}
+          </span>
+        </div>
+      )}
 
       {/* Sensitive-data local warning (when present) */}
       {result.sensitiveDataWarnings && result.sensitiveDataWarnings.length > 0 && (
@@ -163,6 +237,36 @@ export function RefinementResultCard({
         ) : (
           <SafeMarkdown content={result.improvedPrompt} />
         )}
+
+        {/* Manual copy fallback shown ONLY when Clipboard API is blocked/fails */}
+        {copyFailed && (
+          <div
+            role="alert"
+            className="mt-3 rounded-lg border border-amber-500/40 bg-amber-950/25 p-3 space-y-2 text-[12px]"
+          >
+            <div className="flex items-center justify-between gap-2 text-amber-200">
+              <span className="font-medium">
+                Automatic copy was blocked by the browser. Select the text below and copy manually.
+              </span>
+              <button
+                type="button"
+                onClick={() => setCopyFailed(false)}
+                className="text-amber-300 hover:underline shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+            <textarea
+              ref={manualCopyRef}
+              readOnly
+              value={editing ? editDraft : result.improvedPrompt}
+              onFocus={(e) => e.currentTarget.select()}
+              rows={4}
+              aria-label="Manual copy text"
+              className="w-full rounded-md border border-[#353B46] bg-[#101217] p-2.5 text-[12.5px] text-[#E8ECF3] font-mono leading-relaxed focus:outline-none focus:border-[#5687ED]"
+            />
+          </div>
+        )}
       </div>
 
       {/* Compact action toolbar */}
@@ -181,7 +285,7 @@ export function RefinementResultCard({
             ) : (
               <>
                 <Copy className="h-3.5 w-3.5 text-[#A9B1C0]" aria-hidden="true" />
-                <span>Copy</span>
+                <span>{copyFailed ? 'Retry copy' : 'Copy'}</span>
               </>
             )}
           </button>
@@ -297,7 +401,9 @@ export function RefinementResultCard({
                 <p className="font-medium text-[#E8ECF3]">{result.tokenEstimate.complexityLabel}</p>
               </div>
               <p className="col-span-full text-[11px] text-[#8690A2]">
-                Token counts are rough approximations (~4 chars/token) — not exact billing figures.
+                {result.tokenEstimate.estimationMethod === 'approx_unicode_chars'
+                  ? 'Token counts are rough Unicode approximations (non-ASCII scripts such as Tamil may tokenize differently) — not exact billing figures.'
+                  : 'Token counts are rough approximations (~4 chars/token) — not exact billing figures.'}
               </p>
             </div>
           )}
@@ -355,19 +461,24 @@ export function RefinementResultCard({
               className="w-full px-4 py-2.5 flex items-center justify-between text-[12.5px] font-medium text-[#A9B1C0] hover:text-[#E8ECF3] hover:bg-[#282D38]/60 transition-colors"
             >
               <span className="flex items-center gap-2">
-                <ShieldCheck
-                  className={`h-3.5 w-3.5 ${
-                    result.policyCheck.severity === 'Low'
-                      ? 'text-emerald-400'
-                      : result.policyCheck.severity === 'Medium'
-                        ? 'text-amber-400'
-                        : 'text-red-400'
-                  }`}
-                  aria-hidden="true"
-                />
+                {isPolicyStale ? (
+                  <AlertTriangle className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                ) : (
+                  <ShieldCheck
+                    className={`h-3.5 w-3.5 ${
+                      result.policyCheck.severity === 'Low'
+                        ? 'text-emerald-400'
+                        : result.policyCheck.severity === 'Medium'
+                          ? 'text-amber-400'
+                          : 'text-red-400'
+                    }`}
+                    aria-hidden="true"
+                  />
+                )}
                 <span>
-                  Policy Check · {result.policyCheck.severity} ({result.policyCheck.findingsCount}{' '}
-                  finding{result.policyCheck.findingsCount === 1 ? '' : 's'})
+                  {isPolicyStale
+                    ? `Policy Check · Outdated (${result.policyCheck.provider})`
+                    : `Policy Check · ${result.policyCheck.severity} (${result.policyCheck.findingsCount} finding${result.policyCheck.findingsCount === 1 ? '' : 's'})`}
                 </span>
               </span>
               {openSection === 'policy' ? (
@@ -378,11 +489,21 @@ export function RefinementResultCard({
             </button>
             {openSection === 'policy' && (
               <div className="px-4 pb-3.5 pt-1 space-y-2.5 text-[12.5px] text-[#A9B1C0] leading-relaxed">
+                {isPolicyStale && (
+                  <div className="rounded-lg border border-amber-500/40 bg-amber-950/25 px-3 py-2 text-[12px] text-amber-200">
+                    These findings were evaluated for{' '}
+                    <strong className="text-amber-100">{result.policyCheck.provider}</strong> and
+                    are now outdated after changing the destination platform or prompt text. Re-run
+                    Policy Intelligence to evaluate the updated target.
+                  </div>
+                )}
+
                 <p className="text-[11.5px] text-[#8690A2]">
                   Evaluated with deterministic rules for {result.policyCheck.provider} against the
                   exact submitted prompt (not a probability of enforcement).
                 </p>
-                {result.policyCheck.findings.length > 0 ? (
+
+                {!isPolicyStale && result.policyCheck.findings.length > 0 ? (
                   <ul className="space-y-2">
                     {result.policyCheck.findings.map((f) => (
                       <li
@@ -401,11 +522,12 @@ export function RefinementResultCard({
                       </li>
                     ))}
                   </ul>
-                ) : (
+                ) : !isPolicyStale ? (
                   <p className="text-emerald-300">No deterministic policy risks matched.</p>
-                )}
+                ) : null}
 
-                {result.policyCheck.saferAlternative &&
+                {!isPolicyStale &&
+                  result.policyCheck.saferAlternative &&
                   result.policyCheck.saferAlternative.trim() !== result.originalPrompt.trim() && (
                     <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/15 p-2.5 space-y-1">
                       <p className="text-[11.5px] font-medium text-emerald-300">
@@ -421,7 +543,10 @@ export function RefinementResultCard({
                   <button
                     type="button"
                     onClick={() =>
-                      onOpenPolicyWorkspace(result.originalPrompt, result.policyCheck!.provider)
+                      onOpenPolicyWorkspace(
+                        result.originalPrompt,
+                        mapTargetToPolicyProvider(result.targetProfile.id)
+                      )
                     }
                     className="text-[12px] font-medium text-[#5687ED] hover:underline underline-offset-2"
                   >

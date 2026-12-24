@@ -781,14 +781,21 @@ export function buildKnowledgeGuidedRefinementInstructions(params: {
 
   const depthDirective =
     analysis.refinementDepth === 'no_change'
-      ? 'Depth A (No change): The original prompt is already clear. Return it unchanged or with negligible polish only; do NOT expand it.'
+      ? 'Depth A (No change): The original prompt is already clear. Return it verbatim with explanation "Your prompt is already clear. No changes needed." and do NOT expand it.'
       : analysis.refinementDepth === 'light'
-        ? 'Depth B (Light): Keep the refined prompt concise and close to original scope. Do NOT add generic templates, controversies, research rubrics, or heavy sections.'
+        ? 'Depth B (Light): Keep the refined prompt concise and close to original scope. Do NOT add generic templates, unrequested controversies, research rubrics, or heavy sections.'
         : analysis.refinementDepth === 'balanced'
           ? 'Depth C (Balanced): Add concise, task-relevant clarity and structure while keeping all stated constraints intact.'
           : analysis.refinementDepth === 'detailed'
             ? 'Depth D (Detailed): Provide well-structured, comprehensive instructions proportionate to the stated technical/planning complexity.'
             : 'Depth E (Clarification needed): Essential information is missing or requirements conflict. Do NOT invent missing facts; note the exact gap or conflict clearly in explanation and keyChanges.';
+
+  const languageDirective =
+    lang === 'ta'
+      ? 'Write improvedPrompt, explanation, and keyChanges in natural Tamil without appending English boilerplate. Keep code/identifiers/proper nouns intact when relevant.'
+      : lang === 'mixed_ta_en'
+        ? 'Preserve the mixed Tamil-English style. Keep technical terminology, code, library names, and identifiers in English. Do NOT flatten everything into English or Tamil.'
+        : 'Keep improvedPrompt, explanation, and keyChanges in clear English (preserving any quoted non-English text verbatim).';
 
   const targetLabel =
     params.targetMode === 'profile' || params.targetProvider === 'generic'
@@ -803,6 +810,8 @@ ${coreLines.join('\n')}
 
 Strict boundaries:
 - Preserve original intent, all explicit constraints, and user language/script verbatim (do NOT auto-translate English, Tamil, or mixed Tamil-English unless requested).
+- ${languageDirective}
+- Do NOT introduce unrequested controversies, edge cases, assumptions, or requirements unless relevant.
 - Do NOT embed mandatory generic placeholders (such as [INSERT TONE] or [specify if applicable]) inside improvedPrompt. Keep improvedPrompt immediately usable.
 - Never invent personal beliefs, affiliations, facts, citations, prices, quotas, benchmarks, or model capabilities.
 - Never claim guaranteed outputs, account safety, or policy compliance.

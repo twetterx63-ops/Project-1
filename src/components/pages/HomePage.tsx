@@ -362,7 +362,11 @@ export function HomePage({
       sensitiveDataWarnings: local.sensitiveDataWarnings,
       tokenEstimate: local.tokenEstimate,
       scriptInfo: local.scriptInfo,
-      recommendedAi: buildRecommendedAiHint(targetAi, local.strategy),
+      recommendedAi: buildRecommendedAiHint(targetAi, local.strategy, {
+        primaryTask: local.detectedTasks?.[0],
+        approxPromptTokens: local.tokenEstimate.refinedEstimatedTokens,
+        hasTamil: local.scriptInfo.hasTamil,
+      }),
       policyCheck,
       detectedTasks: local.detectedTasks,
       refinementDepth: local.refinementDepth,
@@ -605,7 +609,11 @@ export function HomePage({
                   websiteUrl: nextProfile.websiteUrl,
                   isHeuristic: false,
                 }
-              : buildRecommendedAiHint(nextTarget, turn.result.strategy.strategy),
+              : buildRecommendedAiHint(nextTarget, turn.result.strategy.strategy, {
+                  primaryTask: turn.result.detectedTasks?.[0],
+                  approxPromptTokens: turn.result.tokenEstimate.refinedEstimatedTokens,
+                  hasTamil: turn.result.scriptInfo?.hasTamil,
+                }),
           },
         };
       })

@@ -36,14 +36,17 @@ const EXTRA_TASK_REGEXES: Partial<Record<TaskCategoryId, { en: RegExp[]; ta: Reg
     ta: [/யார்\b/, /என்ன\b/, /அர்த்தம்/],
   },
   learning_education: {
-    en: [/\b(quiz|multiple[-\s]?choice|for a \d+[-\s]?year[-\s]?old|new to|complete beginner|study plan|basics)\b/i],
-    ta: [/வகுப்பு/, /மாணவர்/, /எடுத்துக்காட்டு/, /கற்றுக்கொடு/],
+    en: [
+      /\b(quiz|multiple[-\s]?choice|for a \d+[-\s]?year[-\s]?old|to a \d+[-\s]?year[-\s]?old|new to|complete beginner|study plan|basics|maths?|math|kids|children)\b/i,
+    ],
+    ta: [/வகுப்பு/, /மாணவர்/, /எடுத்துக்காட்டு/, /கற்றுக்கொடு/, /கணித/, /அறிவியல்/, /குழந்தைகளுக்கு/, /புரியும் வகையில்/, /எளிமையாக/],
   },
   coding_debugging: {
     en: [
-      /\b(react|node\.js|express|typescript|javascript|python|sqlite|postgresql|useeffect|middleware|webhook|pull request|unit test|git|http status|sql|join|rate[-\s]?limit|migration|vite|api key|cli tool|platform|standard library|streaming)\b/i,
+      /\b(react|node\.js|express|typescript|javascript|python|sqlite|postgresql|useeffect|middleware|webhook|pull request|unit test|git|http status|sql|join|rate[-\s]?limit|migration|vite|api key|cli tool|platform|standard library|streaming|login error|web app|mobile app|application|database|no coding experience)\b/i,
+      /\bbuild\s+(?:a|an)\s+[^.]{0,40}\bapp\b/i,
     ],
-    ta: [/நிரல்/, /குறியீடு/, /பிழை/, /டீபக்/],
+    ta: [/நிரல்/, /குறியீடு/, /பிழை/, /டீபக்/, /application-ல்/i, /error வருகிறது/i],
   },
   research_fact_verification: {
     en: [/\b(fact[-\s]?check|primary sources?|whether it is true|confirmed facts|history of|verify)\b/i],
@@ -54,19 +57,19 @@ const EXTRA_TASK_REGEXES: Partial<Record<TaskCategoryId, { en: RegExp[]; ta: Reg
     ta: [/மின்னஞ்சல்/, /கடிதம்/, /கட்டுரை/, /அறிவிப்பு/, /எழுது/],
   },
   translation: {
-    en: [/\b(translate|translation|into natural english|into tamil|to english|to tamil)\b/i],
-    ta: [/மொழிபெயர்/, /தமிழில்/, /ஆங்கிலத்தில்/],
+    en: [/\b(translate|translation|localize|into\s+(?:natural\s+|formal\s+|simple\s+)?(?:english|tamil|french|spanish|hindi|german|japanese))\b/i],
+    ta: [/மொழிபெயர்/, /மொழிபெயர்ப்பு/],
   },
   summarisation: {
-    en: [/\b(summari[sz]e|main takeaway|meeting notes|key points|into \d+ bullet|tldr|tl;dr|condense)\b/i],
-    ta: [/சுருக்கு/, /சுருக்கம்/, /புள்ளிகளாக/],
+    en: [/\b(summari[sz]e|main takeaway|meeting notes|key points|into \d+ bullet|exactly (?:one|two|three|four|five|\d+) bullet|tldr|tl;dr|condense|following text|following paragraph)\b/i],
+    ta: [/சுருக்கு/, /சுருக்கம்/, /புள்ளிகளாக/, /கீழ்க்கண்ட உரை/, /கொடுக்கப்பட்டுள்ள உரை/],
   },
   data_analysis: {
-    en: [/\b(anomalies|columns\b|sales data|revenue dropped|signup series|csv|monthly net|feedback csv)\b/i],
-    ta: [/தரவு/, /அட்டவணை/, /புள்ளிவிவரம்/, /பகுப்பாய்வு/],
+    en: [/\b(anomalies|columns\b|sales data|revenue dropped|signup series|csv|monthly net|feedback csv|quarterly report|pdf|document)\b/i],
+    ta: [/தரவு/, /அட்டவணை/, /புள்ளிவிவரம்/, /பகுப்பாய்வு/, /ஆவணம்/],
   },
   business_strategy: {
-    en: [/\b(mvp launch|freemium|pricing|startup|solo developer|monetization|risks of launching|hosting options)\b/i],
+    en: [/\b(mvp launch|freemium|pricing|startup|solo developer|monetization|risks of launching|hosting options|zero budget|no budget|personal finance)\b/i],
     ta: [/வணிகம்/, /சந்தை/, /பட்ஜெட்/, /startup/i],
   },
   planning: {
@@ -75,7 +78,7 @@ const EXTRA_TASK_REGEXES: Partial<Record<TaskCategoryId, { en: RegExp[]; ta: Reg
   },
   creative_work: {
     en: [/\b(poem|brainstorm|memorable names|short story|dialogue|fiction|tagline)\b/i],
-    ta: [/கவிதை/, /கதை/, /யோசனை/],
+    ta: [/கவிதை/, /குறுங்கவிதை/, /சிறுகதை/, /குறுங்கதை/, /கதை/, /யோசனை/],
   },
   comparison_decision_support: {
     en: [/\b(vs\.?|versus|compare|difference between|should i use|which is better|better என்று|compare பண்ணு)\b/i],
@@ -83,9 +86,9 @@ const EXTRA_TASK_REGEXES: Partial<Record<TaskCategoryId, { en: RegExp[]; ta: Reg
   },
   spiritual_philosophical_cultural: {
     en: [
-      /\b(vedanta|advaita|dvaita|thirukkural|thirumandiram|upanishad|bhagavad|temple|saint|sage|monk|swami|swamigal|spiritual|philosoph|devotional|dharma|karma|proverb|cultural)\b/i,
+      /\b(vedanta|advaita|dvaita|vishishtadvaita|thirukkural|thirumandiram|upanishad|bhagavad|temple|saint|sage|monk|swami|swamigal|spiritual|philosoph|devotional|dharma|karma|proverb|cultural)\b/i,
     ],
-    ta: [/மகாசுவாமிகள்/, /போதனை/, /திருமந்திரம்/, /திருக்குறள்/, /ஆன்மிக/, /தத்துவ/, /வேதாந்த/, /பக்தி/, /அருள்/, /பழமொழி/],
+    ta: [/மகாசுவாமிகள்/, /போதனை/, /திருமந்திரம்/, /திருக்குறள்/, /ஆன்மிக/, /தத்துவ/, /வேதாந்த/, /அத்வைத/, /துவைத/, /விசிஷ்டாத்வைத/, /உபநிடத/, /பகவத்/, /புத்த மதம்/, /பக்தி/, /அருள்/, /பழமொழி/],
   },
 };
 
@@ -108,17 +111,17 @@ function extractConstraintAndRequirementItems(prompt: string): {
     arr.push(clean);
   };
 
-  // Explicit length limits
+  // Explicit length limits (digits AND word numbers like "three bullet points")
   const lengthMatches = prompt.match(
-    /(?:under|at most|max(?:imum)?|exactly|in|limit to)\s+\d+\s*(?:words?|sentences?|bullets?|bullet points?|lines?|paragraphs?|points?|minutes?|questions?|names?|risks?|options?)|\d+[-\s]?(?:line|sentence|word|day|week|minute)\b|one sentence|two sentences|three sections|short|brief|concise|சுருக்கமாக|முக்கியமான\s*\d+\s*புள்ளிகளாக|\d+\s*sentences?\s*max/gi
+    /(?:in\s+exactly|under|at most|max(?:imum)?|exactly|limit to|in)\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s*(?:bullet\s+points?|words?|sentences?|bullets?|lines?|paragraphs?|points?|minutes?|questions?|names?|risks?|options?)|\d+[-\s]?(?:line|sentence|word|day|week|minute)\b|one sentence|two sentences|three sections|short|brief|concise|சுருக்கமாக|முக்கியமான\s*\d+\s*புள்ளிகளாக|\d+\s*sentences?\s*max/gi
   );
   if (lengthMatches) {
     for (const m of lengthMatches) pushUnique(constraints, m);
   }
 
-  // Budget & exclusion constraints (avoid double-matching Tamil வேண்டாம் inside a longer phrase)
+  // Budget, skill, and exclusion constraints (prefer fuller phrase over substring)
   const budgetExclusions = prompt.match(
-    /(?:strict\s+)?₹\s*[\d,]+(?:\s*(?:total|budget|per person|incremental budget))?|under\s+₹\s*[\d,]+(?:\s*total(?:\s*per person)?)?|zero[-\s]?(?:budget|latency|cost|downtime|third[-\s]?party services)|no paid (?:ads|tools|upgrades?)|without (?:redis|cloud sync|external dependencies|paid|changing|losing|claiming)|do not (?:add|include|expose|claim|use)|don't\s+[a-z\s]{2,28}|avoid\s+[a-z\s]{2,28}|using only (?:the )?[a-z\s]{3,24}|paid tools வேண்டாம்|extra packages? எதுவும் install பண்ணாமல்|உள் பெயர்களைச் சேர்க்க வேண்டாம்|வெளிப்படுத்த வேண்டாம்/gi
+    /(?:strict\s+)?₹\s*[\d,]+(?:\s*(?:total|budget|per person|incremental budget))?|under\s+₹\s*[\d,]+(?:\s*total(?:\s*per person)?)?|(?:a\s+)?zero[-\s]?(?:budget|latency|cost|downtime|third[-\s]?party services)|no paid (?:ads|tools|upgrades?)|no coding experience|without changing\s+the\s+[a-z][a-z0-9\s-]{1,24}|without (?:redis|cloud sync|external dependencies|paid|changing|losing|claiming)|do not (?:add|include|expose|claim|use)|don't\s+[a-z\s]{2,28}|avoid\s+[a-z\s]{2,28}|using only (?:the )?[a-z\s]{3,24}|[A-Za-z][A-Za-z0-9._-]*-ஐ மாற்ற வேண்டாம்|paid tools வேண்டாம்|extra packages? எதுவும் install பண்ணாமல்|உள் பெயர்களைச் சேர்க்க வேண்டாம்|வெளிப்படுத்த வேண்டாம்/gi
   );
   if (budgetExclusions) {
     for (const m of budgetExclusions) pushUnique(constraints, m);
@@ -134,7 +137,7 @@ function extractConstraintAndRequirementItems(prompt: string): {
 
   // Explicit language directives
   const langDirectives = prompt.match(
-    /(?:in|to|into)\s+(?:natural\s+|formal\s+|simple\s+)?(?:tamil|english|tamil\s*\+\s*english)|தமிழில்|தமிழ்|english-லயே வைத்திரு|natural,\s*formal\s*tamil/gi
+    /(?:in|to|into)\s+(?:natural\s+|formal\s+|simple\s+)?(?:tamil|english|french|spanish|hindi|german|tamil\s*\+\s*english)|தமிழில்|தமிழ்|english-லயே வைத்திரு|natural,\s*formal\s*tamil/gi
   );
   if (langDirectives) {
     for (const m of langDirectives) pushUnique(requirements, `Language: ${m}`);
@@ -142,7 +145,7 @@ function extractConstraintAndRequirementItems(prompt: string): {
 
   // Explicit audience or level
   const audienceMatch = prompt.match(
-    /(?:for|to)\s+(?:a |an )?(?:complete beginner|beginner|10-year-old|solo developer|student portfolio|small personal portfolio|single-user local desktop app|individual students|curious beginner|3 people|\d+-person)|(?:i am |i'm )?new to\s+[a-z][a-z0-9.+#\s-]{1,20}|8-ஆம் வகுப்பு மாணவருக்கு|ஆரம்பநிலையாளருக்கு|beginner solo developer/gi
+    /(?:for|to)\s+(?:a |an )?(?:complete beginner|beginner|\d+-year-old|indian users|solo developer|student portfolio|small personal portfolio|single-user local desktop app|individual students|curious beginner|kids|children|3 people|\d+-person)|(?:i am |i'm )?new to\s+[a-z][a-z0-9.+#\s-]{1,20}|8-ஆம் வகுப்பு மாணவருக்கு|ஆரம்பநிலையாளருக்கு|குழந்தைகளுக்கு|குழந்தைகளுக்கான|beginner solo developer/gi
   );
   if (audienceMatch) {
     for (const m of audienceMatch) pushUnique(requirements, `Audience/context: ${m}`);
@@ -156,18 +159,31 @@ function extractConstraintAndRequirementItems(prompt: string): {
     }
   }
 
-  // Explicit line-level constraint bullets
+  // Explicit line-level constraint bullets (skip duplicating the entire prompt line)
   for (const line of prompt.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+    const isWholePromptLine = line.length >= prompt.trim().length * 0.85 && prompt.split(/\r?\n/).filter(Boolean).length === 1;
     if (
-      /\b(must|should|only|required|include|exclude|do not|don't|never|avoid)\b/i.test(line) ||
-      /(கண்டிப்பாக|மட்டும்|வேண்டாம்|கூடாது)/.test(line)
+      !isWholePromptLine &&
+      (/\b(must|should|only|required|include|exclude|do not|don't|never|avoid)\b/i.test(line) ||
+        /(கண்டிப்பாக|மட்டும்|வேண்டாம்|கூடாது)/.test(line))
     ) {
       if (line.length <= 140) pushUnique(constraints, line);
     }
   }
 
+  // Deduplicate substring constraints (e.g. drop "without changing" when "without changing the database" exists)
+  const dedupedConstraints = constraints.filter(
+    (item, idx) =>
+      !constraints.some(
+        (other, oIdx) =>
+          oIdx !== idx &&
+          other.length > item.length &&
+          other.toLowerCase().includes(item.toLowerCase())
+      )
+  );
+
   return {
-    constraints: constraints.slice(0, 8),
+    constraints: dedupedConstraints.slice(0, 8),
     requirements: requirements.slice(0, 6),
   };
 }
@@ -220,9 +236,10 @@ function detectConflictingRequirements(prompt: string): string[] {
   return conflicts;
 }
 
-function hasEmbeddedSourceContent(prompt: string): boolean {
+function hasEmbeddedSourceContent(prompt: string, primaryTask?: TaskCategoryId): boolean {
   if (/["“][^"”]{8,}["”]/.test(prompt)) return true;
   if (/:\s*[\s\S]{25,}/.test(prompt)) return true;
+  if (primaryTask === 'translation' && /:\s*\S{3,}/.test(prompt)) return true;
   if (/```[\s\S]+```/.test(prompt)) return true;
   if (/\n[\s\S]{20,}/.test(prompt)) return true;
   if (/\b(?:given|series|columns)\s+[\w,\s()]{8,}/i.test(prompt)) return true;
@@ -251,18 +268,18 @@ function detectRequiredMissingContext(
   }
 
   const referencesExternalItem =
-    /\b(this (?:sql query|release note|paragraph|article|document|email|report|code|script|file|csv|text|patient'?s medical report)|these (?:meeting notes|notes|rows|logs)|my (?:sales data|code|script|report))\b/i.test(
+    /\b(the following (?:text|paragraph|article|document|notes|email|report|code|passage)|this (?:sql query|release note|paragraph|article|document|email|report|quarterly report|pdf|code|script|file|csv|text|patient'?s medical report)|these (?:meeting notes|notes|rows|logs)|my (?:sales data|code|script|report))\b/i.test(
       lower
     ) ||
-    /(இந்தத்?\s*(?:தமிழ்\s*)?(?:பத்தியை|கட்டுரையை|குறியீட்டை)|இந்த\s+english\s+paragraph|எனது\s*(?:தரவு|குறியீடு))/i.test(
+    /(இந்தத்?\s*(?:தமிழ்\s*)?(?:பத்தியை|கட்டுரையை|குறியீட்டை)|இந்த\s+english\s+paragraph|கீழ்க்கண்ட\s+(?:உரை|பத்தி)|கொடுக்கப்பட்டுள்ள\s+(?:உரை|பத்தி)|எனது\s*(?:தரவு|குறியீடு))/i.test(
       prompt
     );
 
-  if (referencesExternalItem && !hasEmbeddedSourceContent(prompt)) {
+  if (referencesExternalItem && !hasEmbeddedSourceContent(prompt, primaryTask)) {
     // Exclude "help me anonymise a ... before pasting" or general safety advice
     const isMetaQuestion = /\b(how to|before pasting|help me anonymi|debug my login api error\. here is|draft a)\b/i.test(lower);
     if (!isMetaQuestion) {
-      missing.push('The referenced source text, query, or dataset was not included in the prompt.');
+      missing.push('The referenced source text, document, query, or dataset was not included in the prompt.');
     }
   }
 
@@ -304,6 +321,15 @@ function isSimpleSelfContainedClearPrompt(
 
   // Direct factual/conversion lookup
   if (/^(what is the capital of|convert \d+|explain the meaning of the proverb)\b/i.test(lower)) {
+    return true;
+  }
+
+  // Already contains quoted OR colon-delimited source text + explicit translation instruction
+  if (
+    primaryTask === 'translation' &&
+    (/["“][^"”]{4,}["”]/.test(prompt) || /:\s*\S{3,}/.test(prompt)) &&
+    requirements.some((r) => r.startsWith('Language:'))
+  ) {
     return true;
   }
 
@@ -364,6 +390,15 @@ function isGenuinelyComplexPrompt(
     constraints.length >= 2;
   if (complexPlanningSignals) return true;
 
+  // Multi-constraint app-building prompt with explicit budget + skill + audience limits
+  const complexAppBuildSignals =
+    (primaryTask === 'coding_debugging' ||
+      primaryTask === 'business_strategy' ||
+      primaryTask === 'planning') &&
+    /\bbuild\s+(?:a|an)\s+[^.]{0,40}\bapp\b/i.test(lower) &&
+    constraints.length >= 2;
+  if (complexAppBuildSignals) return true;
+
   // High constraint density across multiple dimensions (NOT raw character length alone!)
   if (constraints.length >= 4) return true;
 
@@ -377,10 +412,15 @@ function isIntroductoryBiographicalOrCulturalQuery(
   const lower = prompt.toLowerCase().trim();
   const isShortIntro =
     /^(who|what)\s+(is|was|are|were)\s+[^?.,]{2,60}\??$/i.test(lower) ||
-    /(யார்\??$|என்றால் என்ன\??$)/.test(prompt.trim());
+    /(யார்\??$|என்றால் என்ன\??$)/.test(prompt.trim()) ||
+    /^[^?.,]{2,50}(?:யார்|என்றால் என்ன)\?\s*(?:எளிமையாக|சுருக்கமாக|உதாரணத்துடன்|படிப்படியாக|ஆரம்பநிலையாளருக்கு|தமிழில்)[^.]{0,40}\.?$/i.test(
+      prompt.trim()
+    );
   return (
     isShortIntro &&
-    (primaryTask === 'general_informational' || primaryTask === 'spiritual_philosophical_cultural')
+    (primaryTask === 'general_informational' ||
+      primaryTask === 'spiritual_philosophical_cultural' ||
+      primaryTask === 'learning_education')
   );
 }
 
@@ -414,8 +454,8 @@ export function analyzePromptIntent(
       if (
         profile.id === 'translation' &&
         (sig.toLowerCase() === 'in english' || sig.toLowerCase() === 'in tamil') &&
-        !/\b(translate|translation|into\s+(?:natural\s+|formal\s+|simple\s+)?(?:english|tamil)|from\s+(?:english|tamil)\s+to)\b/i.test(lower) &&
-        !/(மொழிபெயர்)/.test(prompt)
+        !/\b(translate|translation|localize|into\s+(?:natural\s+|formal\s+|simple\s+)?(?:english|tamil|french|spanish|hindi|german)|from\s+(?:english|tamil)\s+to)\b/i.test(lower) &&
+        !/(மொழிபெயர்|மொழிபெயர்ப்பு)/.test(prompt)
       ) {
         continue;
       }
@@ -423,6 +463,15 @@ export function analyzePromptIntent(
       if (rx.test(lower)) score += sig.includes(' ') ? 3 : 2;
     }
     for (const sig of profile.identificationSignals.ta) {
+      // Avoid classifying Tamil output-language phrasing ("தமிழில் ஒரு சிறுகதை எழுத வேண்டும்")
+      // as a translation task unless explicit translation intent is present.
+      if (
+        profile.id === 'translation' &&
+        (sig === 'தமிழில்' || sig === 'ஆங்கிலத்தில்') &&
+        !/(மொழிபெயர்|மொழிபெயர்ப்பு|translate|translation)/i.test(prompt)
+      ) {
+        continue;
+      }
       if (sig && prompt.includes(sig)) score += 3;
     }
 
@@ -471,6 +520,19 @@ export function analyzePromptIntent(
     primaryTask = 'spiritual_philosophical_cultural';
     const idx = secondaryTasks.indexOf('spiritual_philosophical_cultural');
     secondaryTasks[idx] = 'general_informational';
+  }
+
+  // If the user asks to "build a ... app" with budget/skill cues, keep coding_debugging
+  // as primary (and business_strategy / planning secondary) for actionable app-building structure.
+  if (
+    primaryTask !== 'coding_debugging' &&
+    /\bbuild\s+(?:a|an)\s+[^.]{0,40}\bapp\b/i.test(lower)
+  ) {
+    if (!secondaryTasks.includes(primaryTask)) {
+      secondaryTasks.unshift(primaryTask);
+      if (secondaryTasks.length > 2) secondaryTasks.pop();
+    }
+    primaryTask = 'coding_debugging';
   }
 
   // If the user explicitly asks to verify/fact-check a claim, prioritize

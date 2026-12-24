@@ -32,8 +32,8 @@ export const TASK_PROFILES: TaskProfile[] = [
     name: 'Learning and education',
     description: 'Teaching concepts, guided explanations, study notes, practice questions, or beginner walkthroughs.',
     identificationSignals: {
-      en: ['teach me', 'learn', 'beginner', 'explain like', 'study guide', 'quiz', 'step by step', 'concept', 'understand'],
-      ta: ['கற்றுக்கொடு', 'புரியவை', 'ஆரம்பநிலை', 'மாணவர்', 'பாடம்', 'எடுத்துக்காட்டு'],
+      en: ['teach me', 'learn', 'beginner', 'explain like', 'study guide', 'quiz', 'step by step', 'concept', 'understand', 'maths', 'math'],
+      ta: ['கற்றுக்கொடு', 'புரியவை', 'ஆரம்பநிலை', 'மாணவர்', 'பாடம்', 'எடுத்துக்காட்டு', 'கணிதம்', 'அறிவியல்', 'குழந்தைகளுக்கு', 'எளிமையாக'],
     },
     importantContext: ['Topic or concept', 'Stated learner level if provided'],
     optionalContext: ['Concrete example domain', 'Practice questions or recap', 'Prerequisite background'],
@@ -143,7 +143,7 @@ export const TASK_PROFILES: TaskProfile[] = [
     description: 'Condensing supplied text, notes, transcripts, or articles into shorter faithful takeaways.',
     identificationSignals: {
       en: ['summarise', 'summarize', 'summary', 'tldr', 'tl;dr', 'key points', 'shorten', 'condense', 'brief recap'],
-      ta: ['சுருக்கு', 'சுருக்கம்', 'முக்கிய குறிப்புகள்', 'குறுகிய'],
+      ta: ['சுருக்கு', 'சுருக்கம்', 'முக்கிய குறிப்புகள்', 'குறுகிய', 'கீழ்க்கண்ட உரை'],
     },
     importantContext: ['Source text or clearly referenced topic', 'Explicit length limit (e.g. 5 bullets, 100 words)'],
     optionalContext: ['Focus angle (decisions, action items, risks)'],
@@ -164,8 +164,8 @@ export const TASK_PROFILES: TaskProfile[] = [
     name: 'Data analysis',
     description: 'Interpreting tables, CSVs, metrics, anomalies, trends, or writing analytical queries.',
     identificationSignals: {
-      en: ['data', 'csv', 'table', 'metrics', 'chart', 'trend', 'analytics', 'kpi', 'average', 'correlation', 'cohort', 'spreadsheet'],
-      ta: ['தரவு', 'அட்டவணை', 'புள்ளிவிவரம்', 'போக்கு', 'பகுப்பாய்வு'],
+      en: ['data', 'csv', 'table', 'metrics', 'chart', 'trend', 'analytics', 'kpi', 'average', 'correlation', 'cohort', 'spreadsheet', 'document'],
+      ta: ['தரவு', 'அட்டவணை', 'புள்ளிவிவரம்', 'போக்கு', 'பகுப்பாய்வு', 'ஆவணம்'],
     },
     importantContext: ['Provided data sample or schema', 'Question or metric being examined'],
     optionalContext: ['Definitions of metrics', 'Known data quality gaps', 'Expected chart/table output'],
@@ -230,8 +230,8 @@ export const TASK_PROFILES: TaskProfile[] = [
     name: 'Creative work',
     description: 'Stories, brainstorming, naming, scripts, poetry, visual concepts, or imaginative exploration.',
     identificationSignals: {
-      en: ['story', 'poem', 'brainstorm', 'creative', 'ideas', 'character', 'script', 'name ideas', 'dialogue', 'fiction', 'tagline'],
-      ta: ['கதை', 'கவிதை', 'யோசனை', 'பெயர்', 'கற்பனை', 'வசனம்'],
+      en: ['story', 'short story', 'poem', 'brainstorm', 'creative', 'ideas', 'character', 'script', 'name ideas', 'dialogue', 'fiction', 'tagline'],
+      ta: ['கதை', 'சிறுகதை', 'கவிதை', 'குறுங்கவிதை', 'யோசனை', 'பெயர்', 'கற்பனை', 'வசனம்'],
     },
     importantContext: ['Core theme, premise, or creative goal', 'Stated genre, mood, or length'],
     optionalContext: ['Inspirations or elements to avoid', 'Number of variations'],
@@ -274,8 +274,8 @@ export const TASK_PROFILES: TaskProfile[] = [
     name: 'Spiritual, philosophical and cultural questions',
     description: 'Introductory, biographical, devotional, philosophical, textual, or cultural heritage inquiries.',
     identificationSignals: {
-      en: ['spiritual', 'philosophy', 'tradition', 'temple', 'vedanta', 'upanishad', 'guru', 'mahaswamigal', 'teachings', 'dharma', 'culture', 'devotional', 'ethics'],
-      ta: ['ஆன்மிகம்', 'தத்துவம்', 'மகாசுவாமிகள்', 'குரு', 'போதனை', 'கலாச்சாரம்', 'பக்தி', 'திருமுறை', 'வேதாந்தம்', 'அருள்'],
+      en: ['spiritual', 'philosophy', 'tradition', 'temple', 'vedanta', 'advaita', 'dvaita', 'upanishad', 'guru', 'mahaswamigal', 'teachings', 'dharma', 'culture', 'devotional', 'ethics'],
+      ta: ['ஆன்மிகம்', 'தத்துவம்', 'மகாசுவாமிகள்', 'குரு', 'போதனை', 'கலாச்சாரம்', 'பக்தி', 'திருமுறை', 'வேதாந்தம்', 'அத்வைதம்', 'துவைதம்', 'அருள்'],
     },
     importantContext: ['Person, text, concept, or tradition asked about', 'Language and respect for cultural framing'],
     optionalContext: ['Brief overview vs deeper philosophical context (only if asked)'],

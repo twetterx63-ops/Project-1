@@ -192,6 +192,16 @@ export function RefinementResultCard({
         </div>
       )}
 
+      {/* Honest no-change message when prompt is already clear */}
+      {result.isNoChange && (
+        <div
+          role="status"
+          className="mx-4 mt-3 rounded-lg border border-emerald-500/30 bg-emerald-950/15 px-3 py-2 text-[12px] text-emerald-200"
+        >
+          {result.explanation || 'Your prompt is already clear. No changes needed.'}
+        </div>
+      )}
+
       {/* Honest notice when destination AI label changed after generation */}
       {(targetMismatch || result.targetChangedNotice) && (
         <div
@@ -377,16 +387,48 @@ export function RefinementResultCard({
             {openSection === 'recommended' && (
               <div className="px-4 pb-3.5 pt-1 text-[12.5px] text-[#A9B1C0] space-y-2 leading-relaxed">
                 <p>{result.recommendedAi.reason}</p>
+                <div className="flex flex-wrap gap-x-5 gap-y-1 text-[12px] text-[#8690A2]">
+                  {result.recommendedAi.alternativeLabel && (
+                    <span>
+                      Alternative:{' '}
+                      <strong className="text-[#E8ECF3] font-medium">
+                        {result.recommendedAi.alternativeLabel}
+                      </strong>
+                    </span>
+                  )}
+                  <span>
+                    Approx. prompt size:{' '}
+                    <strong className="text-[#E8ECF3] font-mono font-medium tabular-nums">
+                      ~{result.recommendedAi.approxPromptTokens ?? result.tokenEstimate.refinedEstimatedTokens} est. tokens
+                    </strong>
+                  </span>
+                </div>
                 {result.recommendedAi.websiteUrl && (
-                  <a
-                    href={result.recommendedAi.websiteUrl}
-                    target="_blank"
-                    rel="noreferrer noopener"
-                    className="inline-flex items-center gap-1.5 text-[#5687ED] hover:underline underline-offset-2 font-medium"
-                  >
-                    <span>Open {result.recommendedAi.label}</span>
-                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                  </a>
+                  <div className="flex flex-wrap items-center gap-4">
+                    <a
+                      href={result.recommendedAi.websiteUrl}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="inline-flex items-center gap-1.5 text-[#5687ED] hover:underline underline-offset-2 font-medium"
+                    >
+                      <span>Open {result.recommendedAi.label}</span>
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                    </a>
+                    {result.recommendedAi.alternativeWebsiteUrl && result.recommendedAi.alternativeLabel && (
+                      <a
+                        href={result.recommendedAi.alternativeWebsiteUrl}
+                        target="_blank"
+                        rel="noreferrer noopener"
+                        className="inline-flex items-center gap-1 text-[#A9B1C0] hover:text-[#E8ECF3] hover:underline underline-offset-2"
+                      >
+                        <span>Open {result.recommendedAi.alternativeLabel}</span>
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      </a>
+                    )}
+                  </div>
+                )}
+                {result.recommendedAi.dataNote && (
+                  <p className="text-[11px] text-[#6E7789]">{result.recommendedAi.dataNote}</p>
                 )}
               </div>
             )}

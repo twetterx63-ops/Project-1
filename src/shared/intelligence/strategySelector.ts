@@ -6,6 +6,8 @@ import type {
 } from './types';
 import { getTargetAiProfile } from './targetProfiles';
 import { analyzePromptIntent } from './intentAnalyzer';
+import { defaultKnowledgeLoader } from '../../intelligence-knowledge/loader';
+import type { TaskCategoryId } from '../../intelligence-knowledge/schemas';
 
 // Knowledge-aware deterministic selector for Auto Intelligence Mode.
 // Uses Project 1's version-controlled task profiles and A–E refinement depth rules
@@ -105,51 +107,138 @@ export function selectRefinementStrategy(
   };
 }
 
+const HONEST_RECOMMENDATION_NOTE =
+  'Based on general platform prompting guidance (not verified live pricing, subscription limits, benchmarks, or guaranteed savings).';
+
 /**
- * Returns an honest, non-fabricated destination suggestion only when the user
- * chose Auto (or wants a hint). Does not invent model benchmarks or pricing.
+ * Returns an honest, transparent task-based destination recommendation using
+ * Project 1's existing platform capability profiles. Zero extra AI calls.
+ * Does not invent model capabilities, prices, subscription limits, or guaranteed savings.
  */
 export function buildRecommendedAiHint(
   targetId: TargetAiProfileId,
-  strategy: RefinementStrategyId
+  strategy: RefinementStrategyId,
+  options?: {
+    primaryTask?: TaskCategoryId;
+    approxPromptTokens?: number;
+    hasTamil?: boolean;
+  }
 ): RecommendedAiSummary {
+  const approxPromptTokens = options?.approxPromptTokens;
+  const task = options?.primaryTask;
+
   if (targetId !== 'auto') {
     const profile = getTargetAiProfile(targetId);
+    const kbProfile = defaultKnowledgeLoader.getModelProfile(targetId);
+    const altId: TargetAiProfileId =
+      targetId === 'anthropic' ? 'openai' : targetId === 'gemini' ? 'anthropic' : 'gemini';
+    const altProfile = getTargetAiProfile(altId);
     return {
       targetId: profile.id,
       label: profile.label,
-      reason: `Formatted using your selected destination profile (${profile.label}). No API key is needed.`,
+      reason: kbProfile?.promptingGuidance[0]
+        ? `Formatted for your selected profile (${profile.label}): ${kbProfile.promptingGuidance[0]}`
+        : `Formatted using your selected destination profile (${profile.label}). No API key is needed.`,
       websiteUrl: profile.websiteUrl,
+      alternativeLabel: altProfile.label,
+      alternativeWebsiteUrl: altProfile.websiteUrl,
+      approxPromptTokens,
+      dataNote: HONEST_RECOMMENDATION_NOTE,
       isHeuristic: false,
     };
   }
 
-  if (strategy === 'coding') {
-    const profile = getTargetAiProfile('anthropic');
+  const tamilCaveat = options?.hasTamil
+    ? ' Multilingual output quality varies by exact model version.'
+    : '';
+
+  if (task === 'coding_debugging' || strategy === 'coding') {
+    const primary = getTargetAiProfile('anthropic');
+    const alt = getTargetAiProfile('openai');
     return {
-      targetId: profile.id,
-      label: 'Claude or ChatGPT',
-      reason: 'Prepared in a portable structured format that works well with coding assistants (general suggestion, not a benchmark claim).',
-      websiteUrl: profile.websiteUrl,
+      targetId: primary.id,
+      label: primary.label,
+      reason: `Well suited for structured coding, debugging, and constraint-preserving prompts using clear instructions.${tamilCaveat}`,
+      websiteUrl: primary.websiteUrl,
+      alternativeLabel: alt.label,
+      alternativeWebsiteUrl: alt.websiteUrl,
+      approxPromptTokens,
+      dataNote: HONEST_RECOMMENDATION_NOTE,
       isHeuristic: true,
     };
   }
 
-  if (strategy === 'research') {
-    const profile = getTargetAiProfile('gemini');
+  if (
+    task === 'research_fact_verification' ||
+    task === 'data_analysis' ||
+    strategy === 'research'
+  ) {
+    const primary = getTargetAiProfile('gemini');
+    const alt = getTargetAiProfile('openai');
     return {
-      targetId: profile.id,
-      label: 'Gemini or ChatGPT',
-      reason: 'Prepared with explicit criteria and source placeholders suited for research workflows (general suggestion, not a benchmark claim).',
-      websiteUrl: profile.websiteUrl,
+      targetId: primary.id,
+      label: primary.label,
+      reason: `Prepared with structured source and evidence guidance for research or document/data analysis (verify live web-search availability in your chosen tool).${tamilCaveat}`,
+      websiteUrl: primary.websiteUrl,
+      alternativeLabel: alt.label,
+      alternativeWebsiteUrl: alt.websiteUrl,
+      approxPromptTokens,
+      dataNote: HONEST_RECOMMENDATION_NOTE,
       isHeuristic: true,
     };
   }
 
+  if (
+    task === 'writing_content_creation' ||
+    task === 'creative_work' ||
+    task === 'translation' ||
+    task === 'spiritual_philosophical_cultural'
+  ) {
+    const primary = getTargetAiProfile('openai');
+    const alt = getTargetAiProfile('anthropic');
+    return {
+      targetId: primary.id,
+      label: primary.label,
+      reason: `Prepared with clear tone, audience, and language-preservation framing suited for writing, creative, translation, or cultural explanations.${tamilCaveat}`,
+      websiteUrl: primary.websiteUrl,
+      alternativeLabel: alt.label,
+      alternativeWebsiteUrl: alt.websiteUrl,
+      approxPromptTokens,
+      dataNote: HONEST_RECOMMENDATION_NOTE,
+      isHeuristic: true,
+    };
+  }
+
+  if (
+    task === 'learning_education' ||
+    task === 'business_strategy' ||
+    task === 'planning' ||
+    task === 'comparison_decision_support'
+  ) {
+    const primary = getTargetAiProfile('openai');
+    const alt = getTargetAiProfile('gemini');
+    return {
+      targetId: primary.id,
+      label: primary.label,
+      reason: `Prepared for clear step-by-step explanations, trade-offs, and structured planning while respecting stated constraints.${tamilCaveat}`,
+      websiteUrl: primary.websiteUrl,
+      alternativeLabel: alt.label,
+      alternativeWebsiteUrl: alt.websiteUrl,
+      approxPromptTokens,
+      dataNote: HONEST_RECOMMENDATION_NOTE,
+      isHeuristic: true,
+    };
+  }
+
+  const fallbackAlt = getTargetAiProfile('anthropic');
   return {
     targetId: 'generic',
-    label: 'Any AI assistant',
-    reason: 'Prepared as a clean, portable prompt ready to paste into ChatGPT, Claude, Gemini, or Grok.',
+    label: 'General AI',
+    reason: `Portable, clear prompt ready to paste into ChatGPT, Claude, Gemini, or Grok.${tamilCaveat}`,
+    alternativeLabel: fallbackAlt.label,
+    alternativeWebsiteUrl: fallbackAlt.websiteUrl,
+    approxPromptTokens,
+    dataNote: HONEST_RECOMMENDATION_NOTE,
     isHeuristic: true,
   };
 }

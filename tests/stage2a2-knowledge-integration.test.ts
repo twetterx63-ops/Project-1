@@ -11,7 +11,7 @@ import {
 
 test('Stage 2A.2: Evaluate all 66 curated examples — task match, depth match, zero generic placeholders, language preserved', () => {
   const examples = defaultKnowledgeLoader.getEvaluationExamples();
-  assert.equal(examples.length, 66);
+  assert.equal(examples.length, 72);
 
   let taskMatchCount = 0;
   let depthMatchCount = 0;

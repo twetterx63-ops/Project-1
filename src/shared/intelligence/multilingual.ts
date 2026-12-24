@@ -66,3 +66,23 @@ export function detectScriptInfo(text: string): ScriptSummary {
 export function preserveMultilingualPrompt(text: string): string {
   return text.trim();
 }
+
+/**
+ * Identifies an explicitly requested output language (separate from the script
+ * the prompt is written in). Returns null when not explicitly specified.
+ */
+export function detectRequestedOutputLanguage(text: string): 'en' | 'ta' | 'mixed_ta_en' | null {
+  const lower = text.toLowerCase();
+  const wantsTamil =
+    /\b(in|into|to)\s+(?:natural\s+|formal\s+|simple\s+)?tamil\b/.test(lower) ||
+    /(தமிழில்|தமிழ்\s*\+\s*english)/i.test(text);
+  const wantsEnglish =
+    /\b(in|into|to)\s+(?:natural\s+|formal\s+|simple\s+)?english\b/.test(lower) ||
+    /(ஆங்கிலத்தில்|english-லயே)/i.test(text);
+
+  if (wantsTamil && wantsEnglish) return 'mixed_ta_en';
+  if (wantsTamil) return 'ta';
+  if (wantsEnglish) return 'en';
+  return null;
+}
+

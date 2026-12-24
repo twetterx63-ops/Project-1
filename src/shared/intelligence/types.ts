@@ -78,6 +78,10 @@ export interface RecommendedAiSummary {
   label: string;
   reason: string;
   websiteUrl?: string;
+  alternativeLabel?: string;
+  alternativeWebsiteUrl?: string;
+  approxPromptTokens?: number;
+  dataNote?: string;
   isHeuristic: boolean;
 }
 

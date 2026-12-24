@@ -5,12 +5,12 @@ import type {
   TargetAiProfileId,
 } from './types';
 import { getTargetAiProfile } from './targetProfiles';
-import { detectScriptInfo } from './multilingual';
+import { analyzePromptIntent } from './intentAnalyzer';
 
-// Honest deterministic heuristic selector for Auto Intelligence Mode.
-// Supports basic English and common Tamil keyword cues without claiming
-// full semantic multilingual classification.
-// Stage 2A/2B can replace this behind StrategySelectionResult without changing callers.
+// Knowledge-aware deterministic selector for Auto Intelligence Mode.
+// Uses Project 1's version-controlled task profiles and A–E refinement depth rules
+// rather than assigning 'detailed' solely based on short prompt length.
+// Clearly distinguished from semantic AI understanding.
 
 export function selectRefinementStrategy(
   prompt: string,
@@ -24,104 +24,83 @@ export function selectRefinementStrategy(
     };
   }
 
-  const lower = prompt.toLowerCase();
-  const scriptInfo = detectScriptInfo(prompt);
+  const analysis = analyzePromptIntent(prompt);
 
-  if (
-    /\b(code|bug|debug|function|typescript|javascript|python|react|api|sql|regex|script|refactor|error|stack trace|unit test|endpoint)\b/.test(
-      lower
-    ) ||
-    /(நிரல்|குறியீடு|பிழை|தீர்வு)/.test(prompt)
-  ) {
+  if (analysis.refinementDepth === 'no_change') {
     return {
-      strategy: 'coding',
-      reason: 'Detected software development or debugging keywords.',
+      strategy: 'concise',
+      reason: analysis.refinementDepthReason,
+      method: 'deterministic_heuristic',
+    };
+  }
+
+  if (analysis.primaryTask === 'coding_debugging') {
+    return {
+      strategy: analysis.refinementDepth === 'detailed' ? 'detailed' : 'coding',
+      reason: analysis.refinementDepthReason,
       method: 'deterministic_heuristic',
     };
   }
 
   if (
-    /\b(research|compare|sources|evidence|literature|market analysis|evaluate options|pros and cons|benchmark|study|citations)\b/.test(
-      lower
-    ) ||
-    /(ஆராய்ச்சி|ஒப்பிடு|நன்மை|தீமை|ஆதாரம்)/.test(prompt)
+    analysis.primaryTask === 'research_fact_verification' ||
+    (analysis.primaryTask === 'comparison_decision_support' &&
+      analysis.secondaryTasks.includes('research_fact_verification'))
   ) {
     return {
       strategy: 'research',
-      reason: 'Detected research, comparison, or evaluation keywords.',
+      reason: analysis.refinementDepthReason,
       method: 'deterministic_heuristic',
     };
   }
 
-  if (
-    /\b(shorten|concise|brief|tldr|tl;dr|one paragraph|compact|tighten|trim|summari[sz]e in \d+)\b/.test(
-      lower
-    ) ||
-    /(சுருக்க|சுருக்கம்|குறுகிய)/.test(prompt)
-  ) {
-    return {
-      strategy: 'concise',
-      reason: 'Detected a request for shorter or more concise output.',
-      method: 'deterministic_heuristic',
-    };
-  }
-
-  if (
-    /\b(step by step|reason through|think carefully|trade-?off|architecture|decision matrix|analyze|analyse|first principles)\b/.test(
-      lower
-    ) ||
-    /(படிப்படியாக|பகுப்பாய்வு|விரிவாக சிந்தி)/.test(prompt)
-  ) {
+  if (analysis.primaryTask === 'comparison_decision_support') {
     return {
       strategy: 'reasoning',
-      reason: 'Detected structured reasoning or trade-off analysis intent.',
+      reason: analysis.refinementDepthReason,
       method: 'deterministic_heuristic',
     };
   }
 
   if (
-    /\b(write|email|blog|post|draft|announcement|newsletter|copy|essay|speech|proposal|letter|article)\b/.test(
-      lower
-    ) ||
-    /(எழுது|மின்னஞ்சல்|கடிதம்|கட்டுரை|செய்தி)/.test(prompt)
+    analysis.primaryTask === 'writing_content_creation' ||
+    analysis.primaryTask === 'creative_work'
   ) {
     return {
       strategy: 'content',
-      reason: 'Detected writing or communication drafting intent.',
+      reason: analysis.refinementDepthReason,
       method: 'deterministic_heuristic',
     };
   }
 
   if (
-    /\b(table|json|csv|checklist|template|outline|schema|bullet)\b/.test(lower) ||
-    /(பட்டியல்|அட்டவணை|வடிவம்)/.test(prompt)
+    analysis.primaryTask === 'summarisation' ||
+    analysis.primaryTask === 'translation' ||
+    analysis.primaryTask === 'spiritual_philosophical_cultural' ||
+    analysis.primaryTask === 'general_informational'
   ) {
     return {
-      strategy: 'structured',
-      reason: 'Detected a structured output format request.',
+      strategy: analysis.refinementDepth === 'light' ? 'concise' : 'improve',
+      reason: analysis.refinementDepthReason,
       method: 'deterministic_heuristic',
     };
   }
 
-  if (scriptInfo.codePointCount > 350) {
+  if (
+    analysis.primaryTask === 'planning' ||
+    analysis.primaryTask === 'data_analysis' ||
+    analysis.primaryTask === 'business_strategy'
+  ) {
     return {
-      strategy: 'structured',
-      reason: 'Longer prompt benefits from clear sectioning.',
-      method: 'deterministic_heuristic',
-    };
-  }
-
-  if (scriptInfo.codePointCount < 40) {
-    return {
-      strategy: 'detailed',
-      reason: 'Short prompt benefits from explicit goal and output guidance.',
+      strategy: analysis.refinementDepth === 'detailed' ? 'detailed' : 'structured',
+      reason: analysis.refinementDepthReason,
       method: 'deterministic_heuristic',
     };
   }
 
   return {
     strategy: 'improve',
-    reason: 'General clarity and structure refinement.',
+    reason: analysis.refinementDepthReason,
     method: 'deterministic_heuristic',
   };
 }

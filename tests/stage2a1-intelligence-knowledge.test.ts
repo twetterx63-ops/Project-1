@@ -19,7 +19,7 @@ test('Stage 2A.1 default knowledge base validates cleanly with expected counts a
 
   const summary = defaultKnowledgeLoader.getSummary();
   assert.ok(summary);
-  assert.equal(summary.metadata.status, 'foundation_unwired');
+  assert.equal(summary.metadata.status, 'active');
   assert.equal(summary.metadata.isUserDocumentLibrary, false);
   assert.equal(summary.metadata.usesVectorDbOrEmbeddings, false);
   assert.equal(summary.metadata.requiresApiKey, false);
@@ -153,7 +153,7 @@ test('Stage 2A.1 selective loader retrieves only requested task/model slices and
   assert.equal(autoSlice?.modelProfile.id, 'generic');
 });
 
-test('Stage 2A.1 knowledge modules stay zero-dependency, browser-compatible, and unwired from production', () => {
+test('Stage 2A.1 knowledge modules stay zero-dependency and browser-compatible', () => {
   const walk = (dir: string): string[] => {
     const entries = fs.readdirSync(dir, { withFileTypes: true });
     return entries.flatMap((entry) => {
@@ -173,18 +173,17 @@ test('Stage 2A.1 knowledge modules stay zero-dependency, browser-compatible, and
     );
   }
 
-  // Verify Stage 2A.1 did not wire into production refinement files yet
-  for (const prodFile of [
+  // Stage 2A.2 activates the knowledge engine in shared intelligence modules
+  for (const sharedFile of [
+    'src/shared/intelligence/intentAnalyzer.ts',
     'src/shared/intelligence/localRefiner.ts',
     'src/shared/intelligence/strategySelector.ts',
-    'src/components/pages/HomePage.tsx',
-    'server.ts',
   ]) {
-    const content = fs.readFileSync(prodFile, 'utf8');
+    const content = fs.readFileSync(sharedFile, 'utf8');
     assert.doesNotMatch(
       content,
-      /intelligence-knowledge/,
-      `${prodFile} must remain unwired in Stage 2A.1`
+      /from ['"](react|express|firebase|firebase-admin|pg|drizzle-orm|zod|node:)/,
+      `Disallowed runtime dependency in ${sharedFile}`
     );
   }
 });

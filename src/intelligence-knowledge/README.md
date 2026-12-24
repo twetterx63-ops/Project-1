@@ -1,13 +1,13 @@
-# Project 1 — Internal Intelligence Knowledge Foundation (Stage 2A.1)
+# Project 1 — Internal Intelligence Knowledge Engine (Stage 2A.2)
 
-**Version:** `2a.1.0` · **Schema:** `1.0.0` · **Status:** `foundation_unwired`
+**Version:** `2a.1.0` · **Schema:** `1.0.0` · **Status:** `active`
 
-This directory contains Project 1's version-controlled, developer-maintained **Internal Intelligence Knowledge Base**. It is shared between the web workspace, the backend refinement layer (in future Stage 2A.2+), and the future Chrome extension.
+This directory contains Project 1's version-controlled, developer-maintained **Internal Intelligence Knowledge Base**. It is shared between the web workspace, the backend refinement layer, and the future Chrome extension.
 
 ## What this is NOT
 - Not a user-uploaded Knowledge Files library (user documents stay strictly account/project-scoped in the backend).
 - Not model training, fine-tuning, a paid embedding pipeline, or a vector database.
-- Not wired into production prompt refinement yet (`localRefiner.ts`, `strategySelector.ts`, `server.ts`, and `HomePage.tsx` remain unchanged in Stage 2A.1).
+- Active in Stage 2A.2 across `src/shared/intelligence/intentAnalyzer.ts`, `src/shared/intelligence/strategySelector.ts`, `src/shared/intelligence/localRefiner.ts`, and selective backend AI instructions in `src/server/providers.ts`.
 
 ## Structure
 - `schemas.ts` — Pure TypeScript contracts (zero React, Node, Express, Firebase, DB, or third-party runtime dependencies).
@@ -22,10 +22,10 @@ This directory contains Project 1's version-controlled, developer-maintained **I
 - `policies/boundaries.ts` — Behavioral boundaries for the knowledge engine (references `src/shared/intelligence/policyRules.ts` instead of duplicating provider-risk detection rules).
 - `examples/` — 66 curated reference prompt examples (English, Tamil, and mixed Tamil-English) marked `isModelEvaluationResult: false`.
 
-## Baseline Notes for Stage 2A.2 (Not Changed Here)
-During Stage 2A.1 baseline inspection, two existing Stage 1 heuristic behaviours were logged as Stage 2A.2 improvement targets:
-1. `src/shared/intelligence/strategySelector.ts` (line 114): currently assigns `'detailed'` when `scriptInfo.codePointCount < 40`, which conflicts with the new refinement-depth rule that short clear prompts should not automatically become `'detailed'`.
-2. `src/shared/intelligence/localRefiner.ts` (line 149): currently embeds generic `[specify if applicable]` placeholders inside the copyable prompt body instead of keeping optional suggestions separate from the ready-to-use prompt.
+## Stage 2A.2 Resolution of Stage 2A.1 Baseline Notes
+Both Stage 1 heuristic conflicts logged during Stage 2A.1 have been resolved in Stage 2A.2:
+1. `src/shared/intelligence/strategySelector.ts`: now delegates to `analyzePromptIntent()` (knowledge-based A–E refinement depth rules) instead of assigning `'detailed'` solely because `codePointCount < 40`.
+2. `src/shared/intelligence/localRefiner.ts`: no longer embeds generic `[specify if applicable]` placeholders inside the copyable prompt body; optional context suggestions stay separate in `missingInformation` / `contextBreakdown`.
 
 ## Safety & Extension Compatibility
 - Zero runtime dependencies imported inside `src/intelligence-knowledge/`.

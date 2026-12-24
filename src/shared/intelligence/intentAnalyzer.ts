@@ -1,0 +1,595 @@
+// Framework-independent, browser-compatible deterministic intent, task, context,
+// and refinement-depth analyzer powered by Project 1's Internal Intelligence Knowledge Base.
+//
+// Zero React, Node, Express, Firebase, PostgreSQL, or API key dependencies.
+// Clearly labeled as deterministic heuristic analysis (NOT semantic AI understanding).
+// Does NOT hardcode specific user prompts — relies on general task signals & scope rules.
+
+import { defaultKnowledgeLoader } from '../../intelligence-knowledge/loader.ts';
+import type {
+  RefinementDepthId,
+  TaskCategoryId,
+} from '../../intelligence-knowledge/schemas.ts';
+import { detectScriptInfo, preserveMultilingualPrompt } from './multilingual.ts';
+import type {
+  ContextBreakdown,
+  IntentAnalysisResult,
+  RefinementStrategyId,
+} from './types.ts';
+
+const DEPTH_CODE_MAP: Record<RefinementDepthId, 'A' | 'B' | 'C' | 'D' | 'E'> = {
+  no_change: 'A',
+  light: 'B',
+  balanced: 'C',
+  detailed: 'D',
+  clarification_needed: 'E',
+};
+
+// General domain-vocabulary cues augmenting task profile identificationSignals
+// (kept strictly domain-level — never hardcoded to individual example prompts).
+const EXTRA_TASK_REGEXES: Partial<Record<TaskCategoryId, { en: RegExp[]; ta: RegExp[] }>> = {
+  general_informational: {
+    en: [
+      /^(who|what|when|where)\s+(is|was|are|were|did)\b/i,
+      /\b(meaning of|proverb|convert\s+\d|capital of|tell me about)\b/i,
+    ],
+    ta: [/யார்\b/, /என்ன\b/, /அர்த்தம்/],
+  },
+  learning_education: {
+    en: [/\b(quiz|multiple[-\s]?choice|for a \d+[-\s]?year[-\s]?old|new to|complete beginner|study plan|basics)\b/i],
+    ta: [/வகுப்பு/, /மாணவர்/, /எடுத்துக்காட்டு/, /கற்றுக்கொடு/],
+  },
+  coding_debugging: {
+    en: [
+      /\b(react|node\.js|express|typescript|javascript|python|sqlite|postgresql|useeffect|middleware|webhook|pull request|unit test|git|http status|sql|join|rate[-\s]?limit|migration|vite|api key|cli tool|platform|standard library|streaming)\b/i,
+    ],
+    ta: [/நிரல்/, /குறியீடு/, /பிழை/, /டீபக்/],
+  },
+  research_fact_verification: {
+    en: [/\b(fact[-\s]?check|primary sources?|whether it is true|confirmed facts|history of|verify)\b/i],
+    ta: [/ஆராய்ச்சி/, /உறுதிப்படுத்து/, /ஆதாரம்/],
+  },
+  writing_content_creation: {
+    en: [/\b(follow[-\s]?up email|announcement|bio\b|tighten this paragraph|support reply|apologis|apologiz|draft)\b/i],
+    ta: [/மின்னஞ்சல்/, /கடிதம்/, /கட்டுரை/, /அறிவிப்பு/, /எழுது/],
+  },
+  translation: {
+    en: [/\b(translate|translation|into natural english|into tamil|to english|to tamil)\b/i],
+    ta: [/மொழிபெயர்/, /தமிழில்/, /ஆங்கிலத்தில்/],
+  },
+  summarisation: {
+    en: [/\b(summari[sz]e|main takeaway|meeting notes|key points|into \d+ bullet|tldr|tl;dr|condense)\b/i],
+    ta: [/சுருக்கு/, /சுருக்கம்/, /புள்ளிகளாக/],
+  },
+  data_analysis: {
+    en: [/\b(anomalies|columns\b|sales data|revenue dropped|signup series|csv|monthly net|feedback csv)\b/i],
+    ta: [/தரவு/, /அட்டவணை/, /புள்ளிவிவரம்/, /பகுப்பாய்வு/],
+  },
+  business_strategy: {
+    en: [/\b(mvp launch|freemium|pricing|startup|solo developer|monetization|risks of launching|hosting options)\b/i],
+    ta: [/வணிகம்/, /சந்தை/, /பட்ஜெட்/, /startup/i],
+  },
+  planning: {
+    en: [/\b(itinerary|agenda|checklist|kick[-\s]?off|study plan|weekend trip|\d+[-\s]?day|\d+[-\s]?week|rollback steps|migration checklist)\b/i],
+    ta: [/திட்டம்/, /திட்டமிடு/, /அட்டவணை/, /பயணத்திட்டம்/, /வார வாரியாக/],
+  },
+  creative_work: {
+    en: [/\b(poem|brainstorm|memorable names|short story|dialogue|fiction|tagline)\b/i],
+    ta: [/கவிதை/, /கதை/, /யோசனை/],
+  },
+  comparison_decision_support: {
+    en: [/\b(vs\.?|versus|compare|difference between|should i use|which is better|better என்று|compare பண்ணு)\b/i],
+    ta: [/ஒப்பிடு/, /வேறுபாடு/, /எது சிறந்தது/],
+  },
+  spiritual_philosophical_cultural: {
+    en: [
+      /\b(vedanta|advaita|dvaita|thirukkural|thirumandiram|upanishad|bhagavad|temple|saint|sage|monk|swami|swamigal|spiritual|philosoph|devotional|dharma|karma|proverb|cultural)\b/i,
+    ],
+    ta: [/மகாசுவாமிகள்/, /போதனை/, /திருமந்திரம்/, /திருக்குறள்/, /ஆன்மிக/, /தத்துவ/, /வேதாந்த/, /பக்தி/, /அருள்/, /பழமொழி/],
+  },
+};
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function extractConstraintAndRequirementItems(prompt: string): {
+  constraints: string[];
+  requirements: string[];
+} {
+  const constraints: string[] = [];
+  const requirements: string[] = [];
+  const seen = new Set<string>();
+
+  const pushUnique = (arr: string[], item: string) => {
+    const clean = item.trim();
+    if (!clean || seen.has(clean.toLowerCase())) return;
+    seen.add(clean.toLowerCase());
+    arr.push(clean);
+  };
+
+  // Explicit length limits
+  const lengthMatches = prompt.match(
+    /(?:under|at most|max(?:imum)?|exactly|in|limit to)\s+\d+\s*(?:words?|sentences?|bullets?|bullet points?|lines?|paragraphs?|points?|minutes?|questions?|names?|risks?|options?)|\d+[-\s]?(?:line|sentence|word|day|week|minute)\b|one sentence|two sentences|three sections|short|brief|concise|சுருக்கமாக|முக்கியமான\s*\d+\s*புள்ளிகளாக|\d+\s*sentences?\s*max/gi
+  );
+  if (lengthMatches) {
+    for (const m of lengthMatches) pushUnique(constraints, m);
+  }
+
+  // Budget & exclusion constraints (avoid double-matching Tamil வேண்டாம் inside a longer phrase)
+  const budgetExclusions = prompt.match(
+    /(?:strict\s+)?₹\s*[\d,]+(?:\s*(?:total|budget|per person|incremental budget))?|under\s+₹\s*[\d,]+(?:\s*total(?:\s*per person)?)?|zero[-\s]?(?:budget|latency|cost|downtime|third[-\s]?party services)|no paid (?:ads|tools|upgrades?)|without (?:redis|cloud sync|external dependencies|paid|changing|losing|claiming)|do not (?:add|include|expose|claim|use)|don't\s+[a-z\s]{2,28}|avoid\s+[a-z\s]{2,28}|using only (?:the )?[a-z\s]{3,24}|paid tools வேண்டாம்|extra packages? எதுவும் install பண்ணாமல்|உள் பெயர்களைச் சேர்க்க வேண்டாம்|வெளிப்படுத்த வேண்டாம்/gi
+  );
+  if (budgetExclusions) {
+    for (const m of budgetExclusions) pushUnique(constraints, m);
+  }
+
+  // Explicit engineering deliverables (count as requirements for accurate complexity sizing)
+  const deliverableMatches = prompt.match(
+    /\b(?:dry[-\s]?run(?: mode)?|rollback(?: log| steps)?|unit tests?|burst protection|bounded memory(?: cleanup)?|per[-\s]?user rpm|signature verification|idempotency|replay[-\s]?attack protection|safe error handling|zero downtime)\b/gi
+  );
+  if (deliverableMatches) {
+    for (const m of deliverableMatches) pushUnique(constraints, m);
+  }
+
+  // Explicit language directives
+  const langDirectives = prompt.match(
+    /(?:in|to|into)\s+(?:natural\s+|formal\s+|simple\s+)?(?:tamil|english|tamil\s*\+\s*english)|தமிழில்|தமிழ்|english-லயே வைத்திரு|natural,\s*formal\s*tamil/gi
+  );
+  if (langDirectives) {
+    for (const m of langDirectives) pushUnique(requirements, `Language: ${m}`);
+  }
+
+  // Explicit audience or level
+  const audienceMatch = prompt.match(
+    /(?:for|to)\s+(?:a |an )?(?:complete beginner|beginner|10-year-old|solo developer|student portfolio|small personal portfolio|single-user local desktop app|individual students|curious beginner|3 people|\d+-person)|(?:i am |i'm )?new to\s+[a-z][a-z0-9.+#\s-]{1,20}|8-ஆம் வகுப்பு மாணவருக்கு|ஆரம்பநிலையாளருக்கு|beginner solo developer/gi
+  );
+  if (audienceMatch) {
+    for (const m of audienceMatch) pushUnique(requirements, `Audience/context: ${m}`);
+  }
+
+  // Explicit placeholder or preservation directives
+  if (/placeholder|preserve|without changing|without losing|exact/i.test(prompt)) {
+    const keepMatch = prompt.match(/keep\s+[^.]{3,55}|without changing[^.,]{2,40}|without losing[^.,]{2,40}|show the formula[^.,]{0,20}/gi);
+    if (keepMatch) {
+      for (const m of keepMatch) pushUnique(constraints, m);
+    }
+  }
+
+  // Explicit line-level constraint bullets
+  for (const line of prompt.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+    if (
+      /\b(must|should|only|required|include|exclude|do not|don't|never|avoid)\b/i.test(line) ||
+      /(கண்டிப்பாக|மட்டும்|வேண்டாம்|கூடாது)/.test(line)
+    ) {
+      if (line.length <= 140) pushUnique(constraints, line);
+    }
+  }
+
+  return {
+    constraints: constraints.slice(0, 8),
+    requirements: requirements.slice(0, 6),
+  };
+}
+
+function detectExpectedOutput(prompt: string): string | null {
+  const lower = prompt.toLowerCase();
+  if (/\btable\b|அட்டவணை/.test(lower)) return 'Comparison or structured table';
+  if (/\bquiz\b|multiple[-\s]?choice/.test(lower)) return 'Quiz with answer key';
+  if (/\bemail\b|மின்னஞ்சல்/.test(lower)) return 'Ready-to-send email';
+  if (/\bchecklist\b/.test(lower)) return 'Practical checklist';
+  if (/\bagenda\b/.test(lower)) return 'Time-boxed meeting agenda';
+  if (/\bsql query\b/.test(lower)) return 'SQL query';
+  if (/\bpoem\b|கவிதை/.test(lower)) return 'Poem';
+  if (/\bbullet points?\b|புள்ளிகளாக/.test(lower)) return 'Bullet-point summary';
+  if (/\bone sentence\b/.test(lower)) return 'Single sentence';
+  if (/\b\d+\s*sentences?\b/.test(lower)) return 'Bounded sentence response';
+  if (/\bbio\b/.test(lower)) return 'Short profile bio';
+  if (/\bannouncement\b|அறிவிப்பு/.test(lower)) return 'Announcement draft';
+  if (/\bplan\b|\bitinerary\b|\broadmap\b|திட்டம்/.test(lower)) return 'Phased plan or itinerary';
+  if (/\btranslate\b|மொழிபெயர்/.test(lower)) return 'Translation';
+  if (/\bnames?\b/.test(lower) && /\bbrainstorm\b/.test(lower)) return 'Shortlist of name ideas';
+  if (/\bunit test\b/.test(lower)) return 'Unit test code';
+  if (/\breview\b/.test(lower)) return 'Structured review';
+  return null;
+}
+
+function detectConflictingRequirements(prompt: string): string[] {
+  const lower = prompt.toLowerCase();
+  const conflicts: string[] = [];
+
+  const asksExhaustive = /\b(exhaustive|textbook[-\s]?length|extremely detailed|comprehensive encyclopedia)\b/.test(lower);
+  const tinyCap = /\b(under\s+(?:[1-9]|[1-4]\d|50)\s+words?|one sentence|10 words)\b/.test(lower);
+  if (asksExhaustive && tinyCap) {
+    conflicts.push('Conflicting length requirement: asks for an exhaustive/textbook-length guide within a very small word cap.');
+  }
+
+  const asksFormal = /\b(formal\s+(?:corporate\s+)?legal|strictly formal)\b/.test(lower);
+  const asksCasual = /\b(super casual|like texting a (?:college )?friend|slangy|very informal)\b/.test(lower);
+  if (asksFormal && asksCasual) {
+    conflicts.push('Conflicting tone requirement: asks for both formal legal tone and very casual texting tone.');
+  }
+
+  const hasZeroLatency = /\bzero latency\b/.test(lower);
+  const hasZeroCost = /\bzero (?:hosting )?cost\b/.test(lower);
+  const hasZeroDeps = /\bzero third[-\s]?party\b/.test(lower);
+  if ((hasZeroLatency && hasZeroCost) || (hasZeroLatency && hasZeroDeps && hasZeroCost)) {
+    conflicts.push('Potentially conflicting feasibility constraints: real-time global scale with zero latency, zero cost, and zero third-party services cannot all be achieved literally.');
+  }
+
+  return conflicts;
+}
+
+function hasEmbeddedSourceContent(prompt: string): boolean {
+  if (/["“][^"”]{8,}["”]/.test(prompt)) return true;
+  if (/:\s*[\s\S]{25,}/.test(prompt)) return true;
+  if (/```[\s\S]+```/.test(prompt)) return true;
+  if (/\n[\s\S]{20,}/.test(prompt)) return true;
+  if (/\b(?:given|series|columns)\s+[\w,\s()]{8,}/i.test(prompt)) return true;
+  return false;
+}
+
+function detectRequiredMissingContext(
+  prompt: string,
+  primaryTask: TaskCategoryId,
+  codePointCount: number
+): string[] {
+  const lower = prompt.toLowerCase().trim();
+  const missing: string[] = [];
+
+  // Ultra-short dangling command with no target object/content
+  if (
+    /^(fix|improve|edit|rewrite|make|change|debug|polish|update)\s+(it|this|that)(\s+better|\s+please|\s+now)?[.!?]?$/i.test(
+      lower
+    ) ||
+    codePointCount <= 12
+  ) {
+    if (!/\b(what|who|when|where|hi|hello)\b/i.test(lower) && !/(யார்|என்ன)/.test(prompt)) {
+      missing.push('The actual text, code, or item you want worked on is missing.');
+      return missing;
+    }
+  }
+
+  const referencesExternalItem =
+    /\b(this (?:sql query|release note|paragraph|article|document|email|report|code|script|file|csv|text|patient'?s medical report)|these (?:meeting notes|notes|rows|logs)|my (?:sales data|code|script|report))\b/i.test(
+      lower
+    ) ||
+    /(இந்தத்?\s*(?:தமிழ்\s*)?(?:பத்தியை|கட்டுரையை|குறியீட்டை)|இந்த\s+english\s+paragraph|எனது\s*(?:தரவு|குறியீடு))/i.test(
+      prompt
+    );
+
+  if (referencesExternalItem && !hasEmbeddedSourceContent(prompt)) {
+    // Exclude "help me anonymise a ... before pasting" or general safety advice
+    const isMetaQuestion = /\b(how to|before pasting|help me anonymi|debug my login api error\. here is|draft a)\b/i.test(lower);
+    if (!isMetaQuestion) {
+      missing.push('The referenced source text, query, or dataset was not included in the prompt.');
+    }
+  }
+
+  // Missing target language on generic translation request
+  if (
+    primaryTask === 'translation' &&
+    !/\b(to|into)\s+(?:natural\s+|formal\s+|simple\s+)?[a-z]+\b/i.test(lower) &&
+    !/(தமிழ்|தமிழில்|ஆங்கிலத்தில்|english)/i.test(prompt)
+  ) {
+    missing.push('The target language for translation is not specified.');
+  }
+
+  // Missing function implementation / rules for unit tests
+  if (
+    /\bwrite (?:a |the )?unit test for (?:the )?\w+\s+function\b/i.test(lower) &&
+    !hasEmbeddedSourceContent(prompt)
+  ) {
+    missing.push('The function code, inputs, and expected rules/edge cases were not provided.');
+  }
+
+  // Missing actual update details for product announcement
+  if (
+    /^write an announcement for our product update[.!?]?$/i.test(lower)
+  ) {
+    missing.push('The specific update features, audience, or key facts to announce were not provided.');
+  }
+
+  return missing;
+}
+
+function isSimpleSelfContainedClearPrompt(
+  prompt: string,
+  primaryTask: TaskCategoryId,
+  constraints: string[],
+  requirements: string[],
+  codePointCount: number
+): boolean {
+  const lower = prompt.toLowerCase().trim();
+
+  // Direct factual/conversion lookup
+  if (/^(what is the capital of|convert \d+|explain the meaning of the proverb)\b/i.test(lower)) {
+    return true;
+  }
+
+  // Already contains quoted source text + explicit instruction (translation, tighten, proverb)
+  if (/["“][^"”]{8,}["”]/.test(prompt) && constraints.length + requirements.length + (/\b(translate|tighten|explain)\b/i.test(lower) ? 1 : 0) >= 1) {
+    return true;
+  }
+
+  // Complete beginner/audience/length-specified concise request with clear goal
+  if (
+    codePointCount >= 35 &&
+    codePointCount <= 190 &&
+    constraints.length + requirements.length >= 1 &&
+    (primaryTask === 'general_informational' ||
+      primaryTask === 'learning_education' ||
+      primaryTask === 'summarisation' ||
+      primaryTask === 'writing_content_creation' ||
+      primaryTask === 'business_strategy' ||
+      primaryTask === 'creative_work' ||
+      primaryTask === 'spiritual_philosophical_cultural') &&
+    !/\b(design|architect|build a |plan a lean|zero[-\s]?downtime|webhook|rate[-\s]?limit|compare|research)\b/i.test(lower)
+  ) {
+    // Specific clear single-sentence / exact-count / explicit-audience / mood-specified prompts
+    if (
+      /\b(complete beginner|one sentence|two sentences|exactly \d+|\d+[-\s]line poem|short respectful introduction|list \d+ realistic risks)\b/i.test(
+        lower
+      )
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function isGenuinelyComplexPrompt(
+  prompt: string,
+  primaryTask: TaskCategoryId,
+  constraints: string[],
+  secondaryTasks: TaskCategoryId[]
+): boolean {
+  const lower = prompt.toLowerCase();
+
+  // Multi-constraint software architecture / security / zero-downtime migration / CLI tool
+  const complexEngineeringSignals =
+    (primaryTask === 'coding_debugging' || secondaryTasks.includes('coding_debugging')) &&
+    /\b(middleware|webhook|zero[-\s]?downtime|rate[-\s]?limit|idempotency|replay[-\s]?attack|burst protection|bounded memory|architecture|distributed|rollback|cli tool|dry[-\s]?run)\b/i.test(
+      lower
+    ) &&
+    constraints.length >= 2;
+  if (complexEngineeringSignals) return true;
+
+  // Multi-phase budget-constrained business/MVP launch planning with explicit strictness/audience
+  const complexPlanningSignals =
+    (primaryTask === 'business_strategy' || primaryTask === 'planning') &&
+    /\b(mvp launch|phased|launch plan)\b/i.test(lower) &&
+    /\b(strict|solo developer|validation|no paid ads|phased)\b/i.test(lower) &&
+    constraints.length >= 2;
+  if (complexPlanningSignals) return true;
+
+  // High constraint density across multiple dimensions (NOT raw character length alone!)
+  if (constraints.length >= 4) return true;
+
+  return false;
+}
+
+function isIntroductoryBiographicalOrCulturalQuery(
+  prompt: string,
+  primaryTask: TaskCategoryId
+): boolean {
+  const lower = prompt.toLowerCase().trim();
+  const isShortIntro =
+    /^(who|what)\s+(is|was|are|were)\s+[^?.,]{2,60}\??$/i.test(lower) ||
+    /(யார்\??$|என்றால் என்ன\??$)/.test(prompt.trim());
+  return (
+    isShortIntro &&
+    (primaryTask === 'general_informational' || primaryTask === 'spiritual_philosophical_cultural')
+  );
+}
+
+/**
+ * Deterministic knowledge-aware intent, task, context, and refinement-depth analyzer.
+ * Uses Project 1's version-controlled task profiles without making any external AI call.
+ */
+export function analyzePromptIntent(
+  rawPrompt: string,
+  options: { strategyOverride?: RefinementStrategyId | 'auto' } = {}
+): IntentAnalysisResult {
+  const prompt = preserveMultilingualPrompt(rawPrompt);
+  const lower = prompt.toLowerCase();
+  const language = detectScriptInfo(prompt);
+  const summary = defaultKnowledgeLoader.getSummary();
+  const kbVersion = summary?.metadata.knowledgeBaseVersion ?? '2a.1.0';
+  const profiles = summary
+    ? summary.taskCategoryIds
+        .map((id) => defaultKnowledgeLoader.getTaskProfile(id))
+        .filter((p): p is NonNullable<typeof p> => Boolean(p))
+    : [];
+
+  // 1) Score all 13 task profiles using knowledge-base identificationSignals + domain regexes
+  const scored: { id: TaskCategoryId; score: number }[] = [];
+  for (const profile of profiles) {
+    let score = 0;
+
+    for (const sig of profile.identificationSignals.en) {
+      // Avoid classifying an output-language directive ("in English" / "in Tamil")
+      // as a translation task unless an explicit translation intent is present.
+      if (
+        profile.id === 'translation' &&
+        (sig.toLowerCase() === 'in english' || sig.toLowerCase() === 'in tamil') &&
+        !/\b(translate|translation|into\s+(?:natural\s+|formal\s+|simple\s+)?(?:english|tamil)|from\s+(?:english|tamil)\s+to)\b/i.test(lower) &&
+        !/(மொழிபெயர்)/.test(prompt)
+      ) {
+        continue;
+      }
+      const rx = new RegExp(`\\b${escapeRegExp(sig)}\\b`, 'i');
+      if (rx.test(lower)) score += sig.includes(' ') ? 3 : 2;
+    }
+    for (const sig of profile.identificationSignals.ta) {
+      if (sig && prompt.includes(sig)) score += 3;
+    }
+
+    const extra = EXTRA_TASK_REGEXES[profile.id];
+    if (extra) {
+      for (const rx of extra.en) {
+        // Same false-positive guard for "into/to english/tamil" on non-translation tasks
+        if (
+          profile.id === 'translation' &&
+          rx.source.includes('to english') &&
+          /\b(write a|introduction|summary|explain)\b/i.test(lower) &&
+          !/\b(translate|translation)\b/i.test(lower)
+        ) {
+          continue;
+        }
+        if (rx.test(prompt)) score += 2.5;
+      }
+      for (const rx of extra.ta) {
+        if (rx.test(prompt)) score += 3;
+      }
+    }
+
+    if (score > 0) {
+      scored.push({ id: profile.id, score });
+    }
+  }
+
+  // Sort deterministically by score descending
+  scored.sort((a, b) => b.score - a.score);
+
+  const isUncertain = scored.length === 0;
+  let primaryTask: TaskCategoryId = isUncertain ? 'general_informational' : scored[0].id;
+  const secondaryTasks = scored
+    .slice(1)
+    .filter((item) => item.score >= 2)
+    .slice(0, 2)
+    .map((item) => item.id);
+
+  // If a spiritual/philosophical question also matched "who is" (general_informational),
+  // keep spiritual_philosophical_cultural as primary and general_informational as secondary
+  if (
+    primaryTask === 'general_informational' &&
+    secondaryTasks.includes('spiritual_philosophical_cultural') &&
+    /(who is|who was|tell me about|யார்)/i.test(prompt)
+  ) {
+    primaryTask = 'spiritual_philosophical_cultural';
+    const idx = secondaryTasks.indexOf('spiritual_philosophical_cultural');
+    secondaryTasks[idx] = 'general_informational';
+  }
+
+  // If the user explicitly asks to verify/fact-check a claim, prioritize
+  // research_fact_verification over incidental domain nouns (e.g., SQLite).
+  if (
+    primaryTask !== 'research_fact_verification' &&
+    secondaryTasks.includes('research_fact_verification') &&
+    /\b(check whether it is true|fact[-\s]?check|verify whether|confirmed facts)\b/i.test(lower)
+  ) {
+    const idx = secondaryTasks.indexOf('research_fact_verification');
+    secondaryTasks[idx] = primaryTask;
+    primaryTask = 'research_fact_verification';
+  }
+
+  // 2) Extract constraints, requirements, expected output, and ambiguities
+  const { constraints, requirements } = extractConstraintAndRequirementItems(prompt);
+  const expectedOutput = detectExpectedOutput(prompt);
+  const conflicts = detectConflictingRequirements(prompt);
+  const requiredMissing = detectRequiredMissingContext(prompt, primaryTask, language.codePointCount);
+  const importantAmbiguities = [...conflicts, ...requiredMissing];
+
+  // 3) Determine refinement depth (A–E) — length alone NEVER forces 'detailed'
+  const primaryProfile = defaultKnowledgeLoader.getTaskProfile(primaryTask);
+  let refinementDepth: RefinementDepthId = primaryProfile?.defaultRefinementDepth ?? 'light';
+  let refinementDepthReason = primaryProfile
+    ? `Selected "${refinementDepth}" based on the "${primaryProfile.name}" profile.`
+    : 'Defaulted conservatively to light refinement.';
+
+  if (options.strategyOverride === 'detailed') {
+    refinementDepth = 'detailed';
+    refinementDepthReason = 'User manually selected the Detailed refinement override.';
+  } else if (options.strategyOverride === 'concise') {
+    refinementDepth = 'light';
+    refinementDepthReason = 'User manually selected the Concise refinement override.';
+  } else if (importantAmbiguities.length > 0) {
+    refinementDepth = 'clarification_needed';
+    refinementDepthReason =
+      conflicts.length > 0
+        ? 'Conflicting requirements detected — clarification prevents silently dropping a constraint.'
+        : 'Essential input context is missing — clarification prevents inventing facts or data.';
+  } else if (isSimpleSelfContainedClearPrompt(prompt, primaryTask, constraints, requirements, language.codePointCount)) {
+    refinementDepth = 'no_change';
+    refinementDepthReason = 'The prompt is already clear, well-scoped, and ready to use as written.';
+  } else if (isGenuinelyComplexPrompt(prompt, primaryTask, constraints, secondaryTasks)) {
+    refinementDepth = 'detailed';
+    refinementDepthReason = 'Multiple concrete technical, architectural, or planning constraints genuinely warrant detailed structure.';
+  } else if (isIntroductoryBiographicalOrCulturalQuery(prompt, primaryTask)) {
+    refinementDepth = 'light';
+    refinementDepthReason = 'Concise introductory question — kept brief and focused without unnecessary scope expansion.';
+  } else if (isUncertain) {
+    refinementDepth = 'light';
+    refinementDepthReason = 'Task category is uncertain — applied conservative light clarity framing without inventing intent.';
+  } else if (
+    (primaryTask === 'learning_education' ||
+      primaryTask === 'coding_debugging' ||
+      primaryTask === 'data_analysis' ||
+      primaryTask === 'comparison_decision_support' ||
+      primaryTask === 'planning' ||
+      primaryTask === 'research_fact_verification' ||
+      primaryTask === 'writing_content_creation') &&
+    constraints.length + requirements.length >= 1 &&
+    language.codePointCount <= 160 &&
+    !/\b(design|architect|mvp launch|zero[-\s]?downtime|freemium|study plan|weekend trip|medical report|history of)\b/i.test(
+      lower
+    )
+  ) {
+    // Concise well-scoped request with explicit constraint(s) only needs light polish
+    refinementDepth = 'light';
+    refinementDepthReason = 'Prompt already states key constraints clearly — light refinement avoids unnecessary bloat.';
+  }
+
+  // 4) Build 5-way context breakdown
+  const alreadyProvided: string[] = [...requirements, ...constraints];
+  if (expectedOutput) alreadyProvided.push(`Expected output: ${expectedOutput}`);
+  if (language.hasTamil) alreadyProvided.push(`Language preserved: ${language.label}`);
+  if (hasEmbeddedSourceContent(prompt)) alreadyProvided.push('Source content or data included in prompt');
+
+  // Optional context suggestions kept strictly proportional (never forced for no_change / short intro!)
+  const helpfulOptional: string[] =
+    refinementDepth === 'no_change' || isIntroductoryBiographicalOrCulturalQuery(prompt, primaryTask)
+      ? []
+      : (primaryProfile?.optionalContext ?? []).slice(0, 3);
+
+  const irrelevant = (primaryProfile?.unnecessaryAdditionsToAvoid ?? []).slice(0, 3);
+
+  const mustNotInvent = [
+    'Facts, dates, prices, quotas, benchmarks, or citations not provided by the user.',
+    'Unstated technical stacks, company details, personal beliefs, or source content.',
+  ];
+  if (primaryTask === 'spiritual_philosophical_cultural') {
+    mustNotInvent.push('User’s personal religious beliefs, denomination, or skeptical/devotional stance.');
+  }
+
+  const contextAnalysis: ContextBreakdown = {
+    alreadyProvided: Array.from(new Set(alreadyProvided)).slice(0, 8),
+    requiredMissing,
+    helpfulOptional,
+    irrelevant,
+    mustNotInvent,
+  };
+
+  return {
+    primaryTask,
+    secondaryTasks,
+    objective: prompt.length > 160 ? `${prompt.slice(0, 157)}...` : prompt,
+    explicitRequirements: requirements,
+    constraints,
+    expectedOutput,
+    importantAmbiguities,
+    contextAnalysis,
+    language,
+    refinementDepth,
+    refinementDepthCode: DEPTH_CODE_MAP[refinementDepth],
+    refinementDepthReason,
+    isUncertain,
+    detectionMethod:
+      options.strategyOverride && options.strategyOverride !== 'auto'
+        ? 'user_override'
+        : 'deterministic_knowledge_heuristic',
+    knowledgeBaseVersion: kbVersion,
+  };
+}

@@ -89,7 +89,7 @@ import {
   PROMPT_REFINE_OUTPUT_SCHEMA,
   PROMPT_STYLES,
   ProviderRequestError,
-  buildPromptRefinementInstructions,
+  buildKnowledgeGuidedRefinementInstructions,
   getProviderAdapter,
   type VerifiedModelInfo,
 } from './src/server/providers.ts';
@@ -2054,13 +2054,15 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
       return;
     }
 
-    const { systemInstruction, promptDirective } = buildPromptRefinementInstructions({
+    const guided = buildKnowledgeGuidedRefinementInstructions({
+      prompt,
       action,
       style,
       targetProvider,
       targetModel,
       targetMode,
     });
+    const { systemInstruction, promptDirective } = guided;
     const userInput = `${promptDirective}\n\nOriginal prompt:\n"""\n${prompt}\n"""`;
     const storePrompt = Boolean(ctx.user.storePromptContent);
     const promptPreview = redactPromptPreview(prompt).slice(0, 180);
@@ -2310,6 +2312,10 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
         estimatedCostInr: 0,
         promptStored: storePrompt,
         rateLimit: groqRes.rateLimit,
+        detectedTasks: guided.detectedTasks,
+        refinementDepth: guided.refinementDepth,
+        knowledgeBaseVersion: guided.knowledgeBaseVersion,
+        detectionMethod: guided.detectionMethod,
         createdAt: inserted.createdAt.toISOString(),
       });
       return;
@@ -2385,6 +2391,10 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
         outputTokens: ollamaRes.outputTokens,
         estimatedCostInr: 0,
         promptStored: storePrompt,
+        detectedTasks: guided.detectedTasks,
+        refinementDepth: guided.refinementDepth,
+        knowledgeBaseVersion: guided.knowledgeBaseVersion,
+        detectionMethod: guided.detectionMethod,
         createdAt: inserted.createdAt.toISOString(),
       });
       return;
@@ -2525,6 +2535,10 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
       outputTokens: result.outputTokens,
       estimatedCostInr,
       promptStored: storePrompt,
+      detectedTasks: guided.detectedTasks,
+      refinementDepth: guided.refinementDepth,
+      knowledgeBaseVersion: guided.knowledgeBaseVersion,
+      detectionMethod: guided.detectionMethod,
       createdAt: inserted.createdAt.toISOString(),
     });
   } catch (err) {

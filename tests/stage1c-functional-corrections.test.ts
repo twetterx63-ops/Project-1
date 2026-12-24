@@ -249,7 +249,8 @@ test('Multilingual prompt preservation: pure Tamil and mixed Tamil-English retai
   assert.ok(tamilRefined.improvedPrompt.includes(tamilPrompt));
   assert.ok(tamilRefined.improvedPrompt.includes('உள் பெயர்களை சேர்க்க வேண்டாம்.'));
   assert.equal(tamilRefined.tokenEstimate.estimationMethod, 'approx_unicode_chars');
-  assert.equal(tamilRefined.strategy, 'concise');
+  assert.equal(tamilRefined.strategy, 'content');
+  assert.equal(tamilRefined.refinementDepth, 'light');
 
   const mixedRefined = refinePromptLocally(mixedPrompt);
   assert.ok(mixedRefined.improvedPrompt.includes(mixedPrompt));

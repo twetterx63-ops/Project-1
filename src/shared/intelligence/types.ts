@@ -2,6 +2,10 @@
 // Designed for reuse across the Project 1 web workspace and future browser extension.
 
 import type { ScriptSummary } from './multilingual';
+import type {
+  RefinementDepthId,
+  TaskCategoryId,
+} from '../../intelligence-knowledge/schemas';
 
 export type TargetAiProfileId = 'auto' | 'generic' | 'openai' | 'anthropic' | 'gemini' | 'grok';
 
@@ -18,6 +22,32 @@ export type RefinementStrategyId =
 export type RefinementStyleId = 'simple' | 'balanced' | 'expert';
 
 export type ProvenanceMode = 'ai_refined' | 'local_refined';
+
+export interface ContextBreakdown {
+  alreadyProvided: string[];
+  requiredMissing: string[];
+  helpfulOptional: string[];
+  irrelevant: string[];
+  mustNotInvent: string[];
+}
+
+export interface IntentAnalysisResult {
+  primaryTask: TaskCategoryId;
+  secondaryTasks: TaskCategoryId[];
+  objective: string;
+  explicitRequirements: string[];
+  constraints: string[];
+  expectedOutput: string | null;
+  importantAmbiguities: string[];
+  contextAnalysis: ContextBreakdown;
+  language: ScriptSummary;
+  refinementDepth: RefinementDepthId;
+  refinementDepthCode: 'A' | 'B' | 'C' | 'D' | 'E';
+  refinementDepthReason: string;
+  isUncertain: boolean;
+  detectionMethod: 'deterministic_knowledge_heuristic' | 'user_override';
+  knowledgeBaseVersion: string;
+}
 
 export interface TargetAiProfile {
   id: TargetAiProfileId;
@@ -63,6 +93,14 @@ export interface LocalRefinementResult {
   sensitiveDataWarnings: string[];
   tokenEstimate: TokenEstimateSummary;
   scriptInfo: ScriptSummary;
+  detectedTasks?: TaskCategoryId[];
+  refinementDepth?: RefinementDepthId;
+  refinementDepthReason?: string;
+  knowledgeBaseVersion?: string;
+  isNoChange?: boolean;
+  clarificationQuestions?: string[];
+  contextBreakdown?: ContextBreakdown;
+  detectionMethod?: 'deterministic_knowledge_heuristic' | 'user_override';
 }
 
 export interface PolicySummarySnapshot {
@@ -108,6 +146,14 @@ export interface PromptIntelligenceResult {
   scriptInfo?: ScriptSummary;
   recommendedAi?: RecommendedAiSummary | null;
   policyCheck?: PolicySummarySnapshot | null;
+  detectedTasks?: TaskCategoryId[];
+  refinementDepth?: RefinementDepthId;
+  refinementDepthReason?: string;
+  knowledgeBaseVersion?: string;
+  isNoChange?: boolean;
+  clarificationQuestions?: string[];
+  contextBreakdown?: ContextBreakdown;
+  detectionMethod?: 'deterministic_knowledge_heuristic' | 'user_override';
   createdAtIso: string;
 }
 

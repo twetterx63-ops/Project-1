@@ -7,6 +7,7 @@
 // - No silent local substitution in AI-only mode.
 // - No fallback, notice, or stale mutation after user cancellation.
 
+import { analyzePromptIntent } from './intentAnalyzer';
 import { refinePromptLocally } from './localRefiner';
 import { evaluateLocalPolicyCheck } from './localPolicyCheck';
 import { detectScriptInfo } from './multilingual';
@@ -21,6 +22,7 @@ import type {
   TargetAiProfileId,
 } from './types';
 import type { ProviderKey } from './policyRules';
+import type { RefinementDepthId, TaskCategoryId } from '../../intelligence-knowledge/schemas';
 
 export interface ExternalRefineResponsePayload {
   ok: boolean;
@@ -31,6 +33,10 @@ export interface ExternalRefineResponsePayload {
   explanation?: string;
   keyChanges?: string[];
   refinementModel?: string;
+  detectedTasks?: TaskCategoryId[];
+  refinementDepth?: RefinementDepthId;
+  knowledgeBaseVersion?: string;
+  detectionMethod?: 'deterministic_knowledge_heuristic' | 'user_override';
 }
 
 export interface SubmissionExecutionInput {
@@ -133,6 +139,14 @@ function buildLocalResultCard(params: {
     scriptInfo: local.scriptInfo,
     recommendedAi: buildRecommendedAiHint(params.targetAi, local.strategy),
     policyCheck: params.policyCheck,
+    detectedTasks: local.detectedTasks,
+    refinementDepth: local.refinementDepth,
+    refinementDepthReason: local.refinementDepthReason,
+    knowledgeBaseVersion: local.knowledgeBaseVersion,
+    isNoChange: local.isNoChange,
+    clarificationQuestions: local.clarificationQuestions,
+    contextBreakdown: local.contextBreakdown,
+    detectionMethod: local.detectionMethod,
     createdAtIso: params.nowIso,
   };
 }
@@ -323,6 +337,9 @@ export async function executePromptSubmission(
   }
 
   const improved = refinePayload.improvedPrompt || '';
+  const localAnalysis = analyzePromptIntent(promptText, {
+    strategyOverride: input.strategyOverride,
+  });
   return {
     outcome: 'result',
     result: {
@@ -339,10 +356,19 @@ export async function executePromptSubmission(
       strategy: selection,
       explanation: refinePayload.explanation || '',
       keyChanges: Array.isArray(refinePayload.keyChanges) ? refinePayload.keyChanges : [],
+      missingInformation: localAnalysis.contextAnalysis.helpfulOptional,
       tokenEstimate: computeTokenEstimateSummary(promptText, improved),
       scriptInfo,
       recommendedAi: buildRecommendedAiHint(input.targetAi, selection.strategy),
       policyCheck: existingPolicyCheck,
+      detectedTasks: refinePayload.detectedTasks ?? [localAnalysis.primaryTask, ...localAnalysis.secondaryTasks],
+      refinementDepth: refinePayload.refinementDepth ?? localAnalysis.refinementDepth,
+      refinementDepthReason: localAnalysis.refinementDepthReason,
+      knowledgeBaseVersion: refinePayload.knowledgeBaseVersion ?? localAnalysis.knowledgeBaseVersion,
+      isNoChange: improved.trim() === promptText.trim(),
+      clarificationQuestions: localAnalysis.importantAmbiguities,
+      contextBreakdown: localAnalysis.contextAnalysis,
+      detectionMethod: refinePayload.detectionMethod ?? localAnalysis.detectionMethod,
       createdAtIso: nowIso,
     },
     rateLimited: false,

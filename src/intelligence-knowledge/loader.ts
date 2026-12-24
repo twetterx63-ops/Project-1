@@ -2,7 +2,8 @@
 // Zero React, Node, Express, Firebase, PostgreSQL, or API key dependencies.
 // Browser- and Chrome-extension-compatible.
 //
-// IMPORTANT: Stage 2A.1 foundation only — NOT wired into production refinement yet.
+// Active in Stage 2A.2: wired into local intent analysis, local refinement,
+// and selective backend AI refinement instructions.
 
 import type { TargetAiProfileId } from '../shared/intelligence/types';
 import { CONTEXT_INTELLIGENCE_KNOWLEDGE } from './context/rules';
@@ -33,7 +34,7 @@ export const DEFAULT_INTELLIGENCE_KNOWLEDGE_BASE: IntelligenceKnowledgeBase = {
     knowledgeBaseVersion: KNOWLEDGE_BASE_VERSION,
     schemaVersion: KNOWLEDGE_SCHEMA_VERSION,
     lastUpdatedIso: '2026-12-24',
-    status: 'foundation_unwired',
+    status: 'active',
     scope: 'Version-controlled internal prompt, task, model, context, efficiency, policy, and evaluation knowledge maintained by Project 1 developers.',
     isUserDocumentLibrary: false,
     usesVectorDbOrEmbeddings: false,

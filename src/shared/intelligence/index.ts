@@ -5,6 +5,7 @@ export * from './targetProfiles';
 export * from './tokenEstimator';
 export * from './strategySelector';
 export * from './promptHash';
+export * from './intentAnalyzer';
 export * from './localRefiner';
 export * from './policyFreshness';
 export * from './policyRules';

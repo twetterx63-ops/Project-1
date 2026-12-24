@@ -364,6 +364,14 @@ export function HomePage({
       scriptInfo: local.scriptInfo,
       recommendedAi: buildRecommendedAiHint(targetAi, local.strategy),
       policyCheck,
+      detectedTasks: local.detectedTasks,
+      refinementDepth: local.refinementDepth,
+      refinementDepthReason: local.refinementDepthReason,
+      knowledgeBaseVersion: local.knowledgeBaseVersion,
+      isNoChange: local.isNoChange,
+      clarificationQuestions: local.clarificationQuestions,
+      contextBreakdown: local.contextBreakdown,
+      detectionMethod: local.detectionMethod,
       createdAtIso: now,
     };
 
@@ -469,6 +477,10 @@ export function HomePage({
             explanation?: string;
             keyChanges?: string[];
             refinementModel?: string;
+            detectedTasks?: import('../../intelligence-knowledge/schemas').TaskCategoryId[];
+            refinementDepth?: import('../../intelligence-knowledge/schemas').RefinementDepthId;
+            knowledgeBaseVersion?: string;
+            detectionMethod?: 'deterministic_knowledge_heuristic' | 'user_override';
             error?: string;
             stopped?: boolean;
           };

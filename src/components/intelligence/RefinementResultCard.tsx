@@ -35,6 +35,30 @@ function mapTargetToPolicyProvider(targetId: TargetAiProfileId): 'openai' | 'ant
   return 'openai';
 }
 
+const TASK_LABELS: Record<string, string> = {
+  general_informational: 'General informational',
+  learning_education: 'Learning & education',
+  coding_debugging: 'Coding & debugging',
+  research_fact_verification: 'Research & verification',
+  writing_content_creation: 'Writing & content',
+  translation: 'Translation',
+  summarisation: 'Summarisation',
+  data_analysis: 'Data analysis',
+  business_strategy: 'Business & strategy',
+  planning: 'Planning',
+  creative_work: 'Creative work',
+  comparison_decision_support: 'Comparison & decision',
+  spiritual_philosophical_cultural: 'Spiritual, philosophical & cultural',
+};
+
+const DEPTH_LABELS: Record<string, string> = {
+  no_change: 'No change',
+  light: 'Light',
+  balanced: 'Balanced',
+  detailed: 'Detailed',
+  clarification_needed: 'Clarification needed',
+};
+
 /**
  * Reusable Prompt Intelligence result card designed for both the Project 1 web
  * workspace and the future browser extension overlay/side-panel.
@@ -104,6 +128,9 @@ export function RefinementResultCard({
     Boolean(result.explanation) ||
     result.keyChanges.length > 0 ||
     Boolean(result.missingInformation && result.missingInformation.length > 0) ||
+    Boolean(result.clarificationQuestions && result.clarificationQuestions.length > 0) ||
+    Boolean(result.detectedTasks && result.detectedTasks.length > 0) ||
+    Boolean(result.refinementDepth) ||
     Boolean(result.sensitiveDataWarnings && result.sensitiveDataWarnings.length > 0);
 
   const targetMismatch =
@@ -149,8 +176,12 @@ export function RefinementResultCard({
           )}
         </div>
         <span className="text-[11.5px] text-[#8690A2] capitalize">
-          {result.strategy.strategy}
-          {result.strategy.method === 'deterministic_heuristic' ? ' (auto)' : ''}
+          {result.isNoChange
+            ? 'No change'
+            : result.refinementDepth
+              ? DEPTH_LABELS[result.refinementDepth] ?? result.refinementDepth
+              : result.strategy.strategy}
+          {!result.isNoChange && result.strategy.method === 'deterministic_heuristic' ? ' (auto)' : ''}
         </span>
       </div>
 
@@ -427,12 +458,42 @@ export function RefinementResultCard({
             {openSection === 'improved' && (
               <div className="px-4 pb-3.5 pt-1 space-y-2.5 text-[12.5px] text-[#A9B1C0] leading-relaxed">
                 {result.explanation && <p>{result.explanation}</p>}
+                {(result.detectedTasks?.length || result.refinementDepth) && (
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-[#8690A2]">
+                    {result.detectedTasks && result.detectedTasks.length > 0 && (
+                      <span>
+                        Task:{' '}
+                        <strong className="text-[#E8ECF3] font-medium">
+                          {result.detectedTasks.map((id) => TASK_LABELS[id] ?? id).join(', ')}
+                        </strong>
+                      </span>
+                    )}
+                    {result.refinementDepth && (
+                      <span>
+                        Depth:{' '}
+                        <strong className="text-[#E8ECF3] font-medium">
+                          {DEPTH_LABELS[result.refinementDepth] ?? result.refinementDepth}
+                        </strong>
+                      </span>
+                    )}
+                  </div>
+                )}
                 {result.keyChanges.length > 0 && (
                   <ul className="list-disc pl-5 space-y-1">
                     {result.keyChanges.map((change, idx) => (
                       <li key={idx}>{change}</li>
                     ))}
                   </ul>
+                )}
+                {result.clarificationQuestions && result.clarificationQuestions.length > 0 && (
+                  <div className="rounded-lg border border-amber-500/35 bg-amber-950/15 px-3 py-2 space-y-1 text-[12px] text-amber-200">
+                    <p className="font-medium">Clarification needed before safe expansion:</p>
+                    <ul className="list-disc pl-5 space-y-0.5">
+                      {result.clarificationQuestions.map((q, idx) => (
+                        <li key={idx}>{q}</li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
                 {result.missingInformation && result.missingInformation.length > 0 && (
                   <div className="pt-1">
@@ -445,6 +506,18 @@ export function RefinementResultCard({
                       ))}
                     </ul>
                   </div>
+                )}
+                {(result.knowledgeBaseVersion || result.detectionMethod) && (
+                  <p className="pt-1 text-[11px] text-[#6E7789]">
+                    {result.knowledgeBaseVersion ? `Knowledge v${result.knowledgeBaseVersion}` : ''}
+                    {result.knowledgeBaseVersion && result.detectionMethod ? ' · ' : ''}
+                    {result.detectionMethod === 'deterministic_knowledge_heuristic'
+                      ? 'Deterministic heuristic (no extra AI call)'
+                      : result.detectionMethod === 'user_override'
+                        ? 'Manual preference override'
+                        : ''}
+                    {result.provenance === 'ai_refined' ? ' · AI-generated refinement' : ' · Local refinement'}
+                  </p>
                 )}
               </div>
             )}

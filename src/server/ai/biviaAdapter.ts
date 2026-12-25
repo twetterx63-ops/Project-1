@@ -25,6 +25,12 @@ import {
   type BiviaFailureCategory,
   type BiviaMetricsCollector,
 } from './biviaMetrics.ts';
+import {
+  getUtcDayKey,
+  getUtcPeriodKey,
+  resolveBiviaAllocationKey,
+  type DurableAccountingStore,
+} from './durableAccounting.ts';
 
 export type BiviaFetchLike = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
@@ -120,6 +126,12 @@ export interface BiviaCallContext {
   localOnlyMode?: boolean;
   persistentAccountingReady?: boolean;
   requireDurablePostgres?: boolean;
+  /** Optional explicit attempt ID for idempotent durable reservation/settlement. */
+  attemptId?: string;
+  /** Optional explicit allocation identity persisted across reserve/settle/recovery. */
+  allocationKey?: string;
+  /** Optional numeric user ID (null if omitted). */
+  userId?: number | null;
   now?: Date;
 }
 
@@ -196,17 +208,20 @@ export interface BiviaAdapterOptions {
   config?: BiviaConfig;
   metrics?: BiviaMetricsCollector;
   fetchImpl?: BiviaFetchLike;
+  durableStore?: DurableAccountingStore;
 }
 
 export class BiviaAdapter {
   private readonly getConfig: () => BiviaConfig;
   private readonly metrics: BiviaMetricsCollector;
   private readonly fetchImpl: BiviaFetchLike;
+  private readonly durableStore?: DurableAccountingStore;
 
   constructor(options: BiviaAdapterOptions = {}) {
     this.getConfig = options.config ? () => options.config! : () => getBiviaConfig();
     this.metrics = options.metrics ?? defaultBiviaMetrics;
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
+    this.durableStore = options.durableStore;
   }
 
   private async executePost<T>(params: {
@@ -278,6 +293,141 @@ export class BiviaAdapter {
       };
     }
 
+    // Stage 2A.7D: Verify real durable accounting readiness & reserve atomically BEFORE HTTP dispatch.
+    const effectiveStore = this.durableStore;
+    const mustUseDurable = Boolean(params.context.requireDurablePostgres || effectiveStore);
+    const allocKey = resolveBiviaAllocationKey(
+      params.context.allocationKey,
+      config.allocationExpiresAtIso
+    );
+    const attemptId =
+      params.context.attemptId ??
+      `bivia_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const dayKey = getUtcDayKey(now);
+    const periodKey = getUtcPeriodKey(now);
+    const reserveTokens = Math.max(
+      BIVIA_MIN_BILLABLE_TOKENS_PER_REQUEST,
+      Math.ceil(params.estimatedInputTokens)
+    );
+    let durableReserved = false;
+
+    if (mustUseDurable) {
+      if (!effectiveStore) {
+        return {
+          ok: false,
+          status: 'blocked_guardrail',
+          data: null,
+          model: null,
+          confidence: null,
+          durationMs: Date.now() - startedAt,
+          inputTokensReported: null,
+          billableTokensReported: null,
+          billableTokensEffective: 0,
+          outputTokensGenerated: 0,
+          guardrailReason: 'durable_accounting_unavailable',
+          failureCategory: 'guardrail_blocked',
+          errorMessage: 'Durable PostgreSQL accounting store is required before BIVIA dispatch.',
+        };
+      }
+      const readiness = await effectiveStore.checkReadiness();
+      if (!readiness.ready) {
+        return {
+          ok: false,
+          status: 'blocked_guardrail',
+          data: null,
+          model: null,
+          confidence: null,
+          durationMs: Date.now() - startedAt,
+          inputTokensReported: null,
+          billableTokensReported: null,
+          billableTokensEffective: 0,
+          outputTokensGenerated: 0,
+          guardrailReason: 'durable_accounting_unavailable',
+          failureCategory: 'guardrail_blocked',
+          errorMessage: readiness.reason,
+        };
+      }
+      const durRes = await effectiveStore.reserveCall({
+        requestId: attemptId,
+        provider: 'bivia',
+        model: 'bivia',
+        userId: params.context.userId ?? null,
+        isAdminDiagnostic: params.context.isAdmin && !params.context.isCustomerTraffic,
+        dayKey,
+        periodKey,
+        estimatedInputTokens: params.estimatedInputTokens,
+        reservedUnits: reserveTokens,
+        dailyRequestCap: config.maxRequestsPerDay,
+        dailyUnitCap: config.maxBillableTokensPerDay,
+        allocationKey: allocKey,
+        allocationTotalTokens: config.totalAllocationTokens,
+        allocationExpiresAtIso: config.allocationExpiresAtIso,
+        now,
+      });
+      if (!durRes.ok) {
+        return {
+          ok: false,
+          status: 'blocked_guardrail',
+          data: null,
+          model: null,
+          confidence: null,
+          durationMs: Date.now() - startedAt,
+          inputTokensReported: null,
+          billableTokensReported: null,
+          billableTokensEffective: 0,
+          outputTokensGenerated: 0,
+          guardrailReason:
+            durRes.reason === 'allocation_expired'
+              ? 'allocation_expired'
+              : durRes.reason === 'allocation_unconfigured'
+                ? 'total_allocation_unconfigured'
+                : durRes.reason === 'allocation_exhausted'
+                  ? 'daily_billable_token_budget_exhausted'
+                  : 'durable_accounting_unavailable',
+          failureCategory: 'guardrail_blocked',
+          errorMessage: durRes.detail,
+        };
+      }
+      durableReserved = true;
+    }
+
+    const settleDurable = async (settleArgs: {
+      outcome: 'settled_success' | 'settled_failed';
+      inputTokensReported: number | null;
+      billableTokensReported: number | null;
+      effectiveBillable: number;
+      outcomeKind: string;
+      failureCategory: string;
+      abstained?: boolean;
+      lowConfidence?: boolean;
+      confidence?: number | null;
+    }) => {
+      if (!effectiveStore || !durableReserved) return;
+      durableReserved = false;
+      const res = await effectiveStore.settleCall({
+        requestId: attemptId,
+        outcome: settleArgs.outcome,
+        reportedInputTokens: settleArgs.inputTokensReported,
+        reportedOutputTokens: 0,
+        reportedBillableTokens: settleArgs.billableTokensReported,
+        settledUnits: settleArgs.effectiveBillable,
+        outcomeKind: settleArgs.outcomeKind,
+        failureCategory: settleArgs.failureCategory,
+        abstained: settleArgs.abstained,
+        lowConfidence: settleArgs.lowConfidence,
+        confidence: settleArgs.confidence,
+        now,
+      });
+      if (!res.ok) {
+        // Never swallow durable settlement errors silently.
+        console.error('[BIVIA_DURABLE_SETTLE_ERROR]', {
+          attemptId,
+          allocationKey: allocKey,
+          error: res.error ?? 'settlement_failed',
+        });
+      }
+    };
+
     const reservation = this.metrics.reserve(params.estimatedInputTokens, now);
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), config.timeoutMs);
@@ -322,6 +472,14 @@ export class BiviaAdapter {
           },
           reservation.reservationTokens
         );
+        await settleDurable({
+          outcome: 'settled_failed',
+          inputTokensReported: null,
+          billableTokensReported: null,
+          effectiveBillable,
+          outcomeKind: 'http_error',
+          failureCategory,
+        });
         const safeMsg =
           failureCategory === 'auth_error'
             ? 'BIVIA authentication failed. Verify A8_API_KEY or BIVIA_TOKENS in AI Studio Secrets.'
@@ -366,6 +524,14 @@ export class BiviaAdapter {
           },
           reservation.reservationTokens
         );
+        await settleDurable({
+          outcome: 'settled_failed',
+          inputTokensReported: null,
+          billableTokensReported: null,
+          effectiveBillable,
+          outcomeKind: 'malformed_response',
+          failureCategory: 'malformed_response',
+        });
         return {
           ok: false,
           status: 'error',
@@ -402,6 +568,14 @@ export class BiviaAdapter {
           },
           reservation.reservationTokens
         );
+        await settleDurable({
+          outcome: 'settled_failed',
+          inputTokensReported: null,
+          billableTokensReported: null,
+          effectiveBillable,
+          outcomeKind: 'malformed_response',
+          failureCategory: 'malformed_response',
+        });
         return {
           ok: false,
           status: 'error',
@@ -440,6 +614,18 @@ export class BiviaAdapter {
         reservation.reservationTokens
       );
 
+      await settleDurable({
+        outcome: 'settled_success',
+        inputTokensReported: normalized.inputTokensReported,
+        billableTokensReported: normalized.billableTokensReported,
+        effectiveBillable,
+        outcomeKind: normalized.outcome,
+        failureCategory: 'none',
+        abstained: normalized.outcome === 'abstained',
+        lowConfidence: normalized.outcome === 'low_confidence',
+        confidence: normalized.confidence,
+      });
+
       return {
         ok: true,
         status: normalized.outcome === 'succeeded' ? 'answered' : normalized.outcome,
@@ -476,6 +662,14 @@ export class BiviaAdapter {
         },
         reservation.reservationTokens
       );
+      await settleDurable({
+        outcome: 'settled_failed',
+        inputTokensReported: null,
+        billableTokensReported: null,
+        effectiveBillable,
+        outcomeKind: failureCategory,
+        failureCategory,
+      });
       return {
         ok: false,
         status: 'error',

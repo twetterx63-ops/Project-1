@@ -356,10 +356,73 @@ export const managedAiDailyUsage = pgTable('managed_ai_daily_usage', {
 });
 
 // =========================================================================
-// PROPOSED STAGE 2A.7B — PERSISTENT ACCOUNTING SCHEMA DEFINITIONS
+// PROPOSED STAGE 2A.7D — PRODUCTION ACCOUNTING SCHEMA DEFINITIONS
 // NOT YET MIGRATED. DO NOT APPLY LIVE MIGRATION WITHOUT EXPLICIT APPROVAL.
-// Strictly zero prompt text, zero credentials, numeric counters & enums only.
+// Matches drizzle/0002_stage2a7d_production_accounting.sql (additive).
+// Strictly zero prompt text, zero refined output, zero credentials.
 // =========================================================================
+
+// Logical request idempotency table scoped to (workspace_id, user_id, idempotency_key).
+// Stores ONLY a SHA-256 request fingerprint — never raw prompt content.
+export const refinementRequests = pgTable(
+  'refinement_requests',
+  {
+    id: serial('id').primaryKey(),
+    logicalRequestId: text('logical_request_id').notNull().unique(),
+    workspaceId: integer('workspace_id')
+      .references(() => workspaces.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    idempotencyKey: text('idempotency_key').notNull(),
+    requestFingerprint: text('request_fingerprint').notNull(), // SHA-256 hex digest (no prompt text)
+    dayKey: text('day_key').notNull(), // Original UTC YYYY-MM-DD
+    periodKey: text('period_key').notNull(), // Original UTC YYYY-MM
+    status: text('status').notNull().default('claimed'), // claimed | in_progress | completed_external | completed_local | rejected_local | failed | cancelled | expired_reclaimed
+    allowanceHoldStatus: text('allowance_hold_status').notNull().default('none'), // none | held | committed | released | pending_recovery
+    allowancePeriodKey: text('allowance_period_key'), // Original allowance period YYYY-MM
+    allowanceDayKey: text('allowance_day_key'), // Original allowance day YYYY-MM-DD
+    allowanceIsAdminDev: boolean('allowance_is_admin_dev').notNull().default(false),
+    winningAttemptId: text('winning_attempt_id'),
+    winningProvider: text('winning_provider'), // cloudflare | groq | local | bivia
+    errorCategory: text('error_category').notNull().default('none'),
+    expiresAt: timestamp('expires_at').notNull(),
+    completedAt: timestamp('completed_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('refinement_requests_ws_user_idem_idx').on(
+      table.workspaceId,
+      table.userId,
+      table.idempotencyKey
+    ),
+    uniqueIndex('refinement_requests_logical_id_idx').on(table.logicalRequestId),
+  ]
+);
+
+// Provider-wide per-UTC-day lock & aggregate quota enforcement table.
+// Serializes capacity across ALL models sharing the same provider allocation via SELECT ... FOR UPDATE.
+// Model-specific rows in provider_daily_usage are kept strictly for reporting.
+export const providerQuotaLocks = pgTable(
+  'provider_quota_locks',
+  {
+    id: serial('id').primaryKey(),
+    dayKey: text('day_key').notNull(), // YYYY-MM-DD (UTC)
+    provider: text('provider').notNull(), // cloudflare | groq | bivia
+    attemptedRequests: integer('attempted_requests').notNull().default(0),
+    reservedRequests: integer('reserved_requests').notNull().default(0),
+    consumedUnits: doublePrecision('consumed_units').notNull().default(0),
+    reservedUnits: doublePrecision('reserved_units').notNull().default(0),
+    upstreamDailyExhausted: boolean('upstream_daily_exhausted').notNull().default(false),
+    upstreamExhaustedReason: text('upstream_exhausted_reason').notNull().default(''),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('provider_quota_locks_day_provider_idx').on(table.dayKey, table.provider),
+  ]
+);
 
 export const providerDailyUsage = pgTable(
   'provider_daily_usage',
@@ -429,31 +492,43 @@ export const refinementEfficiencyDaily = pgTable('refinement_efficiency_daily', 
   biviaDecisionCount: integer('bivia_decision_count').notNull().default(0),
   generativeAiCount: integer('generative_ai_count').notNull().default(0),
   clarificationRequiredCount: integer('clarification_required_count').notNull().default(0),
+  rejectedAiOutputCount: integer('rejected_ai_output_count').notNull().default(0),
+  adminDiagnosticCount: integer('admin_diagnostic_count').notNull().default(0),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
-// Transactional reservation & idempotent settlement ledger (zero prompt text, zero secrets).
-// Prevents duplicate provider dispatches, double-settlement, and lock-holding during network calls.
+// Transactional provider attempt reservation & idempotent settlement ledger.
+// Zero prompt text, zero refined output, zero credentials.
+// Account deletion sets user_id = NULL while retaining anonymous aggregate operational counters.
 export const providerCallReservations = pgTable(
   'provider_call_reservations',
   {
     id: serial('id').primaryKey(),
-    requestId: text('request_id').notNull().unique(),
-    dayKey: text('day_key').notNull(), // YYYY-MM-DD (UTC)
+    requestId: text('request_id').notNull().unique(), // Unique attempt ID (e.g. logicalId:cloudflare)
+    logicalRequestId: text('logical_request_id').notNull().default(''),
+    workspaceId: integer('workspace_id').references(() => workspaces.id, { onDelete: 'set null' }),
+    dayKey: text('day_key').notNull(), // Original UTC YYYY-MM-DD
+    periodKey: text('period_key').notNull().default(''), // Original UTC YYYY-MM
     provider: text('provider').notNull(), // cloudflare | groq | bivia
     model: text('model').notNull().default(''),
+    allocationKey: text('allocation_key').notNull().default(''), // Persisted for exact settlement/recovery
     userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+    isAdminDiagnostic: boolean('is_admin_diagnostic').notNull().default(false),
     status: text('status').notNull().default('reserved'), // reserved | settled_success | settled_failed | released_before_send | expired_reclaimed
     reservedUnits: doublePrecision('reserved_units').notNull().default(0),
     settledUnits: doublePrecision('settled_units'),
     reservedInputTokens: integer('reserved_input_tokens').notNull().default(0),
     reportedInputTokens: integer('reported_input_tokens'),
     reportedOutputTokens: integer('reported_output_tokens'),
+    reportedReasoningTokens: integer('reported_reasoning_tokens'),
     reportedBillableTokens: integer('reported_billable_tokens'),
     effectiveBillableTokens: integer('effective_billable_tokens'),
     outcomeKind: text('outcome_kind').notNull().default('pending'),
     failureCategory: text('failure_category').notNull().default('none'),
+    validationRejected: boolean('validation_rejected').notNull().default(false),
+    allowanceHoldStatus: text('allowance_hold_status').notNull().default('none'), // none | held | committed | released | pending_recovery
     allowanceCommitted: boolean('allowance_committed').notNull().default(false),
+    settlementRetryCount: integer('settlement_retry_count').notNull().default(0),
     expiresAt: timestamp('expires_at').notNull(),
     settledAt: timestamp('settled_at'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -463,5 +538,3 @@ export const providerCallReservations = pgTable(
     uniqueIndex('provider_call_reservations_request_id_idx').on(table.requestId),
   ]
 );
-
-

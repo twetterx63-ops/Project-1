@@ -43,6 +43,11 @@ import {
   type RouterRefinementInput,
   type RouterRefinementResult,
 } from './providerTypes.ts';
+import {
+  getUtcDayKey,
+  getUtcPeriodKey,
+  type DurableAccountingStore,
+} from './durableAccounting.ts';
 
 export interface ProviderRouterDependencies {
   config?: MultiProviderRegistryConfig;
@@ -51,6 +56,10 @@ export interface ProviderRouterDependencies {
   cloudflareCall?: typeof refineWithCloudflare;
   groqCall?: typeof refineWithGroqAdapter;
   resolveGroqModel?: (cfg: MultiProviderRegistryConfig) => Promise<string>;
+  /** Optional durable accounting store integrated directly into every external provider attempt. */
+  durableStore?: DurableAccountingStore;
+  /** When true, blocks external dispatch fail-closed unless durableStore.checkReadiness().ready is true. */
+  requireDurableAccounting?: boolean;
 }
 
 function buildLocalFallbackSuccess(params: {
@@ -305,9 +314,77 @@ export async function routeManagedRefinement(
   let userAllowanceHandle: unknown = null;
   let userAllowanceReserved = false;
 
+  const durableStore = deps.durableStore;
+  const requireDurableAccounting = Boolean(deps.requireDurableAccounting);
+  const originalDayKey = getUtcDayKey(now);
+  const originalPeriodKey = input.periodKey ?? getUtcPeriodKey(now);
+  const logicalRequestId = input.logicalRequestId ?? requestId;
+
+  // Stage 2A.7D: Verify real durable accounting readiness (DB connectivity + schema version),
+  // NEVER trusting an env flag alone! Fail closed to local refinement when unavailable.
+  if (requireDurableAccounting) {
+    if (!durableStore) {
+      input.onAccountingError?.({
+        stage: 'readiness',
+        message: 'Durable accounting store is required but not attached.',
+      });
+      if (input.preference === 'ai_only') {
+        return {
+          outcome: 'error',
+          statusCode: 503,
+          errorKind: 'accounting_failure',
+          message: 'Durable accounting is unavailable — external AI dispatch blocked safely.',
+          stopped: true,
+          attempts,
+        };
+      }
+      return buildLocalFallbackSuccess({
+        prompt: input.prompt,
+        targetProfileId: input.targetProfileId,
+        strategyOverride: input.strategyOverride,
+        fallbackUsed: true,
+        fallbackReason:
+          'Durable accounting is not ready — refined safely with Project 1 local intelligence (zero external tokens used).',
+        attempts,
+        routingDecision: routing.decision,
+        routingReason: routing.reason,
+      });
+    }
+    const readiness = await durableStore.checkReadiness();
+    if (!readiness.ready) {
+      input.onAccountingError?.({
+        stage: 'readiness',
+        message: readiness.reason,
+      });
+      if (input.preference === 'ai_only') {
+        return {
+          outcome: 'error',
+          statusCode: 503,
+          errorKind: 'accounting_failure',
+          message: 'Durable accounting is unavailable or unmigrated — external AI dispatch blocked safely.',
+          stopped: true,
+          attempts,
+        };
+      }
+      return buildLocalFallbackSuccess({
+        prompt: input.prompt,
+        targetProfileId: input.targetProfileId,
+        strategyOverride: input.strategyOverride,
+        fallbackUsed: true,
+        fallbackReason:
+          'Durable accounting is unavailable or pending migration — refined safely with Project 1 local intelligence.',
+        attempts,
+        routingDecision: routing.decision,
+        routingReason: routing.reason,
+      });
+    }
+  }
+
   for (let i = 0; i < providerOrder.length; i++) {
     const provider = providerOrder[i];
     const isFallbackAttempt = i > 0;
+    // Separate durable attempt ID per provider under the same logical request ID
+    const attemptId = `${logicalRequestId}:${provider}`;
 
     if (input.signal?.aborted) {
       return {
@@ -429,7 +506,7 @@ export async function routeManagedRefinement(
       userAllowanceReserved = true;
     }
 
-    // Step 4: Reserve per-provider quota synchronously BEFORE making the HTTP call
+    // Step 4: Reserve per-provider quota synchronously (in-memory RPM/TPM guard)
     const adaptiveMaxOut = computeAdaptiveMaxOutputTokens(
       input.prompt,
       provider === 'cloudflare' ? cfg.cloudflare.maxOutputTokens : cfg.groq.maxOutputTokens,
@@ -452,7 +529,7 @@ export async function routeManagedRefinement(
     });
 
     if (!quotaRes.ok) {
-      // Stage 2A.7C: Distinguish internal safety cap exhaustion from confirmed upstream exhaustion.
+      // Stage 2A.7C/D: Distinguish internal safety cap exhaustion from confirmed upstream exhaustion.
       const mappedKind =
         quotaRes.reason === 'daily_quota_exhausted'
           ? 'internal_safety_cap_exhausted'
@@ -471,6 +548,74 @@ export async function routeManagedRefinement(
         continue;
       }
       break;
+    }
+
+    // Step 4b: Stage 2A.7D committed durable reservation BEFORE outbound HTTP call.
+    // Releases DB lock before HTTP call begins!
+    let durableReserved = false;
+    const numericUserId = /^\d+$/.test(input.userId) ? Number.parseInt(input.userId, 10) : null;
+    if (durableStore) {
+      const reservedUnits =
+        provider === 'cloudflare' ? Math.max(1, quotaRes.reservation.reservedUnits) : 1;
+      const durRes = await durableStore.reserveCall({
+        requestId: attemptId,
+        logicalRequestId,
+        workspaceId: input.workspaceId ?? null,
+        provider,
+        model,
+        userId: numericUserId,
+        isAdminDiagnostic: Boolean(input.isAdminDiagnostic),
+        dayKey: originalDayKey,
+        periodKey: originalPeriodKey,
+        estimatedInputTokens: estProviderInputTokens,
+        reservedUnits,
+        dailyRequestCap:
+          provider === 'cloudflare' ? cfg.cloudflare.dailyRequestCap : cfg.groq.globalDailyRequestCap,
+        dailyUnitCap:
+          provider === 'cloudflare' ? cfg.cloudflare.dailyNeuronCap : cfg.groq.globalDailyRequestCap,
+        allowanceHoldStatus: userAllowanceReserved ? 'held' : 'none',
+        now,
+      });
+
+      if (!durRes.ok) {
+        // Release local RPM/TPM reservation since HTTP call will NOT execute
+        quotaManager.reconcile({
+          reservation: quotaRes.reservation,
+          outcome: 'failed_before_send',
+          now,
+        });
+        const mappedKind =
+          durRes.reason === 'upstream_daily_exhausted'
+            ? 'quota_exhausted'
+            : durRes.reason === 'internal_safety_cap_exhausted'
+              ? 'internal_safety_cap_exhausted'
+              : durRes.reason === 'duplicate_request'
+                ? 'duplicate_request'
+                : 'accounting_failure';
+        if (mappedKind === 'accounting_failure') {
+          input.onAccountingError?.({
+            stage: 'reserve',
+            provider,
+            attemptId,
+            message: durRes.detail,
+          });
+        }
+        attempts.push({
+          provider,
+          model,
+          status: 'skipped',
+          errorKind: mappedKind,
+          reason: durRes.detail,
+        });
+        lastFailureKind = mappedKind;
+        lastFailureReason = durRes.detail;
+        lastFailureStatus = mappedKind === 'duplicate_request' ? 409 : mappedKind === 'accounting_failure' ? 503 : 429;
+        if (isEligibleForFallback(mappedKind, fallbackPolicy)) {
+          continue;
+        }
+        break;
+      }
+      durableReserved = true;
     }
 
     // Step 5: Execute SINGLE non-retrying call to this provider
@@ -532,34 +677,87 @@ export async function routeManagedRefinement(
       });
       healthTracker.recordSuccess(provider, now);
 
-      // Stage 2A.7C FAIRNESS FIX: Validate AI output locally BEFORE charging customer allowance!
-      // Rejected AI outputs that fall back to local refinement MUST NOT deduct the customer's
-      // refinement allowance, while provider attempt consumption remains accurately recorded.
+      // Stage 2A.7D FAIRNESS FIX: Validate AI output locally BEFORE charging customer allowance
+      // across BOTH auto and ai_only execution paths!
+      // Rejected AI outputs MUST release customer allowance while keeping provider consumption recorded.
       const localCheck = validateRefinedPromptLocally({
         originalPrompt: input.prompt,
         refinedPrompt: response.data.improvedPrompt,
         source: 'ai',
       });
-      const rejectedToLocal = localCheck.shouldFallbackToLocal && input.preference === 'auto';
+      const validationRejected = localCheck.shouldFallbackToLocal;
+      const rejectedToLocal = validationRejected && input.preference === 'auto';
 
-      if (rejectedToLocal) {
+      let allowanceCommitted = false;
+      let allowanceHoldStatus: 'none' | 'committed' | 'released' | 'pending_recovery' =
+        userAllowanceReserved ? 'released' : 'none';
+
+      if (validationRejected) {
         if (userAllowanceReserved && input.releaseUserAllowance) {
-          await input.releaseUserAllowance(userAllowanceHandle, {
-            rateLimited: false,
-            rateLimit: response.rateLimit,
-          }).catch(() => {});
+          try {
+            await input.releaseUserAllowance(userAllowanceHandle, {
+              rateLimited: false,
+              rateLimit: response.rateLimit,
+            });
+            allowanceHoldStatus = 'released';
+          } catch (relErr) {
+            allowanceHoldStatus = 'pending_recovery';
+            input.onAccountingError?.({
+              stage: 'allowance_release',
+              provider,
+              attemptId,
+              message: relErr instanceof Error ? relErr.message : 'Allowance release failed',
+            });
+          }
           userAllowanceReserved = false;
         }
       } else if (userAllowanceReserved && input.commitUserAllowance) {
-        await input.commitUserAllowance(
-          userAllowanceHandle,
-          provider,
-          response.model,
-          actualIn,
-          actualOut,
-          response.rateLimit
-        );
+        try {
+          await input.commitUserAllowance(
+            userAllowanceHandle,
+            provider,
+            response.model,
+            actualIn,
+            actualOut,
+            response.rateLimit
+          );
+          allowanceCommitted = true;
+          allowanceHoldStatus = 'committed';
+        } catch (comErr) {
+          allowanceHoldStatus = 'pending_recovery';
+          input.onAccountingError?.({
+            stage: 'allowance_commit',
+            provider,
+            attemptId,
+            message: comErr instanceof Error ? comErr.message : 'Allowance commit failed',
+          });
+        }
         userAllowanceReserved = false;
+      }
+
+      if (durableStore && durableReserved) {
+        const settleRes = await durableStore.settleCall({
+          requestId: attemptId,
+          outcome: 'settled_success',
+          reportedInputTokens: response.inputTokens,
+          reportedOutputTokens: response.outputTokens,
+          reportedReasoningTokens: response.reasoningTokens ?? null,
+          settledUnits: provider === 'cloudflare' ? reconciledUnits : 1,
+          outcomeKind: validationRejected ? 'validation_rejected' : 'delivered',
+          failureCategory: validationRejected ? 'local_validation_rejected' : 'none',
+          validationRejected,
+          allowanceHoldStatus,
+          allowanceCommitted,
+          now,
+        });
+        if (!settleRes.ok) {
+          input.onAccountingError?.({
+            stage: 'settle',
+            provider,
+            attemptId,
+            message: settleRes.error ?? 'Durable settlement failed',
+          });
+        }
       }
 
       attempts.push({
@@ -596,6 +794,18 @@ export async function routeManagedRefinement(
         cooldownReason: null,
         cooldownUntilIso: null,
       });
+
+      if (validationRejected && input.preference === 'ai_only') {
+        return {
+          outcome: 'error',
+          statusCode: 502,
+          errorKind: 'invalid_output',
+          message:
+            'The AI output did not pass Project 1 local quality checks and was rejected without charging your allowance.',
+          stopped: false,
+          attempts,
+        };
+      }
 
       if (rejectedToLocal) {
         const localSafe = buildLocalFallbackSuccess({
@@ -712,6 +922,37 @@ export async function routeManagedRefinement(
       retryAfterSeconds: response.retryAfterSeconds,
       now,
     });
+
+    if (durableStore && durableReserved) {
+      const settleFailRes = await durableStore.settleCall({
+        requestId: attemptId,
+        outcome: 'settled_failed',
+        reportedInputTokens: null,
+        reportedOutputTokens: null,
+        reportedReasoningTokens: null,
+        settledUnits: provider === 'cloudflare' ? quotaUnits : 1,
+        outcomeKind: response.errorKind,
+        failureCategory: response.errorKind,
+        validationRejected: false,
+        allowanceHoldStatus: 'released',
+        allowanceCommitted: false,
+        markUpstreamDailyExhausted:
+          response.errorKind === 'quota_exhausted' || Boolean(response.isDailyExhaustion),
+        upstreamExhaustedReason:
+          response.errorKind === 'quota_exhausted' || Boolean(response.isDailyExhaustion)
+            ? sanitizePublicReason(response.message, 'Confirmed upstream daily quota exhausted.')
+            : undefined,
+        now,
+      });
+      if (!settleFailRes.ok) {
+        input.onAccountingError?.({
+          stage: 'settle',
+          provider,
+          attemptId,
+          message: settleFailRes.error ?? 'Durable failure settlement error',
+        });
+      }
+    }
 
     const postFailureHealth = healthTracker.getProviderHealth(provider, cfg, quotaManager, { now });
     const willAttemptFallback =

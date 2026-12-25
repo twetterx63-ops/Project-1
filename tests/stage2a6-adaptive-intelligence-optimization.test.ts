@@ -269,6 +269,18 @@ test('Stage 2A.6 entitlements & privacy-safe analytics preserve quality and stor
   assert.equal('promptText' in safePayload, false);
 
   const metrics = new IntelligenceMetricsCollector();
+  metrics.recordServerSubmission({
+    succeeded: true,
+    routingDecision: 'LOCAL_REFINEMENT',
+    executionMode: 'local',
+    language: 'en',
+  });
+  metrics.recordServerSubmission({
+    succeeded: true,
+    routingDecision: 'AI_REFINEMENT_REQUIRED',
+    executionMode: 'external_ai',
+    language: 'en',
+  });
   metrics.recordEngagement({
     event: 'refinement_completed',
     routingDecision: 'LOCAL_REFINEMENT',
@@ -293,6 +305,9 @@ test('Stage 2A.6 entitlements & privacy-safe analytics preserve quality and stor
   const snap = metrics.getSnapshot();
   assert.equal(snap.containsPromptContent, false);
   assert.equal(snap.localProcessingRatioPct, 50);
+  assert.equal(snap.executionCounts.local, 1, 'Client engagement must NOT double-count server local executions');
+  assert.equal(snap.executionCounts.externalAi, 1, 'Client engagement must NOT double-count server external executions');
+  assert.equal(snap.clientReportedEngagement.refinement_completed, 2);
   assert.equal(snap.avgTokensPerExternalRefinement, 420);
   // Stage 2A.7B: never fabricate operating cost when billing ledger is unconnected.
   assert.equal(snap.estimatedOperatingCostInr, null);

@@ -181,7 +181,9 @@ export class IntelligenceMetricsCollector {
   private state: MetricsState = createInitialState();
 
   /**
-   * Client-reported privacy-safe engagement event (distinct from server-authoritative API stats).
+   * Client-reported privacy-safe engagement event (strictly separate from
+   * server-authoritative routing, execution, and language counters).
+   * Stage 2A.7D: NEVER mutates server-authoritative totals to prevent double counting.
    */
   recordEngagement(event: {
     event: EngagementEventName;
@@ -190,19 +192,6 @@ export class IntelligenceMetricsCollector {
     language?: 'en' | 'ta' | 'mixed_ta_en' | 'other';
   }): void {
     this.state.engagement[event.event] += 1;
-    if (event.event === 'refinement_completed') {
-      if (event.routingDecision) {
-        this.state.routingDecisions[event.routingDecision] += 1;
-      }
-      if (event.executionMode === 'local') {
-        this.state.executionCounts.local += 1;
-      } else if (event.executionMode === 'external_ai') {
-        this.state.executionCounts.externalAi += 1;
-      }
-      if (event.language) {
-        this.state.languageCounts[event.language] += 1;
-      }
-    }
   }
 
   /**

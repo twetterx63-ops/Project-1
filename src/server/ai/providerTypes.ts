@@ -202,6 +202,21 @@ export interface RouterRefinementInput {
   fetchImpl?: typeof fetch;
   now?: Date;
   requestId?: string;
+  /** Logical request ID linking Cloudflare/Groq attempts & customer allowance holds. */
+  logicalRequestId?: string;
+  /** Numeric workspace ID for scoped durable accounting rows. */
+  workspaceId?: number | null;
+  /** Original UTC YYYY-MM allowance period key. */
+  periodKey?: string;
+  /** Marks verified administrator diagnostic requests separately from customer usage. */
+  isAdminDiagnostic?: boolean;
+  /** Callback invoked when durable reservation/settlement encounters an error (never swallowed). */
+  onAccountingError?: (detail: {
+    stage: 'readiness' | 'reserve' | 'settle' | 'allowance_commit' | 'allowance_release';
+    provider?: ExternalManagedProviderId;
+    attemptId?: string;
+    message: string;
+  }) => void;
   onTelemetry?: (event: SafeProviderTelemetryEvent) => void;
 }
 

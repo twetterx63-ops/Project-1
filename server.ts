@@ -134,9 +134,15 @@ import { analyzePromptIntent } from './src/shared/intelligence/intentAnalyzer.ts
 import { routeManagedRefinement } from './src/server/ai/providerRouter.ts';
 import { getBiviaConfig, getSafeBiviaSummary } from './src/server/ai/biviaConfig.ts';
 import { defaultBiviaMetrics } from './src/server/ai/biviaMetrics.ts';
-import { defaultBiviaAdapter } from './src/server/ai/biviaAdapter.ts';
+import { BiviaAdapter } from './src/server/ai/biviaAdapter.ts';
 import { evaluatePromptWithBiviaAdvisory } from './src/server/ai/biviaRouting.ts';
-import { isPostgresDurableAccountingEnabled } from './src/server/ai/durableAccounting.ts';
+import {
+  buildRequestFingerprint,
+  defaultPostgresAccountingStore,
+  isPostgresDurableAccountingFlagEnabled,
+  resolveBiviaAllocationKey,
+  startDurableAccountingRecoveryLoop,
+} from './src/server/ai/durableAccounting.ts';
 import {
   getSafeAdminAllowanceSummary,
   resolveEffectiveMonthlyRefinementLimit,
@@ -155,6 +161,11 @@ app.use(express.json({ limit: '2mb' }));
 // Global basic API rate limiter
 const generalLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 120, keyPrefix: 'api' });
 const aiLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 20, keyPrefix: 'ai' });
+
+// Stage 2A.7D: Server-level BIVIA adapter wired to PostgreSQL durable accounting store.
+const serverBiviaAdapter = new BiviaAdapter({
+  durableStore: defaultPostgresAccountingStore,
+});
 
 // Health endpoint (non-sensitive)
 app.get('/api/health', (_req, res) => {
@@ -2157,8 +2168,13 @@ app.get('/api/admin/intelligence-metrics', generalLimiter, requireAuth, async (r
     });
   }
 
+  const durableAccounting = await defaultPostgresAccountingStore.checkReadiness();
+
   res.json({
-    persistenceMode: 'session_only_pending_migration',
+    persistenceMode: durableAccounting.ready
+      ? 'postgres_durable'
+      : 'session_only_pending_migration',
+    durableAccounting,
     freeOnlyMode: multiCfg.freeOnly,
     policyGeminiAllowed:
       !multiCfg.freeOnly || process.env.ALLOW_PAID_GEMINI_POLICY_ANALYSIS === 'true',
@@ -2226,7 +2242,7 @@ app.get('/api/admin/intelligence-metrics', generalLimiter, requireAuth, async (r
 
 // Admin-only consolidated API & integration management summary (Stage 2A.6.4).
 // Never returns any secret values or credentials; only configured/missing booleans & metadata.
-app.get('/api/admin/api-management', generalLimiter, requireAuth, (req: AuthRequest, res) => {
+app.get('/api/admin/api-management', generalLimiter, requireAuth, async (req: AuthRequest, res) => {
   if (!isVerifiedAdminUser(req.user)) {
     res.status(403).json({ error: 'Verified administrator access required.' });
     return;
@@ -2244,6 +2260,7 @@ app.get('/api/admin/api-management', generalLimiter, requireAuth, (req: AuthRequ
   const groqQuota = defaultQuotaManager.getSnapshot('groq', now);
   const cfHealth = defaultHealthTracker.getProviderHealth('cloudflare', multiCfg, defaultQuotaManager, { now });
   const groqHealth = defaultHealthTracker.getProviderHealth('groq', multiCfg, defaultQuotaManager, { now });
+  const durableReadiness = await defaultPostgresAccountingStore.checkReadiness();
 
   const geminiKeyConfigured = Boolean((process.env.GEMINI_API_KEY ?? '').trim());
   const allowPaidGeminiPolicy = process.env.ALLOW_PAID_GEMINI_POLICY_ANALYSIS === 'true';
@@ -2259,13 +2276,22 @@ app.get('/api/admin/api-management', generalLimiter, requireAuth, (req: AuthRequ
         'Add or rotate keys strictly via AI Studio Secrets. Never commit secrets to source code, never prefix them with VITE_, and restart the server after updating a secret.',
       neverExposedToBrowser: true,
     },
+    durableAccounting: {
+      ...durableReadiness,
+      migrationFile: 'drizzle/0002_stage2a7d_production_accounting.sql',
+    },
     sections: {
       bivia: {
         ...biviaSummary,
         usage: biviaSnapshot,
         durableAccounting: {
-          postgresEnabled: isPostgresDurableAccountingEnabled(),
-          migrationFile: 'drizzle/0001_stage2a7c_durable_accounting.sql',
+          postgresEnabled: durableReadiness.flagEnabled,
+          ready: durableReadiness.ready,
+          dbConnected: durableReadiness.dbConnected,
+          schemaVerified: durableReadiness.schemaVerified,
+          schemaVersion: durableReadiness.schemaVersion,
+          reason: durableReadiness.reason,
+          migrationFile: 'drizzle/0002_stage2a7d_production_accounting.sql',
         },
       },
       cloudflare: {
@@ -2406,12 +2432,22 @@ app.post('/api/admin/bivia/evaluate', generalLimiter, requireAuth, async (req: A
     return;
   }
 
-  const durableAccountingReady = isPostgresDurableAccountingEnabled();
-  const requireDurablePostgres = process.env.NODE_ENV === 'production' || durableAccountingReady;
+  const biviaCfg = getBiviaConfig();
+  const biviaReadiness = await defaultPostgresAccountingStore.checkReadiness();
+  const durableAccountingReady = biviaReadiness.ready;
+  const requireDurablePostgres = true;
+  const allocationKey = resolveBiviaAllocationKey(
+    process.env.BIVIA_ALLOCATION_KEY,
+    biviaCfg.allocationExpiresAtIso
+  );
+  const biviaCtx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '').catch(
+    () => null
+  );
+  const biviaUserId = biviaCtx?.user.id ?? null;
 
   if (parsed.data.mode === 'boolean') {
     const q = parsed.data.question || 'Is this prompt actionable as written?';
-    const result = await defaultBiviaAdapter.decideBoolean(
+    const result = await serverBiviaAdapter.decideBoolean(
       {
         state: parsed.data.promptText.slice(0, 1800),
         question: q,
@@ -2423,6 +2459,8 @@ app.post('/api/admin/bivia/evaluate', generalLimiter, requireAuth, async (req: A
         isCustomerTraffic: false,
         persistentAccountingReady: durableAccountingReady,
         requireDurablePostgres,
+        allocationKey,
+        userId: biviaUserId,
       }
     );
     // Stage 2A.7C: Keep admin diagnostics strictly separate from customer submissions.
@@ -2441,6 +2479,7 @@ app.post('/api/admin/bivia/evaluate', generalLimiter, requireAuth, async (req: A
     res.status(result.ok ? 200 : result.status === 'blocked_guardrail' ? 403 : 502).json({
       mode: 'boolean',
       persistenceMode: durableAccountingReady ? 'postgres_durable' : 'pending_migration',
+      durableAccounting: biviaReadiness,
       result,
     });
     return;
@@ -2453,6 +2492,9 @@ app.post('/api/admin/bivia/evaluate', generalLimiter, requireAuth, async (req: A
     isCustomerTraffic: false,
     persistentAccountingReady: durableAccountingReady,
     requireDurablePostgres,
+    allocationKey,
+    userId: biviaUserId,
+    adapter: serverBiviaAdapter,
   });
 
   // Stage 2A.7C: Keep admin diagnostics strictly separate from customer submissions.
@@ -2473,6 +2515,7 @@ app.post('/api/admin/bivia/evaluate', generalLimiter, requireAuth, async (req: A
   res.json({
     mode: 'prompt_analysis_batch',
     persistenceMode: durableAccountingReady ? 'postgres_durable' : 'pending_migration',
+    durableAccounting: biviaReadiness,
     advisory,
   });
 });
@@ -2617,6 +2660,9 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
   let managedPeriodKey = '';
   let managedDayKey = '';
   let managedUserId = 0;
+  let logicalRequestId = '';
+  let logicalRequestClaimed = false;
+  let allowanceIsAdminDev = false;
 
   try {
     const parsed = promptStudioRefineSchema.safeParse(req.body);
@@ -2770,12 +2816,66 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
       managedDayKey = currentUtcDayKey();
 
       const requestId = `ref_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      logicalRequestId = requestId;
+
+      const durableFlagEnabled = isPostgresDurableAccountingFlagEnabled();
+      const durableReadiness = await defaultPostgresAccountingStore.checkReadiness();
+
+      // Stage 2A.7D: Claim durable logical request keyed by (workspaceId, userId, idempotencyKey)
+      // with SHA-256 fingerprint before any external dispatch when durable accounting is ready.
+      if (durableReadiness.ready && idempotencyKey) {
+        const fingerprint = buildRequestFingerprint({
+          mode,
+          preference,
+          action,
+          style,
+          targetProvider,
+          targetModel,
+          prompt,
+        });
+        const claim = await defaultPostgresAccountingStore.claimLogicalRequest({
+          logicalRequestId: requestId,
+          workspaceId: ctx.workspace.id,
+          userId: ctx.user.id,
+          idempotencyKey,
+          requestFingerprint: fingerprint,
+          dayKey: managedDayKey,
+          periodKey: managedPeriodKey,
+        });
+        if (!claim.ok) {
+          logStructured('warn', 'logical_request_claim_rejected', {
+            reason: claim.reason,
+            existingStatus: claim.existingStatus ?? null,
+          });
+          res.status(claim.reason === 'accounting_failure' ? 503 : 409).json({
+            error: claim.detail,
+            code: claim.reason,
+          });
+          return;
+        }
+        logicalRequestId = claim.logicalRequestId;
+        managedDayKey = claim.dayKey;
+        managedPeriodKey = claim.periodKey;
+        logicalRequestClaimed = true;
+      }
 
       const routerRes = await routeManagedRefinement(
         {
           prompt,
           systemInstruction: '',
           userInput: '',
+          logicalRequestId,
+          workspaceId: ctx.workspace.id,
+          periodKey: managedPeriodKey,
+          isAdminDiagnostic: false,
+          onAccountingError: (detail) => {
+            logStructured('error', 'durable_accounting_error', {
+              stage: detail.stage,
+              provider: detail.provider ?? null,
+              attemptId: detail.attemptId ?? null,
+              message: detail.message,
+            });
+          },
           buildInstructions: () => {
             const g = ensureGuided();
             return {
@@ -2837,6 +2937,7 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
               isVerifiedAdmin: isVerifiedAdminUser(req.user),
               customerMonthlyLimit: cfg.devMonthlyLimit,
             });
+            allowanceIsAdminDev = effectiveAllowance.adminDevApplied;
             const reservation = await reserveManagedAiSlot({
               userId: managedUserId,
               periodKey: managedPeriodKey,
@@ -2873,6 +2974,23 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
               };
             }
             managedReserved = true;
+            if (logicalRequestClaimed) {
+              await defaultPostgresAccountingStore
+                .updateLogicalRequest({
+                  logicalRequestId,
+                  status: 'in_progress',
+                  allowanceHoldStatus: 'held',
+                  allowancePeriodKey: managedPeriodKey,
+                  allowanceDayKey: managedDayKey,
+                  allowanceIsAdminDev,
+                })
+                .catch((err) => {
+                  logStructured('error', 'logical_request_hold_update_failed', {
+                    logicalRequestId,
+                    reason: err instanceof Error ? err.message : 'Unknown error',
+                  });
+                });
+            }
             return { ok: true as const, reserveHandle: { reserved: true } };
           },
           commitUserAllowance: async (_handle, prov, mod, inTok, outTok, rl) => {
@@ -2891,17 +3009,27 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
           },
           releaseUserAllowance: async (_handle, opts) => {
             if (!managedReserved) return;
-            await releaseManagedAiSlot({
-              userId: managedUserId,
-              periodKey: managedPeriodKey,
-              dayKey: managedDayKey,
-              rateLimited: opts?.rateLimited,
-              rateLimit: opts?.rateLimit,
-            }).catch(() => {});
-            managedReserved = false;
+            try {
+              await releaseManagedAiSlot({
+                userId: managedUserId,
+                periodKey: managedPeriodKey,
+                dayKey: managedDayKey,
+                rateLimited: opts?.rateLimited,
+                rateLimit: opts?.rateLimit,
+              });
+              managedReserved = false;
+            } catch (err) {
+              logStructured('error', 'managed_ai_allowance_release_failed', {
+                logicalRequestId,
+                reason: err instanceof Error ? err.message : 'Unknown error',
+              });
+              throw err;
+            }
           },
         },
         {
+          durableStore: defaultPostgresAccountingStore,
+          requireDurableAccounting: durableFlagEnabled,
           resolveGroqModel: async (mpCfg) => {
             // Respect explicit GROQ_MODEL strictly: never trigger model discovery or switch models.
             if (mpCfg.groq.groqConfiguredModel) {
@@ -2925,6 +3053,21 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
       );
 
       if (routerRes.outcome === 'cancelled') {
+        if (logicalRequestClaimed) {
+          await defaultPostgresAccountingStore
+            .updateLogicalRequest({
+              logicalRequestId,
+              status: 'cancelled',
+              allowanceHoldStatus: managedReserved ? 'held' : 'released',
+              completed: true,
+            })
+            .catch((err) => {
+              logStructured('error', 'logical_request_cancel_update_failed', {
+                logicalRequestId,
+                reason: err instanceof Error ? err.message : 'Unknown error',
+              });
+            });
+        }
         if (!res.headersSent) {
           res.status(499).json({ error: routerRes.message, stopped: true });
         }
@@ -2932,6 +3075,22 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
       }
 
       if (routerRes.outcome !== 'success') {
+        if (logicalRequestClaimed) {
+          await defaultPostgresAccountingStore
+            .updateLogicalRequest({
+              logicalRequestId,
+              status: 'failed',
+              allowanceHoldStatus: managedReserved ? 'held' : 'released',
+              errorCategory: routerRes.errorKind ?? 'error',
+              completed: true,
+            })
+            .catch((err) => {
+              logStructured('error', 'logical_request_fail_update_failed', {
+                logicalRequestId,
+                reason: err instanceof Error ? err.message : 'Unknown error',
+              });
+            });
+        }
         defaultIntelligenceMetrics.recordServerSubmission({
           succeeded: false,
           language: detectScriptInfo(prompt).script,
@@ -2952,6 +3111,22 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
       // Only persist DB history rows & audit logs when an external AI model actually ran
       // (avoid polluting history with local fallback/contradiction stops).
       if (routerRes.provider === 'local') {
+        if (logicalRequestClaimed) {
+          await defaultPostgresAccountingStore
+            .updateLogicalRequest({
+              logicalRequestId,
+              status: routerRes.externalResultRejected ? 'rejected_local' : 'completed_local',
+              allowanceHoldStatus: managedReserved ? 'held' : 'released',
+              winningProvider: 'local',
+              completed: true,
+            })
+            .catch((err) => {
+              logStructured('error', 'logical_request_local_update_failed', {
+                logicalRequestId,
+                reason: err instanceof Error ? err.message : 'Unknown error',
+              });
+            });
+        }
         const localEfficiencyOutcome =
           routerRes.routingDecision === 'NO_CHANGE_REQUIRED'
             ? ('already_clear' as const)
@@ -3016,6 +3191,24 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
           createdAt: new Date().toISOString(),
         });
         return;
+      }
+
+      if (logicalRequestClaimed) {
+        await defaultPostgresAccountingStore
+          .updateLogicalRequest({
+            logicalRequestId,
+            status: 'completed_external',
+            allowanceHoldStatus: 'committed',
+            winningAttemptId: `${logicalRequestId}:${routerRes.provider}`,
+            winningProvider: routerRes.provider,
+            completed: true,
+          })
+          .catch((err) => {
+            logStructured('error', 'logical_request_external_update_failed', {
+              logicalRequestId,
+              reason: err instanceof Error ? err.message : 'Unknown error',
+            });
+          });
       }
 
       defaultIntelligenceMetrics.recordServerSubmission({
@@ -3555,6 +3748,21 @@ async function startServer() {
       void runRetentionSweep();
     }, 60 * 60 * 1000);
     intervalTimer.unref();
+
+    // Stage 2A.7D: Bounded startup + scheduled recovery loop for stale durable reservations
+    // and abandoned customer allowance holds (no-op unless durable accounting is ready).
+    startDurableAccountingRecoveryLoop({
+      store: defaultPostgresAccountingStore,
+      onRecovered: (result) => {
+        if (result.reclaimedAttempts > 0 || result.reclaimedAllowanceHolds > 0) {
+          logStructured('info', 'durable_accounting_recovery_completed', {
+            reclaimedAttempts: result.reclaimedAttempts,
+            reclaimedAllowanceHolds: result.reclaimedAllowanceHolds,
+            errors: result.errors,
+          });
+        }
+      },
+    });
   });
 }
 

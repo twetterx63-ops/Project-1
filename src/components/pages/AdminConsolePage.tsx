@@ -66,6 +66,16 @@ interface ProviderBucket {
 
 interface AdminMetricsResponse {
   persistenceMode: string;
+  durableAccounting?: {
+    ready: boolean;
+    flagEnabled: boolean;
+    dbConnected: boolean;
+    schemaVerified: boolean;
+    schemaVersion: string | null;
+    missingTables: string[];
+    reason: string;
+    checkedAtIso: string;
+  };
   freeOnlyMode: boolean;
   policyGeminiAllowed: boolean;
   metrics: {
@@ -74,6 +84,9 @@ interface AdminMetricsResponse {
     containsPromptContent: boolean;
     totalSubmissions: number;
     successfulRefinements: number;
+    externalResultsDelivered?: number;
+    externalResultsRejected?: number;
+    adminDiagnosticsCount?: number;
     localFallbackCount: number;
     validationFailureCount: number;
     constraintFailureCount: number;
@@ -1383,10 +1396,29 @@ export function AdminConsolePage({
                   </dd>
                 </div>
                 <div>
+                  <dt className="text-[12.5px] text-[#8690A2]">Durable accounting</dt>
+                  <dd className="text-[#E8ECF3] font-medium mt-0.5">
+                    {data.durableAccounting
+                      ? data.durableAccounting.ready
+                        ? `Ready (${data.durableAccounting.schemaVersion ?? 'verified'})`
+                        : !data.durableAccounting.flagEnabled
+                          ? 'Disabled (safe default)'
+                          : !data.durableAccounting.dbConnected
+                            ? 'DB unavailable'
+                            : 'Schema unverified'
+                      : 'Not checked'}
+                  </dd>
+                </div>
+                <div>
                   <dt className="text-[12.5px] text-[#8690A2]">Fallback rule</dt>
                   <dd className="text-[#E8ECF3] font-medium mt-0.5">Quota exhaustion only</dd>
                 </div>
               </dl>
+              {data.durableAccounting && !data.durableAccounting.ready && (
+                <p className="text-[12.5px] text-[#8690A2] leading-snug">
+                  {data.durableAccounting.reason}
+                </p>
+              )}
             </section>
 
             <section className="rounded-xl border border-[#2E3440] bg-[#171A21] p-5 space-y-4">
@@ -1419,6 +1451,18 @@ export function AdminConsolePage({
                   <dt className="text-[12.5px] text-[#8690A2]">Per-user rate limit</dt>
                   <dd className="text-[#E8ECF3] font-medium tabular-nums mt-0.5">
                     {data.providers.userLimits.perUserRpm} req/min
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[12.5px] text-[#8690A2]">External delivered / rejected</dt>
+                  <dd className="text-[#E8ECF3] font-medium tabular-nums mt-0.5">
+                    {data.metrics.externalResultsDelivered ?? 0} / {data.metrics.externalResultsRejected ?? 0}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[12.5px] text-[#8690A2]">Admin diagnostics</dt>
+                  <dd className="text-[#E8ECF3] font-medium tabular-nums mt-0.5">
+                    {data.metrics.adminDiagnosticsCount ?? 0}
                   </dd>
                 </div>
               </dl>

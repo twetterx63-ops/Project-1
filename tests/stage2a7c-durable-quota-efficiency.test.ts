@@ -693,7 +693,8 @@ test('Stage 2A.7C: server.ts fixes freePlanUsers bug and migration SQL is additi
   assert.ok(!serverSrc.includes("eq(subscriptions.planTier, 'free')"), 'Legacy nonexistent free plan query must be removed');
   assert.ok(serverSrc.includes('planCounts.starter'));
   assert.ok(serverSrc.includes('ALLOW_INTERNAL_CAP_FALLBACK'));
-  assert.ok(serverSrc.includes('isPostgresDurableAccountingEnabled()'));
+  assert.ok(serverSrc.includes('defaultPostgresAccountingStore.checkReadiness()'));
+  assert.ok(serverSrc.includes('isPostgresDurableAccountingFlagEnabled()'));
 
   const sqlSrc = fs.readFileSync(path.resolve('drizzle/0001_stage2a7c_durable_accounting.sql'), 'utf8');
   assert.ok(sqlSrc.includes('CREATE TABLE IF NOT EXISTS'));

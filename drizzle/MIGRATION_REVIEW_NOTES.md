@@ -1,31 +1,71 @@
-# Stage 2A.7C Migration Review Notes
+# Stage 2A.7D Migration Review Notes (`0002_stage2a7d_production_accounting.sql`)
 
-## Status
-**Prepared for review only — NOT applied to any live database.**
+**Status:** PREPARED FOR HUMAN REVIEW — NOT APPLIED TO LIVE DATABASE.  
+**Supersedes (additively):** `drizzle/0001_stage2a7c_durable_accounting.sql` (safe on both fresh DBs and DBs where 2A.7C was already applied).
 
-## Migration File
-- `drizzle/0001_stage2a7c_durable_accounting.sql`
+## Safety & Data-Preservation Guarantees
+- Wrapped in `BEGIN; ... COMMIT;`.
+- Strictly additive (`CREATE TABLE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`).
+- Zero `DROP TABLE`, `TRUNCATE`, `DELETE`, or resets of historical `users`, `workspaces`, `subscriptions`, `prompt_studio_history`, `managed_ai_monthly_usage`, or `managed_ai_daily_usage` rows.
+- Does **NOT** infer historical per-provider counts from ambiguous shared tables.
+- Stores **zero** prompt text, **zero** refined output, and **zero** API credentials.
+- Stores only a SHA-256 `request_fingerprint` digest for idempotency conflict checks.
+- **DO NOT** run `drizzle-kit push` against the live database.
 
-## Tables Added (Strictly Additive)
-1. `provider_daily_usage` — Independent per-UTC-day, per-provider, per-model counters (`cloudflare`, `groq`, `bivia`) with nullable reported token columns so unknown provider usage is never stored as fake zero.
-2. `bivia_allocation_ledger` — Cumulative BIVIA allocation balance, outstanding reservations, expiry ISO timestamp, and source label (`project1_server_config`).
-3. `admin_dev_allowance_usage` — Tracks verified-admin development allowance consumption separately from ordinary customer entitlements.
-4. `refinement_efficiency_daily` — Daily 5-way outcome counts (`already_clear`, `local_refinement`, `bivia_decision`, `generative_ai`, `clarification_required`).
-5. `provider_call_reservations` — Transactional reservation and idempotent settlement ledger keyed by unique `request_id`. Supports stale reservation recovery (`expires_at`) without holding DB locks across outbound HTTP calls.
+## Key Stage 2A.7D Additions
+1. **`accounting_schema_versions`** — explicit versioned migration marker checked by `verifyDurableAccountingReadiness()` at startup (never trusting env flags alone).
+2. **`refinement_requests`** — logical request idempotency scoped to `(workspace_id, user_id, idempotency_key)` with SHA-256 fingerprint, original `day_key`/`period_key`, `allowance_hold_status`, and recovery indexes.
+3. **`provider_quota_locks`** — provider-wide per-UTC-day lock & aggregate quota enforcement row so `SELECT ... FOR UPDATE` serializes capacity across **all** models sharing a provider allocation (Cloudflare, Groq, BIVIA), while `provider_daily_usage` stays strictly model-level reporting.
+4. **`provider_call_reservations`** — adds `logical_request_id`, `workspace_id`, `period_key`, persisted `allocation_key`, `is_admin_diagnostic`, `reported_reasoning_tokens`, `validation_rejected`, `allowance_hold_status`, and `settlement_retry_count` with `CHECK` constraints and recovery indexes.
+5. **`refinement_efficiency_daily`** — adds `rejected_ai_output_count` and `admin_diagnostic_count` with nonnegative `CHECK` constraints.
+6. **Account Deletion & Retention**:
+   - `refinement_requests`: `ON DELETE CASCADE` on `users` and `workspaces` (personal request keys removed immediately on deletion).
+   - `admin_dev_allowance_usage`: `ON DELETE CASCADE` on `users`.
+   - `provider_call_reservations`: `ON DELETE SET NULL` on `users` and `workspaces` so aggregate zero-budget operational counters stay accurate without retaining user PII.
+   - Recommended retention policy: purge terminal `refinement_requests` rows older than 30 days and terminal `provider_call_reservations` rows older than 90 days (never purge active `reserved` or `pending_recovery` rows).
 
-## Data Preservation & Privacy Guarantees
-- No existing table (`users`, `subscriptions`, `managed_ai_monthly_usage`, `managed_ai_daily_usage`, `prompt_studio_history`, etc.) is altered, dropped, or reset.
-- No backfill or inference is performed from the legacy shared `managed_ai_daily_usage` table into per-provider rows.
-- Zero prompt text, refined output, emails, or API secrets are stored in any new table.
-
-## Deployment Steps (When Approved)
-1. Take a PostgreSQL snapshot / backup before applying.
-2. Run the additive SQL migration against staging first, verify `SELECT count(*) FROM provider_daily_usage;` succeeds.
-3. Apply via Drizzle (`drizzle-kit push` or approved SQL runner) in production during low traffic.
-4. Configure `DURABLE_ACCOUNTING_ENABLED=true` (and for BIVIA: `BIVIA_TOTAL_ALLOCATION_TOKENS`, `BIVIA_ALLOCATION_EXPIRES_AT`, `BIVIA_FREE_ALLOCATION_CONFIRMED=true` when ready for verified-admin testing).
-5. Restart the server and confirm `/api/admin/api-management` reports PostgreSQL durable accounting active.
-6. Monitor stale reservation sweeps (`reclaimStaleReservations`) and reconciliation deltas.
+## Pre-Migration Checklist & Deployment Procedure
+1. Take a full PostgreSQL snapshot / backup before applying.
+2. Verify in a **disposable staging PostgreSQL database** first:
+   ```bash
+   psql "$STAGING_DATABASE_URL" -v ON_ERROR_STOP=1 -f drizzle/0002_stage2a7d_production_accounting.sql
+   ```
+3. Verify schema readiness:
+   ```sql
+   SELECT version, applied_at FROM accounting_schema_versions ORDER BY applied_at DESC;
+   SELECT table_name FROM information_schema.tables
+   WHERE table_schema = 'public'
+     AND table_name IN (
+       'accounting_schema_versions',
+       'refinement_requests',
+       'provider_quota_locks',
+       'provider_daily_usage',
+       'bivia_allocation_ledger',
+       'admin_dev_allowance_usage',
+       'refinement_efficiency_daily',
+       'provider_call_reservations'
+     );
+   ```
+4. Apply against production **only after human approval** using `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f drizzle/0002_stage2a7d_production_accounting.sql`.
+5. Restart the app while keeping:
+   - `DURABLE_ACCOUNTING_ENABLED=false` (verify readiness probe first)
+   - `BIVIA_ENABLED=false`
+   - `ALLOW_INTERNAL_CAP_FALLBACK=false`
+   - `MANAGED_AI_FREE_ONLY=true`
+6. After confirming `verifyDurableAccountingReadiness()` reports `ready: true`, flip `DURABLE_ACCOUNTING_ENABLED=true` only when ready to enforce PostgreSQL reservations live.
 
 ## Rollback Plan
-- Disable `DURABLE_ACCOUNTING_ENABLED` (falls back to fail-closed mode blocking BIVIA and protecting zero-budget limits).
-- Because all changes are additive, existing application paths remain intact; tables can remain dormant or be dropped only after explicit sign-off and backup.
+1. Immediately set `DURABLE_ACCOUNTING_ENABLED=false` and restart — external dispatch fails closed for durable mode while browser-local refinement continues uninterrupted, and all pre-existing tables remain untouched.
+2. Because this migration is strictly additive, rollback does **not** require dropping tables. Only if a full schema cleanup is explicitly approved on a non-production database:
+   ```sql
+   BEGIN;
+   DROP TABLE IF EXISTS "provider_call_reservations";
+   DROP TABLE IF EXISTS "refinement_efficiency_daily";
+   DROP TABLE IF EXISTS "admin_dev_allowance_usage";
+   DROP TABLE IF EXISTS "bivia_allocation_ledger";
+   DROP TABLE IF EXISTS "provider_daily_usage";
+   DROP TABLE IF EXISTS "provider_quota_locks";
+   DROP TABLE IF EXISTS "refinement_requests";
+   DROP TABLE IF EXISTS "accounting_schema_versions";
+   COMMIT;
+   ```

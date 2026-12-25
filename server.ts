@@ -130,11 +130,13 @@ import {
 } from './src/shared/analytics/events.ts';
 import { resolvePlanEntitlements } from './src/shared/entitlements.ts';
 import { detectScriptInfo } from './src/shared/intelligence/multilingual.ts';
+import { analyzePromptIntent } from './src/shared/intelligence/intentAnalyzer.ts';
 import { routeManagedRefinement } from './src/server/ai/providerRouter.ts';
 import { getBiviaConfig, getSafeBiviaSummary } from './src/server/ai/biviaConfig.ts';
 import { defaultBiviaMetrics } from './src/server/ai/biviaMetrics.ts';
 import { defaultBiviaAdapter } from './src/server/ai/biviaAdapter.ts';
 import { evaluatePromptWithBiviaAdvisory } from './src/server/ai/biviaRouting.ts';
+import { isPostgresDurableAccountingEnabled } from './src/server/ai/durableAccounting.ts';
 import {
   getSafeAdminAllowanceSummary,
   resolveEffectiveMonthlyRefinementLimit,
@@ -2023,6 +2025,7 @@ app.get('/api/admin/intelligence-metrics', generalLimiter, requireAuth, async (r
     activeUsers24h: number | null;
     activeUsers7d: number | null;
     freePlanUsers: number | null;
+    planCounts: { starter: number; professional: number; business: number } | null;
     completedRefinementsDb: number | null;
     dailyUsageDb: {
       dayKey: string;
@@ -2052,6 +2055,7 @@ app.get('/api/admin/intelligence-metrics', generalLimiter, requireAuth, async (r
     activeUsers24h: null,
     activeUsers7d: null,
     freePlanUsers: null,
+    planCounts: null,
     completedRefinementsDb: null,
     dailyUsageDb: null,
     monthlyUsageDb: null,
@@ -2063,7 +2067,7 @@ app.get('/api/admin/intelligence-metrics', generalLimiter, requireAuth, async (r
 
     const [
       userCountRows,
-      freeSubRows,
+      planTierRows,
       historyCountRows,
       active24hRows,
       active7dRows,
@@ -2072,9 +2076,12 @@ app.get('/api/admin/intelligence-metrics', generalLimiter, requireAuth, async (r
     ] = await Promise.all([
       db.select({ count: sql<number>`count(*)::int` }).from(users),
       db
-        .select({ count: sql<number>`count(*)::int` })
+        .select({
+          planTier: subscriptions.planTier,
+          count: sql<number>`count(*)::int`,
+        })
         .from(subscriptions)
-        .where(eq(subscriptions.planTier, 'free')),
+        .groupBy(subscriptions.planTier),
       db.select({ count: sql<number>`count(*)::int` }).from(promptStudioHistory),
       db
         .select({ count: sql<number>`count(distinct ${promptStudioHistory.userId})::int` })
@@ -2100,6 +2107,13 @@ app.get('/api/admin/intelligence-metrics', generalLimiter, requireAuth, async (r
         .where(eq(managedAiMonthlyUsage.periodKey, periodKey)),
     ]);
 
+    const planCounts = { starter: 0, professional: 0, business: 0 };
+    for (const row of planTierRows) {
+      if (row.planTier === 'starter') planCounts.starter = row.count;
+      else if (row.planTier === 'professional') planCounts.professional = row.count;
+      else if (row.planTier === 'business') planCounts.business = row.count;
+    }
+
     const daily = dailyRows[0];
     const monthly = monthlyRows[0];
     customerDbStats = {
@@ -2107,7 +2121,8 @@ app.get('/api/admin/intelligence-metrics', generalLimiter, requireAuth, async (r
       registeredUsers: userCountRows[0]?.count ?? null,
       activeUsers24h: active24hRows[0]?.count ?? null,
       activeUsers7d: active7dRows[0]?.count ?? null,
-      freePlanUsers: freeSubRows[0]?.count ?? null,
+      freePlanUsers: planCounts.starter,
+      planCounts,
       completedRefinementsDb: historyCountRows[0]?.count ?? null,
       dailyUsageDb: daily
         ? {
@@ -2248,6 +2263,10 @@ app.get('/api/admin/api-management', generalLimiter, requireAuth, (req: AuthRequ
       bivia: {
         ...biviaSummary,
         usage: biviaSnapshot,
+        durableAccounting: {
+          postgresEnabled: isPostgresDurableAccountingEnabled(),
+          migrationFile: 'drizzle/0001_stage2a7c_durable_accounting.sql',
+        },
       },
       cloudflare: {
         provider: 'cloudflare',
@@ -2387,6 +2406,9 @@ app.post('/api/admin/bivia/evaluate', generalLimiter, requireAuth, async (req: A
     return;
   }
 
+  const durableAccountingReady = isPostgresDurableAccountingEnabled();
+  const requireDurablePostgres = process.env.NODE_ENV === 'production' || durableAccountingReady;
+
   if (parsed.data.mode === 'boolean') {
     const q = parsed.data.question || 'Is this prompt actionable as written?';
     const result = await defaultBiviaAdapter.decideBoolean(
@@ -2399,9 +2421,12 @@ app.post('/api/admin/bivia/evaluate', generalLimiter, requireAuth, async (req: A
         isAdmin: true,
         explicitBiviaConsent: true,
         isCustomerTraffic: false,
-        persistentAccountingReady: false,
+        persistentAccountingReady: durableAccountingReady,
+        requireDurablePostgres,
       }
     );
+    // Stage 2A.7C: Keep admin diagnostics strictly separate from customer submissions.
+    defaultIntelligenceMetrics.recordAdminDiagnostic();
     if (result.status !== 'blocked_guardrail') {
       // Decision-only outcome — NEVER increments external generation allowance.
       defaultIntelligenceMetrics.recordEfficiencyOutcome('bivia_decision');
@@ -2415,7 +2440,7 @@ app.post('/api/admin/bivia/evaluate', generalLimiter, requireAuth, async (req: A
     });
     res.status(result.ok ? 200 : result.status === 'blocked_guardrail' ? 403 : 502).json({
       mode: 'boolean',
-      persistenceMode: 'session_only_pending_stage2a7',
+      persistenceMode: durableAccountingReady ? 'postgres_durable' : 'pending_migration',
       result,
     });
     return;
@@ -2426,9 +2451,12 @@ app.post('/api/admin/bivia/evaluate', generalLimiter, requireAuth, async (req: A
     isAdmin: true,
     explicitBiviaConsent: true,
     isCustomerTraffic: false,
-    persistentAccountingReady: false,
+    persistentAccountingReady: durableAccountingReady,
+    requireDurablePostgres,
   });
 
+  // Stage 2A.7C: Keep admin diagnostics strictly separate from customer submissions.
+  defaultIntelligenceMetrics.recordAdminDiagnostic();
   if (advisory.used) {
     // Decision-only outcome — NEVER increments external generation allowance.
     defaultIntelligenceMetrics.recordEfficiencyOutcome('bivia_decision');
@@ -2444,7 +2472,7 @@ app.post('/api/admin/bivia/evaluate', generalLimiter, requireAuth, async (req: A
 
   res.json({
     mode: 'prompt_analysis_batch',
-    persistenceMode: 'session_only_pending_stage2a7',
+    persistenceMode: durableAccountingReady ? 'postgres_durable' : 'pending_migration',
     advisory,
   });
 });
@@ -2679,16 +2707,27 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
       return;
     }
 
-    const guided = buildKnowledgeGuidedRefinementInstructions({
-      prompt,
-      action,
-      style,
-      targetProvider,
-      targetModel,
-      targetMode,
+    // Stage 2A.7C: Reuse one deterministic intent analysis pass and defer external
+    // instruction assembly until routing confirms external generation is required.
+    const precomputedAnalysis = analyzePromptIntent(prompt, {
+      strategyOverride:
+        action === 'detailed' ? 'detailed' : action === 'concise' ? 'concise' : 'auto',
     });
-    const { systemInstruction, promptDirective } = guided;
-    const userInput = `${promptDirective}\n\nOriginal prompt:\n"""\n${prompt}\n"""`;
+    let cachedGuided: ReturnType<typeof buildKnowledgeGuidedRefinementInstructions> | null = null;
+    const ensureGuided = () => {
+      if (!cachedGuided) {
+        cachedGuided = buildKnowledgeGuidedRefinementInstructions({
+          prompt,
+          action,
+          style,
+          targetProvider,
+          targetModel,
+          targetMode,
+          precomputedAnalysis,
+        });
+      }
+      return cachedGuided;
+    };
     const storePrompt = Boolean(ctx.user.storePromptContent);
     const promptPreview = redactPromptPreview(prompt).slice(0, 180);
 
@@ -2735,8 +2774,16 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
       const routerRes = await routeManagedRefinement(
         {
           prompt,
-          systemInstruction,
-          userInput,
+          systemInstruction: '',
+          userInput: '',
+          buildInstructions: () => {
+            const g = ensureGuided();
+            return {
+              systemInstruction: g.systemInstruction,
+              userInput: `${g.promptDirective}\n\nOriginal prompt:\n"""\n${prompt}\n"""`,
+            };
+          },
+          allowInternalSafetyCapFallback: process.env.ALLOW_INTERNAL_CAP_FALLBACK === 'true',
           preference,
           requestId,
           onTelemetry: (event) => {
@@ -2918,8 +2965,15 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
           efficiencyOutcome: localEfficiencyOutcome,
           language: detectedScript,
           fallbackUsed: routerRes.fallbackUsed,
+          externalResultRejected: Boolean(routerRes.externalResultRejected),
           validationIssueKinds: routerRes.validationIssueKinds,
         });
+        const guidedMeta = cachedGuided as ReturnType<
+          typeof buildKnowledgeGuidedRefinementInstructions
+        > | null;
+        const detectedTasks = guidedMeta
+          ? guidedMeta.detectedTasks
+          : [precomputedAnalysis.primaryTask, ...precomputedAnalysis.secondaryTasks];
         res.status(200).json({
           idempotentReplay: false,
           refinementMode: 'managed',
@@ -2954,10 +3008,11 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
           estimatedCostInr: 0,
           promptStored: false,
           attempts: routerRes.attempts,
-          detectedTasks: guided.detectedTasks,
-          refinementDepth: guided.refinementDepth,
-          knowledgeBaseVersion: guided.knowledgeBaseVersion,
-          detectionMethod: guided.detectionMethod,
+          detectedTasks,
+          refinementDepth: guidedMeta?.refinementDepth ?? precomputedAnalysis.refinementDepth,
+          knowledgeBaseVersion:
+            guidedMeta?.knowledgeBaseVersion ?? precomputedAnalysis.knowledgeBaseVersion,
+          detectionMethod: guidedMeta?.detectionMethod ?? precomputedAnalysis.detectionMethod,
           createdAt: new Date().toISOString(),
         });
         return;
@@ -3013,6 +3068,7 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
         decision: 'Allowed',
       });
 
+      const guided = ensureGuided();
       res.status(200).json({
         idempotentReplay: false,
         historyId: inserted.id,
@@ -3065,6 +3121,9 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
         });
         return;
       }
+      const guided = ensureGuided();
+      const systemInstruction = guided.systemInstruction;
+      const userInput = `${guided.promptDirective}\n\nOriginal prompt:\n"""\n${prompt}\n"""`;
       const ollamaRes = await refineWithOllama({
         baseUrl: cfg.ollamaBaseUrl,
         enabled: cfg.ollamaEnabled,
@@ -3190,6 +3249,9 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
       }
     );
 
+    const guided = ensureGuided();
+    const systemInstruction = guided.systemInstruction;
+    const userInput = `${guided.promptDirective}\n\nOriginal prompt:\n"""\n${prompt}\n"""`;
     const adapter = getProviderAdapter(refinementProvider);
     const result = await adapter.generateStructuredJson({
       apiKey: plainKey,

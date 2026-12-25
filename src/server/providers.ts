@@ -772,6 +772,10 @@ export interface KnowledgeGuidedRefinementInstructions {
  * Never appends all 66 evaluation examples or all 13 task profiles.
  * Never asks the refinement model to perform the user's actual task.
  */
+function normalizeForDedup(value: string): string {
+  return value.toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
 export function buildKnowledgeGuidedRefinementInstructions(params: {
   prompt: string;
   action: PromptAction;
@@ -779,15 +783,19 @@ export function buildKnowledgeGuidedRefinementInstructions(params: {
   targetProvider: string;
   targetModel: string;
   targetMode?: 'verified_model' | 'profile';
+  /** Reuse server-side deterministic intent analysis to avoid duplicate analysis passes. */
+  precomputedAnalysis?: ReturnType<typeof analyzePromptIntent>;
 }): KnowledgeGuidedRefinementInstructions {
-  const analysis = analyzePromptIntent(params.prompt, {
-    strategyOverride:
-      params.action === 'detailed'
-        ? 'detailed'
-        : params.action === 'concise'
-          ? 'concise'
-          : 'auto',
-  });
+  const analysis =
+    params.precomputedAnalysis ??
+    analyzePromptIntent(params.prompt, {
+      strategyOverride:
+        params.action === 'detailed'
+          ? 'detailed'
+          : params.action === 'concise'
+            ? 'concise'
+            : 'auto',
+    });
   const targetProfileId = mapBackendTargetToProfileId(params.targetProvider, params.targetModel);
   const lang =
     analysis.language.script === 'ta'
@@ -840,6 +848,7 @@ export function buildKnowledgeGuidedRefinementInstructions(params: {
   const systemInstruction = `Project 1 prompt refiner (KB v${kbVersion}). ONLY refine the prompt for ${targetShort}; NEVER answer/perform the task.
 Rules: Preserve intent, explicit constraints (counts, budgets, exclusions), and original script/language. ${langRule} No filler, placeholders (e.g. [INSERT ...]), invented facts/citations, unrequested limits, or output guarantees. Redact apparent secrets as <SECRET>. Keep explanation to 1 short sentence, keyChanges <=3 brief bullets. Return valid JSON only: {"improvedPrompt":"","explanation":"","keyChanges":[],"targetedAspects":[]}.`;
 
+  const normalizedPrompt = normalizeForDedup(params.prompt);
   const directiveParts = [
     `Task:${detectedTasks.join(',')}`,
     depthTag,
@@ -847,11 +856,22 @@ Rules: Preserve intent, explicit constraints (counts, budgets, exclusions), and 
   ];
   if (taskAvoid) directiveParts.push(`Avoid:${taskAvoid}`);
   if (modelTip) directiveParts.push(`Tip:${modelTip}`);
-  if (analysis.constraints.length > 0) {
-    directiveParts.push(`Keep:${analysis.constraints.join(' | ')}`);
+
+  // Stage 2A.7C token efficiency: omit Keep:/Gaps: entries that already appear
+  // verbatim inside the outgoing original prompt (never drop non-verbatim items).
+  const nonRedundantConstraints = analysis.constraints.filter((item) => {
+    const norm = normalizeForDedup(item);
+    return norm.length > 0 && !normalizedPrompt.includes(norm);
+  });
+  if (nonRedundantConstraints.length > 0) {
+    directiveParts.push(`Keep:${nonRedundantConstraints.join(' | ')}`);
   }
-  if (analysis.importantAmbiguities.length > 0) {
-    directiveParts.push(`Gaps:${analysis.importantAmbiguities.join(' | ')}`);
+  const nonRedundantGaps = analysis.importantAmbiguities.filter((item) => {
+    const norm = normalizeForDedup(item);
+    return norm.length > 0 && !normalizedPrompt.includes(norm);
+  });
+  if (nonRedundantGaps.length > 0) {
+    directiveParts.push(`Gaps:${nonRedundantGaps.join(' | ')}`);
   }
   const promptDirective = directiveParts.join('\n');
 

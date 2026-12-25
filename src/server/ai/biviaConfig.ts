@@ -47,6 +47,8 @@ export type BiviaGuardrailReason =
   | 'free_allocation_unconfirmed'
   | 'allocation_expiry_missing_or_invalid'
   | 'allocation_expired'
+  | 'total_allocation_unconfigured'
+  | 'durable_accounting_unavailable'
   | 'scope_restricted'
   | 'admin_test_only'
   | 'customer_routing_blocked'
@@ -213,6 +215,8 @@ export interface BiviaEligibilityInput {
   isCustomerTraffic?: boolean;
   localOnlyMode?: boolean;
   persistentAccountingReady?: boolean;
+  /** When true, blocks dispatch unless confirmed total allocation and PostgreSQL durable accounting are active. */
+  requireDurablePostgres?: boolean;
   currentDayRequestsUsed: number;
   currentDayBillableTokensUsed: number;
   estimatedRequestBillableTokens?: number;
@@ -287,6 +291,29 @@ export function evaluateBiviaEligibility(input: BiviaEligibilityInput): BiviaEli
       reason: 'allocation_expired',
       detail: 'Configured BIVIA allocation expiry date has passed.',
     };
+  }
+
+  if (input.requireDurablePostgres) {
+    if (
+      typeof config.totalAllocationTokens !== 'number' ||
+      !Number.isFinite(config.totalAllocationTokens) ||
+      config.totalAllocationTokens <= 0
+    ) {
+      return {
+        allowed: false,
+        reason: 'total_allocation_unconfigured',
+        detail:
+          'BIVIA_TOTAL_ALLOCATION_TOKENS must be configured with a positive confirmed allocation before production dispatch.',
+      };
+    }
+    if (!input.persistentAccountingReady) {
+      return {
+        allowed: false,
+        reason: 'durable_accounting_unavailable',
+        detail:
+          'Durable PostgreSQL accounting is not active — BIVIA dispatch blocked fail-closed (file/in-memory state is insufficient for production).',
+      };
+    }
   }
 
   if (input.isCustomerTraffic) {

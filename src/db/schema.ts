@@ -432,4 +432,36 @@ export const refinementEfficiencyDaily = pgTable('refinement_efficiency_daily', 
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
+// Transactional reservation & idempotent settlement ledger (zero prompt text, zero secrets).
+// Prevents duplicate provider dispatches, double-settlement, and lock-holding during network calls.
+export const providerCallReservations = pgTable(
+  'provider_call_reservations',
+  {
+    id: serial('id').primaryKey(),
+    requestId: text('request_id').notNull().unique(),
+    dayKey: text('day_key').notNull(), // YYYY-MM-DD (UTC)
+    provider: text('provider').notNull(), // cloudflare | groq | bivia
+    model: text('model').notNull().default(''),
+    userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+    status: text('status').notNull().default('reserved'), // reserved | settled_success | settled_failed | released_before_send | expired_reclaimed
+    reservedUnits: doublePrecision('reserved_units').notNull().default(0),
+    settledUnits: doublePrecision('settled_units'),
+    reservedInputTokens: integer('reserved_input_tokens').notNull().default(0),
+    reportedInputTokens: integer('reported_input_tokens'),
+    reportedOutputTokens: integer('reported_output_tokens'),
+    reportedBillableTokens: integer('reported_billable_tokens'),
+    effectiveBillableTokens: integer('effective_billable_tokens'),
+    outcomeKind: text('outcome_kind').notNull().default('pending'),
+    failureCategory: text('failure_category').notNull().default('none'),
+    allowanceCommitted: boolean('allowance_committed').notNull().default(false),
+    expiresAt: timestamp('expires_at').notNull(),
+    settledAt: timestamp('settled_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('provider_call_reservations_request_id_idx').on(table.requestId),
+  ]
+);
+
 

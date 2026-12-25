@@ -119,6 +119,7 @@ export interface BiviaCallContext {
   isCustomerTraffic?: boolean;
   localOnlyMode?: boolean;
   persistentAccountingReady?: boolean;
+  requireDurablePostgres?: boolean;
   now?: Date;
 }
 
@@ -241,6 +242,7 @@ export class BiviaAdapter {
       isCustomerTraffic: params.context.isCustomerTraffic,
       localOnlyMode: params.context.localOnlyMode,
       persistentAccountingReady: params.context.persistentAccountingReady,
+      requireDurablePostgres: params.context.requireDurablePostgres,
       currentDayRequestsUsed: daily.requestsUsed,
       currentDayBillableTokensUsed: daily.billableTokensUsed,
       estimatedRequestBillableTokens: params.estimatedInputTokens,

@@ -179,6 +179,7 @@ export async function evaluatePromptWithBiviaAdvisory(params: {
   localOnlyMode?: boolean;
   policyRestricted?: boolean;
   persistentAccountingReady?: boolean;
+  requireDurablePostgres?: boolean;
   adapter?: BiviaAdapter;
   now?: Date;
 }): Promise<BiviaAdvisoryResult> {
@@ -230,6 +231,7 @@ export async function evaluatePromptWithBiviaAdvisory(params: {
       isCustomerTraffic: params.isCustomerTraffic,
       localOnlyMode: params.localOnlyMode,
       persistentAccountingReady: params.persistentAccountingReady,
+      requireDurablePostgres: params.requireDurablePostgres,
       now: params.now,
     }
   );

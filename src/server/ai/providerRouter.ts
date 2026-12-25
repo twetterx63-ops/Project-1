@@ -254,9 +254,20 @@ export async function routeManagedRefinement(
     });
   }
 
+  // Stage 2A.7C: Assemble external instructions lazily ONLY after routing determines
+  // external generative AI is necessary (saves CPU/overhead on local-only prompts).
+  const builtInstructions = input.buildInstructions
+    ? input.buildInstructions()
+    : { systemInstruction: input.systemInstruction, userInput: input.userInput };
+  const effectiveSystemInstruction = builtInstructions.systemInstruction;
+  const effectiveUserInput = builtInstructions.userInput;
+  const fallbackPolicy = {
+    allowInternalSafetyCapFallback: input.allowInternalSafetyCapFallback === true,
+  };
+
   const estPromptTokens = estimateTokens(input.prompt);
   const estProviderInputTokens =
-    estimateTokens(input.systemInstruction) + estimateTokens(input.userInput);
+    estimateTokens(effectiveSystemInstruction) + estimateTokens(effectiveUserInput);
 
   // Validate input token limit against the widest enabled provider ceiling
   const maxAllowedInput = Math.max(cfg.cloudflare.maxInputTokens, cfg.groq.maxInputTokens);
@@ -277,7 +288,20 @@ export async function routeManagedRefinement(
 
   let lastFailureReason = '';
   let lastFailureStatus = 503;
-  let lastFailureKind: 'quota_exhausted' | 'rate_limited' | 'timeout' | 'network' | 'upstream_5xx' | 'invalid_output' | 'output_truncated' | 'auth_error' | 'disabled' | 'not_configured' = 'not_configured';
+  let lastFailureKind:
+    | 'quota_exhausted'
+    | 'internal_safety_cap_exhausted'
+    | 'accounting_failure'
+    | 'duplicate_request'
+    | 'rate_limited'
+    | 'timeout'
+    | 'network'
+    | 'upstream_5xx'
+    | 'invalid_output'
+    | 'output_truncated'
+    | 'auth_error'
+    | 'disabled'
+    | 'not_configured' = 'not_configured';
   let userAllowanceHandle: unknown = null;
   let userAllowanceReserved = false;
 
@@ -325,9 +349,12 @@ export async function routeManagedRefinement(
       health.state === 'Authentication error' ||
       health.state === 'Temporarily unavailable'
     ) {
+      const quotaSnap = quotaManager.getSnapshot(provider, now);
       const mappedKind =
         health.state === 'Daily quota exhausted'
-          ? 'quota_exhausted'
+          ? quotaSnap.dailyExhausted
+            ? 'quota_exhausted'
+            : 'internal_safety_cap_exhausted'
           : health.state === 'Authentication error'
             ? 'auth_error'
             : health.state === 'Disabled'
@@ -344,9 +371,11 @@ export async function routeManagedRefinement(
       });
       lastFailureKind = mappedKind;
       lastFailureReason = health.detail;
-      lastFailureStatus = mappedKind === 'quota_exhausted' ? 429 : 503;
-      // Stage 2A.6.1: Switch providers ONLY on confirmed daily quota exhaustion.
-      if (mappedKind === 'quota_exhausted') {
+      lastFailureStatus =
+        mappedKind === 'quota_exhausted' || mappedKind === 'internal_safety_cap_exhausted' ? 429 : 503;
+      // Stage 2A.7C: Default strictly to confirmed upstream daily quota exhaustion.
+      // Internal safety-cap exhaustion may fall back ONLY when explicitly approved.
+      if (isEligibleForFallback(mappedKind, fallbackPolicy)) {
         continue;
       }
       break;
@@ -423,7 +452,11 @@ export async function routeManagedRefinement(
     });
 
     if (!quotaRes.ok) {
-      const mappedKind = quotaRes.reason === 'daily_quota_exhausted' ? 'quota_exhausted' : 'rate_limited';
+      // Stage 2A.7C: Distinguish internal safety cap exhaustion from confirmed upstream exhaustion.
+      const mappedKind =
+        quotaRes.reason === 'daily_quota_exhausted'
+          ? 'internal_safety_cap_exhausted'
+          : 'rate_limited';
       attempts.push({
         provider,
         model,
@@ -434,8 +467,7 @@ export async function routeManagedRefinement(
       lastFailureKind = mappedKind;
       lastFailureReason = quotaRes.message;
       lastFailureStatus = 429;
-      // Stage 2A.6.1: Temporary RPM/TPM rate limits MUST NOT switch providers.
-      if (mappedKind === 'quota_exhausted') {
+      if (isEligibleForFallback(mappedKind, fallbackPolicy)) {
         continue;
       }
       break;
@@ -451,8 +483,8 @@ export async function routeManagedRefinement(
           freeOnly: cfg.freeOnly,
           freePlanConfirmed: cfg.cloudflare.freePlanConfirmed,
           model,
-          systemInstruction: input.systemInstruction,
-          userInput: input.userInput,
+          systemInstruction: effectiveSystemInstruction,
+          userInput: effectiveUserInput,
           maxOutputTokens: adaptiveMaxOut,
           timeoutMs: cfg.cloudflare.timeoutMs,
           signal: input.signal,
@@ -462,8 +494,8 @@ export async function routeManagedRefinement(
         response = await callGroq({
           groqConfig: cfg.groq,
           model,
-          systemInstruction: input.systemInstruction,
-          userInput: input.userInput,
+          systemInstruction: effectiveSystemInstruction,
+          userInput: effectiveUserInput,
           maxOutputTokens: adaptiveMaxOut,
           signal: input.signal,
           fetchImpl: input.fetchImpl,
@@ -487,17 +519,38 @@ export async function routeManagedRefinement(
     if (response.ok) {
       const actualIn = response.inputTokens ?? estProviderInputTokens;
       const actualOut = response.outputTokens ?? estimateTokens(response.data.improvedPrompt);
+      const refinedEstTokens = estimateTokens(response.data.improvedPrompt);
+
+      // Always reconcile attempted provider consumption against the provider quota ledger.
       const reconciledUnits = quotaManager.reconcile({
         reservation: quotaRes.reservation,
         outcome: 'success',
-        actualInputTokens: response.inputTokens ?? estProviderInputTokens,
-        actualOutputTokens: response.outputTokens ?? estimateTokens(response.data.improvedPrompt),
+        actualInputTokens: actualIn,
+        actualOutputTokens: actualOut,
         reasoningTokens: response.reasoningTokens ?? 0,
         now,
       });
       healthTracker.recordSuccess(provider, now);
 
-      if (userAllowanceReserved && input.commitUserAllowance) {
+      // Stage 2A.7C FAIRNESS FIX: Validate AI output locally BEFORE charging customer allowance!
+      // Rejected AI outputs that fall back to local refinement MUST NOT deduct the customer's
+      // refinement allowance, while provider attempt consumption remains accurately recorded.
+      const localCheck = validateRefinedPromptLocally({
+        originalPrompt: input.prompt,
+        refinedPrompt: response.data.improvedPrompt,
+        source: 'ai',
+      });
+      const rejectedToLocal = localCheck.shouldFallbackToLocal && input.preference === 'auto';
+
+      if (rejectedToLocal) {
+        if (userAllowanceReserved && input.releaseUserAllowance) {
+          await input.releaseUserAllowance(userAllowanceHandle, {
+            rateLimited: false,
+            rateLimit: response.rateLimit,
+          }).catch(() => {});
+          userAllowanceReserved = false;
+        }
+      } else if (userAllowanceReserved && input.commitUserAllowance) {
         await input.commitUserAllowance(
           userAllowanceHandle,
           provider,
@@ -535,20 +588,16 @@ export async function routeManagedRefinement(
         outputTokensSource: response.outputTokensSource,
         quotaOutcome: 'reserved_committed',
         quotaUnits: provider === 'cloudflare' ? reconciledUnits : 1,
-        fallbackStatus: isFallbackAttempt ? 'succeeded' : 'none',
+        fallbackStatus: rejectedToLocal
+          ? 'local_fallback'
+          : isFallbackAttempt
+            ? 'succeeded'
+            : 'none',
         cooldownReason: null,
         cooldownUntilIso: null,
       });
 
-      const refinedEstTokens = estimateTokens(response.data.improvedPrompt);
-
-      // Local pre-display validation on external AI output (zero second AI call!)
-      const localCheck = validateRefinedPromptLocally({
-        originalPrompt: input.prompt,
-        refinedPrompt: response.data.improvedPrompt,
-        source: 'ai',
-      });
-      if (localCheck.shouldFallbackToLocal && input.preference === 'auto') {
+      if (rejectedToLocal) {
         const localSafe = buildLocalFallbackSuccess({
           prompt: input.prompt,
           targetProfileId: input.targetProfileId,
@@ -565,6 +614,7 @@ export async function routeManagedRefinement(
         if (localSafe.outcome === 'success') {
           return {
             ...localSafe,
+            externalResultRejected: true,
             tokenAccounting: {
               ...localSafe.tokenAccounting,
               providerInputTokens: response.inputTokens ?? estProviderInputTokens,
@@ -665,7 +715,7 @@ export async function routeManagedRefinement(
 
     const postFailureHealth = healthTracker.getProviderHealth(provider, cfg, quotaManager, { now });
     const willAttemptFallback =
-      isEligibleForFallback(response.errorKind) && i < providerOrder.length - 1;
+      isEligibleForFallback(response.errorKind, fallbackPolicy) && i < providerOrder.length - 1;
 
     const safeFailureReason = sanitizePublicReason(
       response.message,
@@ -716,14 +766,16 @@ export async function routeManagedRefinement(
     lastFailureReason = safeFailureReason;
     lastFailureStatus = response.statusCode;
 
-    // Stage 2A.6.1: Non-quota errors MUST NOT switch to another external provider.
-    if (!isEligibleForFallback(response.errorKind)) {
+    // Stage 2A.7C: Non-eligible errors MUST NOT switch to another external provider.
+    if (!isEligibleForFallback(response.errorKind, fallbackPolicy)) {
       const isHardStop =
         response.errorKind === 'cancelled' ||
         response.errorKind === 'policy_restricted' ||
         response.errorKind === 'user_allowance_exhausted' ||
         response.errorKind === 'safety_refusal' ||
-        response.errorKind === 'invalid_request';
+        response.errorKind === 'invalid_request' ||
+        response.errorKind === 'accounting_failure' ||
+        response.errorKind === 'duplicate_request';
 
       if (isHardStop) {
         if (userAllowanceReserved && input.releaseUserAllowance) {
@@ -776,14 +828,18 @@ export async function routeManagedRefinement(
   // Step 8: No external provider succeeded.
   // In AI-only mode, DO NOT substitute local refinement!
   if (input.preference === 'ai_only') {
+    const isQuotaOrCapStop =
+      lastFailureKind === 'quota_exhausted' ||
+      lastFailureKind === 'internal_safety_cap_exhausted' ||
+      lastFailureKind === 'rate_limited';
     return {
-      outcome: lastFailureKind === 'quota_exhausted' || lastFailureKind === 'rate_limited' ? 'blocked' : 'error',
+      outcome: isQuotaOrCapStop ? 'blocked' : 'error',
       statusCode: lastFailureStatus,
       errorKind: lastFailureKind,
       message:
         sanitizePublicReason(lastFailureReason, '') ||
         'No consented external AI provider is currently available. Local refinement was not applied because AI-assisted only mode is active.',
-      stopped: lastFailureKind === 'quota_exhausted' || lastFailureKind === 'rate_limited',
+      stopped: isQuotaOrCapStop,
       attempts,
     };
   }

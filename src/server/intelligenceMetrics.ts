@@ -43,6 +43,11 @@ interface MetricsState {
   sinceIso: string;
   totalSubmissions: number;
   successfulRefinements: number;
+  externalProviderAttempts: number;
+  externalResultsDelivered: number;
+  externalResultsRejected: number;
+  localResultsCount: number;
+  adminDiagnosticsCount: number;
   localFallbackCount: number;
   validationFailureCount: number;
   constraintFailureCount: number;
@@ -68,6 +73,9 @@ interface MetricsState {
     externalInputEstimated: number;
     externalOutputEstimated: number;
     externalRefinementsCounted: number;
+    externalRefinementsWithReportedTokens: number;
+    externalRefinementsEstimatedOnly: number;
+    externalRefinementsUnknownTokens: number;
   };
   estimatedOperatingCostInr: number;
   engagement: Record<EngagementEventName, number>;
@@ -107,6 +115,11 @@ function createInitialState(): MetricsState {
     sinceIso: new Date().toISOString(),
     totalSubmissions: 0,
     successfulRefinements: 0,
+    externalProviderAttempts: 0,
+    externalResultsDelivered: 0,
+    externalResultsRejected: 0,
+    localResultsCount: 0,
+    adminDiagnosticsCount: 0,
     localFallbackCount: 0,
     validationFailureCount: 0,
     constraintFailureCount: 0,
@@ -143,6 +156,9 @@ function createInitialState(): MetricsState {
       externalInputEstimated: 0,
       externalOutputEstimated: 0,
       externalRefinementsCounted: 0,
+      externalRefinementsWithReportedTokens: 0,
+      externalRefinementsEstimatedOnly: 0,
+      externalRefinementsUnknownTokens: 0,
     },
     estimatedOperatingCostInr: 0,
     engagement: {
@@ -198,6 +214,7 @@ export class IntelligenceMetricsCollector {
     executionMode?: 'local' | 'external_ai';
     language?: 'en' | 'ta' | 'mixed_ta_en' | 'other';
     fallbackUsed?: boolean;
+    externalResultRejected?: boolean;
     validationIssueKinds?: string[];
     efficiencyOutcome?: RefinementEfficiencyOutcome;
   }): void {
@@ -224,8 +241,15 @@ export class IntelligenceMetricsCollector {
     }
     if (params.executionMode === 'local') {
       this.state.executionCounts.local += 1;
+      this.state.localResultsCount += 1;
     } else if (params.executionMode === 'external_ai') {
       this.state.executionCounts.externalAi += 1;
+      if (params.succeeded) {
+        this.state.externalResultsDelivered += 1;
+      }
+    }
+    if (params.externalResultRejected) {
+      this.state.externalResultsRejected += 1;
     }
     if (params.language) {
       this.state.languageCounts[params.language] += 1;
@@ -246,6 +270,11 @@ export class IntelligenceMetricsCollector {
     this.state.efficiencyOutcomes[outcome] += 1;
   }
 
+  /** Records an admin diagnostic invocation separately from customer submission totals. */
+  recordAdminDiagnostic(): void {
+    this.state.adminDiagnosticsCount += 1;
+  }
+
   /**
    * Server-authoritative provider attempt outcome.
    * Unknown provider-reported usage stays null — never converted to fake 0.
@@ -262,6 +291,7 @@ export class IntelligenceMetricsCollector {
     estimatedCostInr?: number;
   }): void {
     const bucket = this.state.providerDetails[params.provider];
+    this.state.externalProviderAttempts += 1;
     if (params.provider === 'cloudflare') {
       if (params.ok) this.state.providerAttempts.cloudflareSuccess += 1;
       else this.state.providerAttempts.cloudflareFailed += 1;
@@ -283,6 +313,15 @@ export class IntelligenceMetricsCollector {
     if (params.ok) {
       bucket.successCount += 1;
       this.state.tokenTotals.externalRefinementsCounted += 1;
+      const inputReported = hasKnownInput && params.inputTokensSource === 'provider_reported';
+      const outputReported = hasKnownOutput && params.outputTokensSource === 'provider_reported';
+      if (inputReported || outputReported) {
+        this.state.tokenTotals.externalRefinementsWithReportedTokens += 1;
+      } else if (hasKnownInput || hasKnownOutput) {
+        this.state.tokenTotals.externalRefinementsEstimatedOnly += 1;
+      } else {
+        this.state.tokenTotals.externalRefinementsUnknownTokens += 1;
+      }
       if (hasKnownInput) {
         if (params.inputTokensSource === 'provider_reported') {
           bucket.inputTokensReported = addNullable(bucket.inputTokensReported, params.inputTokens);
@@ -332,12 +371,12 @@ export class IntelligenceMetricsCollector {
       totalExecutions > 0
         ? Math.round((this.state.executionCounts.externalAi / totalExecutions) * 1000) / 10
         : null;
-    const extCount = this.state.tokenTotals.externalRefinementsCounted;
-    const totalExtTokens =
-      this.state.tokenTotals.externalInputActual +
-      this.state.tokenTotals.externalOutputActual +
-      this.state.tokenTotals.externalInputEstimated +
-      this.state.tokenTotals.externalOutputEstimated;
+    const reportedRefCount = this.state.tokenTotals.externalRefinementsWithReportedTokens;
+    const estimatedRefCount = this.state.tokenTotals.externalRefinementsEstimatedOnly;
+    const totalReportedTokens =
+      this.state.tokenTotals.externalInputActual + this.state.tokenTotals.externalOutputActual;
+    const totalEstimatedTokens =
+      this.state.tokenTotals.externalInputEstimated + this.state.tokenTotals.externalOutputEstimated;
 
     const totalOutcomes =
       this.state.efficiencyOutcomes.already_clear +
@@ -349,8 +388,14 @@ export class IntelligenceMetricsCollector {
       this.state.efficiencyOutcomes.already_clear +
       this.state.efficiencyOutcomes.local_refinement +
       this.state.efficiencyOutcomes.clarification_required;
-    const avgTokensPerRefinement =
-      extCount > 0 ? Math.round(totalExtTokens / extCount) : null;
+
+    // Stage 2A.7C: avgTokensPerMeasuredRefinement strictly averages ONLY provider-reported tokens.
+    // Estimated tokens are NEVER blended into measured usage metrics.
+    const avgTokensPerMeasuredRefinement =
+      reportedRefCount > 0 ? Math.round(totalReportedTokens / reportedRefCount) : null;
+    const avgTokensEstimatedFallback =
+      estimatedRefCount > 0 ? Math.round(totalEstimatedTokens / estimatedRefCount) : null;
+    const avgTokensPerRefinement = avgTokensPerMeasuredRefinement;
 
     return {
       sinceIso: this.state.sinceIso,
@@ -358,6 +403,11 @@ export class IntelligenceMetricsCollector {
       containsPromptContent: false as const,
       totalSubmissions: this.state.totalSubmissions,
       successfulRefinements: this.state.successfulRefinements,
+      externalProviderAttempts: this.state.externalProviderAttempts,
+      externalResultsDelivered: this.state.externalResultsDelivered,
+      externalResultsRejected: this.state.externalResultsRejected,
+      localResultsCount: this.state.localResultsCount,
+      adminDiagnosticsCount: this.state.adminDiagnosticsCount,
       localFallbackCount: this.state.localFallbackCount,
       validationFailureCount: this.state.validationFailureCount,
       constraintFailureCount: this.state.constraintFailureCount,
@@ -382,7 +432,9 @@ export class IntelligenceMetricsCollector {
         groq: { ...this.state.providerDetails.groq },
       },
       tokenTotals: { ...this.state.tokenTotals },
-      avgTokensPerExternalRefinement: avgTokensPerRefinement,
+      avgTokensPerExternalRefinement: avgTokensPerMeasuredRefinement,
+      avgTokensPerMeasuredRefinement,
+      avgTokensEstimatedFallback,
       avgTokensPerRefinement,
       tokenOverheadComparison: {
         baselineAvgSystemTokens: 846,
@@ -396,10 +448,18 @@ export class IntelligenceMetricsCollector {
         localOnlyOutcomes,
         biviaDecisionOutcomes: this.state.efficiencyOutcomes.bivia_decision,
         generativeAiOutcomes: this.state.efficiencyOutcomes.generative_ai,
+        externalProviderAttempts: this.state.externalProviderAttempts,
+        externalResultsDelivered: this.state.externalResultsDelivered,
+        externalResultsRejected: this.state.externalResultsRejected,
+        adminDiagnosticsCount: this.state.adminDiagnosticsCount,
         externalInputReported: this.state.tokenTotals.externalInputActual,
         externalOutputReported: this.state.tokenTotals.externalOutputActual,
-        externalRefinementsCounted: extCount,
-        avgTokensPerRefinement,
+        externalRefinementsCounted: reportedRefCount,
+        externalRefinementsWithReportedTokens: reportedRefCount,
+        externalRefinementsEstimatedOnly: estimatedRefCount,
+        externalRefinementsUnknownTokens: this.state.tokenTotals.externalRefinementsUnknownTokens,
+        avgTokensPerRefinement: avgTokensPerMeasuredRefinement,
+        avgTokensPerMeasuredRefinement,
         operatingCostInr: null as number | null,
         operatingCostStatus: 'not_connected_billing_ledger' as const,
       },
@@ -410,13 +470,19 @@ export class IntelligenceMetricsCollector {
         estimatedInstructionReductionPct: 72.7,
         estimatedExternalInputTokens: this.state.tokenTotals.externalInputEstimated,
         estimatedExternalOutputTokens: this.state.tokenTotals.externalOutputEstimated,
-        note: 'Estimated token reductions are separate from provider-reported billing consumption.',
+        avgTokensEstimatedFallback,
+        note: 'Estimated token values and reductions are strictly separate from provider-reported billing consumption.',
       },
       // Never fabricate operating cost when billing ledger is unconnected.
       estimatedOperatingCostInr: null as number | null,
       serverAuthoritativeUsage: {
         totalSubmissions: this.state.totalSubmissions,
         successfulRefinements: this.state.successfulRefinements,
+        externalProviderAttempts: this.state.externalProviderAttempts,
+        externalResultsDelivered: this.state.externalResultsDelivered,
+        externalResultsRejected: this.state.externalResultsRejected,
+        localResultsCount: this.state.localResultsCount,
+        adminDiagnosticsCount: this.state.adminDiagnosticsCount,
         localFallbackCount: this.state.localFallbackCount,
         validationFailureCount: this.state.validationFailureCount,
         constraintFailureCount: this.state.constraintFailureCount,

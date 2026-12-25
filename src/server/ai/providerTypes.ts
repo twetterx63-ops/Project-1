@@ -22,6 +22,9 @@ export type ProviderHealthState =
 
 export type ProviderErrorKind =
   | 'quota_exhausted'
+  | 'internal_safety_cap_exhausted'
+  | 'accounting_failure'
+  | 'duplicate_request'
   | 'rate_limited'
   | 'timeout'
   | 'network'
@@ -38,15 +41,23 @@ export type ProviderErrorKind =
   | 'not_configured';
 
 /**
- * Stage 2A.6.1: External provider fallback is permitted ONLY after confirmed
- * daily quota exhaustion or an approved safe usage cap being exhausted.
- * Temporary rate limits, timeouts, network errors, 5xx errors, invalid JSON,
- * output truncation, authentication errors, configuration gaps, safety refusals,
- * invalid requests, policy restrictions, user-level allowance exhaustion, and
- * cancellations MUST NEVER switch external providers.
+ * Stage 2A.7C: External provider fallback defaults strictly to confirmed
+ * upstream daily quota exhaustion (`quota_exhausted`).
+ * Internal safety-cap exhaustion may fall back ONLY when explicitly approved
+ * via administrator configuration (`allowInternalSafetyCapFallback === true`).
+ * Never falls back on temporary 429s, timeouts, network errors, 5xx errors,
+ * invalid outputs, truncation, auth errors, user allowance exhaustion,
+ * accounting failures, or duplicate requests.
  */
-export function isEligibleForFallback(kind: ProviderErrorKind): boolean {
-  return kind === 'quota_exhausted';
+export function isEligibleForFallback(
+  kind: ProviderErrorKind,
+  options?: { allowInternalSafetyCapFallback?: boolean }
+): boolean {
+  if (kind === 'quota_exhausted') return true;
+  if (kind === 'internal_safety_cap_exhausted' && options?.allowInternalSafetyCapFallback === true) {
+    return true;
+  }
+  return false;
 }
 
 export interface ProviderConsentSnapshot {
@@ -157,6 +168,13 @@ export interface RouterRefinementInput {
   prompt: string;
   systemInstruction: string;
   userInput: string;
+  /** Optional lazy instruction builder invoked ONLY after adaptive routing returns AI_REFINEMENT_REQUIRED. */
+  buildInstructions?: () => {
+    systemInstruction: string;
+    userInput: string;
+  };
+  /** Explicit admin-approved opt-in for falling back on internal safety cap exhaustion (defaults to false). */
+  allowInternalSafetyCapFallback?: boolean;
   preference: 'auto' | 'local_only' | 'ai_only';
   consent: ProviderConsentSnapshot;
   userId: string;
@@ -198,6 +216,8 @@ export type RouterRefinementResult =
       targetedAspects: string[];
       fallbackUsed: boolean;
       fallbackReason?: string;
+      /** True when an external AI response was rejected by local validation and replaced with local output (customer allowance NOT charged). */
+      externalResultRejected?: boolean;
       isContradictory?: boolean;
       isNoChange?: boolean;
       outcomeKind?: 'refined' | 'already_clear' | 'unable_to_refine' | 'missing_information' | 'contradictory';

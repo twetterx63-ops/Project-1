@@ -3,18 +3,51 @@ import {
   Activity,
   AlertTriangle,
   ArrowRight,
+  BarChart3,
+  BookOpen,
+  Bot,
   Cpu,
+  CreditCard,
   Database,
+  FileSpreadsheet,
+  FolderOpen,
+  HeartPulse,
+  Plug,
   RefreshCw,
+  ScrollText,
   ShieldCheck,
+  Sparkles,
   TrendingUp,
   Users,
+  Wrench,
 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
 import { PageId } from '../../types';
+import { formatINR } from '../../utils/format';
 import { AiProviderConfigSection } from '../settings/AiProviderConfigSection';
+import { ConnectedProvidersSection } from '../settings/ConnectedProvidersSection';
+import { BusinessModelPage } from './BusinessModelPage';
 
-type AdminTabId = 'overview' | 'api-usage' | 'quality' | 'customers';
+type AdminTabId =
+  | 'overview'
+  | 'api-management'
+  | 'refinement-intelligence'
+  | 'customer-intelligence'
+  | 'plans-pricing'
+  | 'business-intelligence'
+  | 'development-tools'
+  | 'system-health';
+
+interface SessionSubscription {
+  planTier: 'starter' | 'professional' | 'business';
+  billingCycle: 'monthly' | 'annual';
+  monthlyAssessmentLimit: number;
+  assessmentsUsed: number;
+  monthlyUsageRecordLimit: number;
+  usageRecordsUsed: number;
+  maxProjects: number;
+  status: string;
+}
 
 interface ProviderBucket {
   successCount: number;
@@ -202,6 +235,8 @@ interface AdminMetricsResponse {
 
 interface AdminConsolePageProps {
   isAuthenticated?: boolean;
+  subscription?: SessionSubscription | null;
+  onRefreshSession?: () => void;
   onNavigate?: (page: PageId) => void;
   onNotify?: (
     title: string,
@@ -209,6 +244,85 @@ interface AdminConsolePageProps {
     tone?: 'info' | 'success' | 'warning' | 'danger'
   ) => void;
 }
+
+// Aligned with server PLAN_ENTITLEMENTS in src/server/seedData.ts (admin evaluation only)
+const ADMIN_PREVIEW_PLANS = [
+  {
+    id: 'starter' as const,
+    name: 'Starter',
+    price: 499,
+    assessments: 50,
+    usageRows: 250,
+    projects: 3,
+  },
+  {
+    id: 'professional' as const,
+    name: 'Professional',
+    price: 999,
+    assessments: 250,
+    usageRows: 1500,
+    projects: 10,
+  },
+  {
+    id: 'business' as const,
+    name: 'Business',
+    price: 2999,
+    assessments: 1500,
+    usageRows: 10000,
+    projects: 50,
+  },
+];
+
+const DEVELOPMENT_TOOLS: {
+  id: PageId;
+  label: string;
+  description: string;
+  status: string;
+  icon: typeof Sparkles;
+}[] = [
+  {
+    id: 'prompt-intelligence',
+    label: 'Advanced Prompt Workspace',
+    description: 'Full refinement studio and offline prompt builder for internal testing.',
+    status: 'Internal',
+    icon: Sparkles,
+  },
+  {
+    id: 'agents',
+    label: 'Agent Governance',
+    description: 'Legacy workspace rules and simulated approval queue.',
+    status: 'Legacy preview',
+    icon: Bot,
+  },
+  {
+    id: 'integrations',
+    label: 'Integrations Catalog',
+    description: 'Preview optional provider connection workflows.',
+    status: 'Preview',
+    icon: Plug,
+  },
+  {
+    id: 'library',
+    label: 'Policy Library',
+    description: 'Official AI provider usage policy references.',
+    status: 'Reference',
+    icon: BookOpen,
+  },
+  {
+    id: 'knowledge',
+    label: 'Knowledge Files',
+    description: 'Workspace document library (planned backend storage).',
+    status: 'Planned',
+    icon: FolderOpen,
+  },
+  {
+    id: 'important-prompts',
+    label: 'Important Prompts',
+    description: 'Pinned prompt collection (planned backend storage).',
+    status: 'Planned',
+    icon: Sparkles,
+  },
+];
 
 function formatNullableCount(value: number | null | undefined, fallback = 'Not reported'): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
@@ -234,13 +348,19 @@ function computeValidRatioPct(used: number, cap: number): number | null {
 
 const TABS: { id: AdminTabId; label: string; icon: typeof Activity }[] = [
   { id: 'overview', label: 'Overview', icon: Activity },
-  { id: 'api-usage', label: 'API Usage', icon: Cpu },
-  { id: 'quality', label: 'Refinement Quality', icon: ShieldCheck },
-  { id: 'customers', label: 'Customer Intelligence', icon: Users },
+  { id: 'api-management', label: 'API Management', icon: Cpu },
+  { id: 'refinement-intelligence', label: 'Refinement Intelligence', icon: ShieldCheck },
+  { id: 'customer-intelligence', label: 'Customer Intelligence', icon: Users },
+  { id: 'plans-pricing', label: 'Plans & Pricing', icon: CreditCard },
+  { id: 'business-intelligence', label: 'Business Intelligence', icon: TrendingUp },
+  { id: 'development-tools', label: 'Development Tools', icon: Wrench },
+  { id: 'system-health', label: 'System Health', icon: HeartPulse },
 ];
 
 export function AdminConsolePage({
   isAuthenticated = true,
+  subscription = null,
+  onRefreshSession,
   onNavigate,
   onNotify,
 }: AdminConsolePageProps) {
@@ -249,6 +369,7 @@ export function AdminConsolePage({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>('');
   const [accessDenied, setAccessDenied] = useState(false);
+  const [switchingPlan, setSwitchingPlan] = useState<string | null>(null);
 
   const loadMetrics = useCallback(async () => {
     setLoading(true);
@@ -279,6 +400,30 @@ export function AdminConsolePage({
   useEffect(() => {
     void loadMetrics();
   }, [loadMetrics]);
+
+  const handleSwitchPlan = async (tier: 'starter' | 'professional' | 'business') => {
+    if (!isAuthenticated) return;
+    setSwitchingPlan(tier);
+    try {
+      const res = await authFetch('/api/subscription', {
+        method: 'PATCH',
+        body: JSON.stringify({ planTier: tier }),
+      });
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        onNotify?.('Plan switch failed', body.error || 'Could not update preview tier.', 'danger');
+        return;
+      }
+      onRefreshSession?.();
+      onNotify?.(
+        `Switched evaluation plan to ${tier}`,
+        'Entitlements updated for admin testing (no real charges applied).',
+        'success'
+      );
+    } finally {
+      setSwitchingPlan(null);
+    }
+  };
 
   const totalExternalCalls = data
     ? data.metrics.providerAttempts.cloudflareSuccess + data.metrics.providerAttempts.groqSuccess
@@ -324,21 +469,11 @@ export function AdminConsolePage({
             Admin Console
           </h1>
           <p className="text-[15px] text-[#A9B1C0] leading-relaxed">
-            Routing efficiency, provider quotas, token consumption, infrastructure health, and
-            account metrics. No prompt content or credentials are stored or displayed here.
+            Operations, provider quotas, refinement quality, customer metrics, plan testing,
+            internal tools, and system health. No prompt content or credentials are displayed here.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {onNavigate && (
-            <button
-              type="button"
-              onClick={() => onNavigate('business')}
-              className="inline-flex items-center gap-2 h-10 px-3.5 rounded-lg border border-[#353B46] bg-[#171A21] hover:bg-[#282D38] text-[13.5px] font-medium text-[#E8ECF3] transition-colors whitespace-nowrap"
-            >
-              <TrendingUp className="h-4 w-4 text-[#5687ED]" aria-hidden="true" />
-              <span>Business Model</span>
-            </button>
-          )}
           <button
             type="button"
             onClick={() => void loadMetrics()}
@@ -375,9 +510,12 @@ export function AdminConsolePage({
         </div>
       )}
 
-      {/* Tabs */}
+      {/* 8-Section Navigation Bar */}
       {!accessDenied && (
-        <div className="flex flex-wrap gap-1 border-b border-[#2E3440]">
+        <nav
+          aria-label="Admin console sections"
+          className="flex gap-1 overflow-x-auto border-b border-[#2E3440] pb-px"
+        >
           {TABS.map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
@@ -385,8 +523,9 @@ export function AdminConsolePage({
               <button
                 key={tab.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => setActiveTab(tab.id)}
-                className={`inline-flex items-center gap-2 px-4 py-2.5 text-[14px] font-medium border-b-2 transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-2 px-3.5 py-2.5 text-[13.5px] font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
                   active
                     ? 'border-[#5687ED] text-[#E8ECF3]'
                     : 'border-transparent text-[#8690A2] hover:text-[#E8ECF3]'
@@ -397,7 +536,7 @@ export function AdminConsolePage({
               </button>
             );
           })}
-        </div>
+        </nav>
       )}
 
       {loading && !data && (
@@ -409,7 +548,6 @@ export function AdminConsolePage({
       {/* 1. OVERVIEW */}
       {data && !accessDenied && activeTab === 'overview' && (
         <div className="space-y-6">
-          {/* 4 KPI cards per row on wide desktop, 2 on tablet, 1 on mobile */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             <MetricCard
               label="Total refinements (session)"
@@ -459,11 +597,10 @@ export function AdminConsolePage({
             <MetricCard
               label="Customer engagement (session)"
               value={totalEngagementEvents.toLocaleString()}
-              hint={`Client-reported copy, edit, compare & return visits`}
+              hint="Client-reported copy, edit, compare & return visits"
             />
           </div>
 
-          {/* Cloudflare and Groq side by side on desktop */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
             <ProviderQuotaSummaryCard
               title="Primary · Cloudflare Workers AI"
@@ -489,87 +626,40 @@ export function AdminConsolePage({
             />
           </div>
 
-          {/* Infrastructure, Routing Policy & Database Status */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
-            <section className="rounded-xl border border-[#2E3440] bg-[#171A21] p-5 space-y-3">
-              <div className="flex items-center gap-2">
-                <Database className="h-4 w-4 text-[#5687ED] shrink-0" aria-hidden="true" />
-                <h2 className="text-[18px] font-semibold text-[#E8ECF3]">
-                  Infrastructure &amp; database status
-                </h2>
-              </div>
-              <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 text-[14px]">
-                <div>
-                  <dt className="text-[12.5px] text-[#8690A2]">Free-only enforcement</dt>
-                  <dd className="text-[#E8ECF3] font-medium mt-0.5">
-                    {data.freeOnlyMode ? 'Enforced' : 'Off'}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-[12.5px] text-[#8690A2]">Policy Gemini override</dt>
-                  <dd className="text-[#E8ECF3] font-medium mt-0.5">
-                    {data.policyGeminiAllowed ? 'Enabled' : 'Blocked (free-only)'}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-[12.5px] text-[#8690A2]">PostgreSQL status</dt>
-                  <dd className="text-[#E8ECF3] font-medium mt-0.5">
-                    {dbConnected ? 'Connected' : 'Unavailable'}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-[12.5px] text-[#8690A2]">Analytics persistence</dt>
-                  <dd className="text-[#E8ECF3] font-medium mt-0.5">
-                    Session-only (migration pending)
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-[12.5px] text-[#8690A2]">Authentication</dt>
-                  <dd className="text-[#E8ECF3] font-medium mt-0.5">Firebase Auth (verified admin)</dd>
-                </div>
-                <div>
-                  <dt className="text-[12.5px] text-[#8690A2]">Fallback rule</dt>
-                  <dd className="text-[#E8ECF3] font-medium mt-0.5">Quota exhaustion only</dd>
-                </div>
-              </dl>
-            </section>
-
-            {/* Compact grouped empty state for unavailable / pending metrics */}
-            <section className="rounded-xl border border-[#2E3440] bg-[#171A21] p-5 space-y-3 flex flex-col justify-between">
-              <div className="space-y-2">
+          <section className="rounded-xl border border-[#2E3440] bg-[#171A21] p-5 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1">
                 <h2 className="text-[18px] font-semibold text-[#E8ECF3]">
                   Pending metrics (not collected yet)
                 </h2>
                 <p className="text-[14px] text-[#A9B1C0] leading-relaxed">
-                  The following analytics require persistent storage or feedback capture before real
-                  values can be reported:
+                  Persistent storage or feedback capture is required before real values can be
+                  reported for:
                 </p>
-                <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 text-[13.5px] text-[#8690A2] pt-1">
-                  <li>Returning users cohort</li>
-                  <li>Explicit customer feedback</li>
-                  <li>Advanced-feature interest</li>
-                  <li>Plan conversion rate</li>
-                  <li>Durable per-provider token history</li>
-                  <li>Imported provider invoice spend</li>
-                </ul>
               </div>
-              {onNavigate && (
-                <button
-                  type="button"
-                  onClick={() => onNavigate('business')}
-                  className="inline-flex items-center gap-1.5 text-[13.5px] font-medium text-[#5687ED] hover:text-[#7BA3F2] self-start pt-2"
-                >
-                  <span>Open Business Model &amp; Revenue Calculator</span>
-                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                </button>
-              )}
-            </section>
-          </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('business-intelligence')}
+                className="inline-flex items-center gap-1.5 text-[13.5px] font-medium text-[#5687ED] hover:text-[#7BA3F2] whitespace-nowrap"
+              >
+                <span>Open Business Intelligence</span>
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+            <ul className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-1.5 text-[13.5px] text-[#8690A2] pt-1">
+              <li>Returning users cohort</li>
+              <li>Explicit customer feedback</li>
+              <li>Advanced-feature interest</li>
+              <li>Plan conversion rate</li>
+              <li>Durable per-provider token history</li>
+              <li>Imported provider invoice spend</li>
+            </ul>
+          </section>
         </div>
       )}
 
-      {/* 2. API USAGE (includes moved Provider Diagnostics & Developer Info) */}
-      {data && !accessDenied && activeTab === 'api-usage' && (
+      {/* 2. API MANAGEMENT */}
+      {data && !accessDenied && activeTab === 'api-management' && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
             <ProviderUsageCard
@@ -684,16 +774,20 @@ export function AdminConsolePage({
             </div>
           </section>
 
-          {/* Owner-only provider diagnostics & developer information moved from customer Settings */}
           <AiProviderConfigSection
+            isAuthenticated={isAuthenticated}
+            onNotify={onNotify ?? (() => {})}
+          />
+
+          <ConnectedProvidersSection
             isAuthenticated={isAuthenticated}
             onNotify={onNotify ?? (() => {})}
           />
         </div>
       )}
 
-      {/* 3. REFINEMENT QUALITY */}
-      {data && !accessDenied && activeTab === 'quality' && (
+      {/* 3. REFINEMENT INTELLIGENCE */}
+      {data && !accessDenied && activeTab === 'refinement-intelligence' && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             <MetricCard
@@ -788,7 +882,7 @@ export function AdminConsolePage({
       )}
 
       {/* 4. CUSTOMER INTELLIGENCE */}
-      {data && !accessDenied && activeTab === 'customers' && (
+      {data && !accessDenied && activeTab === 'customer-intelligence' && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             <MetricCard
@@ -845,10 +939,7 @@ export function AdminConsolePage({
                 ['Compare events', data.metrics.clientReportedEngagement.compare],
                 ['Return visits', data.metrics.clientReportedEngagement.return_visit],
               ].map(([label, val]) => (
-                <div
-                  key={label as string}
-                  className="rounded-lg bg-[#20242D] px-4 py-3"
-                >
+                <div key={label as string} className="rounded-lg bg-[#20242D] px-4 py-3">
                   <p className="text-[12.5px] text-[#8690A2]">{label}</p>
                   <p className="text-[22px] font-semibold tabular-nums text-[#E8ECF3] mt-0.5">
                     {(val as number).toLocaleString()}
@@ -868,22 +959,338 @@ export function AdminConsolePage({
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-2 text-[13.5px] text-[#8690A2]">
               <div>
                 <p className="text-[#E8ECF3] font-medium">Returning users</p>
-                <p>{formatNullableCount(data.customerIntelligence.returningUsers, 'Not collected yet')}</p>
+                <p>
+                  {formatNullableCount(
+                    data.customerIntelligence.returningUsers,
+                    'Not collected yet'
+                  )}
+                </p>
               </div>
               <div>
                 <p className="text-[#E8ECF3] font-medium">Advanced interest</p>
-                <p>{formatNullableCount(data.customerIntelligence.advancedFeatureInterest, 'Not collected yet')}</p>
+                <p>
+                  {formatNullableCount(
+                    data.customerIntelligence.advancedFeatureInterest,
+                    'Not collected yet'
+                  )}
+                </p>
               </div>
               <div>
                 <p className="text-[#E8ECF3] font-medium">Conversion rate</p>
-                <p>{formatNullablePct(data.customerIntelligence.conversionRatePct, 'Not collected yet')}</p>
+                <p>
+                  {formatNullablePct(
+                    data.customerIntelligence.conversionRatePct,
+                    'Not collected yet'
+                  )}
+                </p>
               </div>
               <div>
                 <p className="text-[#E8ECF3] font-medium">Active this month (DB)</p>
-                <p>{formatNullableCount(data.customerIntelligence.monthlyUsageDb?.activeUsersInPeriod, 'DB unavailable')}</p>
+                <p>
+                  {formatNullableCount(
+                    data.customerIntelligence.monthlyUsageDb?.activeUsersInPeriod,
+                    'DB unavailable'
+                  )}
+                </p>
               </div>
             </div>
           </section>
+        </div>
+      )}
+
+      {/* 5. PLANS & PRICING (admin-only entitlement testing; no real billing) */}
+      {!accessDenied && activeTab === 'plans-pricing' && (
+        <div className="space-y-6">
+          <section className="rounded-xl border border-[#2E3440] bg-[#171A21] p-5 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-[#2E3440]">
+              <div>
+                <h2 className="text-[19px] font-semibold text-[#E8ECF3]">
+                  Current workspace entitlements
+                </h2>
+                <p className="text-[14px] text-[#A9B1C0] mt-1">
+                  Server-enforced limits for this administrator account. Ordinary users cannot
+                  change their own plan entitlements.
+                </p>
+              </div>
+              <span className="text-[13px] font-medium capitalize text-[#5687ED]">
+                {subscription ? `${subscription.planTier} preview` : 'Unavailable'}
+              </span>
+            </div>
+
+            {subscription ? (
+              <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-[14px]">
+                <div className="rounded-lg bg-[#20242D] p-4">
+                  <dt className="text-[12.5px] text-[#8690A2]">Plan tier</dt>
+                  <dd className="text-[18px] font-semibold capitalize text-[#E8ECF3] mt-1">
+                    {subscription.planTier}
+                  </dd>
+                </div>
+                <div className="rounded-lg bg-[#20242D] p-4">
+                  <dt className="text-[12.5px] text-[#8690A2]">Policy checks</dt>
+                  <dd className="text-[18px] font-semibold tabular-nums text-[#E8ECF3] mt-1">
+                    {subscription.assessmentsUsed} / {subscription.monthlyAssessmentLimit}
+                  </dd>
+                </div>
+                <div className="rounded-lg bg-[#20242D] p-4">
+                  <dt className="text-[12.5px] text-[#8690A2]">Usage records</dt>
+                  <dd className="text-[18px] font-semibold tabular-nums text-[#E8ECF3] mt-1">
+                    {subscription.usageRecordsUsed} / {subscription.monthlyUsageRecordLimit}
+                  </dd>
+                </div>
+                <div className="rounded-lg bg-[#20242D] p-4">
+                  <dt className="text-[12.5px] text-[#8690A2]">Max projects</dt>
+                  <dd className="text-[18px] font-semibold tabular-nums text-[#E8ECF3] mt-1">
+                    {subscription.maxProjects}
+                  </dd>
+                </div>
+              </dl>
+            ) : (
+              <p className="text-[14px] text-[#8690A2]">
+                Entitlement details are unavailable while the session is loading or offline.
+              </p>
+            )}
+          </section>
+
+          <section className="rounded-xl border border-[#2E3440] bg-[#171A21] p-5 sm:p-6 space-y-5">
+            <div className="pb-3 border-b border-[#2E3440]">
+              <h2 className="text-[19px] font-semibold text-[#E8ECF3]">
+                Evaluation plan switching (admin only, no real billing)
+              </h2>
+              <p className="text-[14px] text-[#A9B1C0] mt-1">
+                Proposed pricing tiers for internal entitlement testing only. No payment details are
+                collected and no billing is activated.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-stretch">
+              {ADMIN_PREVIEW_PLANS.map((plan) => {
+                const active = subscription?.planTier === plan.id;
+                return (
+                  <div
+                    key={plan.id}
+                    className={`rounded-xl border p-5 flex flex-col justify-between gap-4 ${
+                      active ? 'border-[#5687ED] bg-[#282D38]' : 'border-[#353B46] bg-[#20242D]'
+                    }`}
+                  >
+                    <div>
+                      <h3 className="text-[16px] font-semibold text-[#E8ECF3]">{plan.name}</h3>
+                      <p className="text-[22px] font-semibold tabular-nums text-[#E8ECF3] mt-1">
+                        {formatINR(plan.price)}
+                        <span className="text-[13px] font-normal text-[#8690A2]">/mo proposed</span>
+                      </p>
+                      <ul className="text-[13.5px] text-[#A9B1C0] mt-3 space-y-1.5 tabular-nums">
+                        <li>{plan.assessments.toLocaleString()} policy checks / month</li>
+                        <li>{plan.usageRows.toLocaleString()} usage records / month</li>
+                        <li>Up to {plan.projects} projects</li>
+                      </ul>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!isAuthenticated || active || switchingPlan !== null}
+                      onClick={() => void handleSwitchPlan(plan.id)}
+                      className="w-full h-9 rounded-lg border border-[#353B46] text-[13.5px] font-medium text-[#E8ECF3] hover:bg-[#2E3442] disabled:opacity-50 transition-colors"
+                    >
+                      {active
+                        ? 'Current evaluation tier'
+                        : switchingPlan === plan.id
+                          ? 'Switching...'
+                          : `Test ${plan.name}`}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* 6. BUSINESS INTELLIGENCE */}
+      {!accessDenied && activeTab === 'business-intelligence' && (
+        <div className="space-y-6">
+          {onNavigate && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <button
+                type="button"
+                onClick={() => onNavigate('analytics')}
+                className="text-left rounded-xl border border-[#2E3440] bg-[#171A21] hover:bg-[#20242D] hover:border-[#474F5E] p-5 flex items-start justify-between gap-3 transition-colors"
+              >
+                <div className="flex items-start gap-3">
+                  <BarChart3 className="h-5 w-5 text-[#5687ED] shrink-0 mt-0.5" aria-hidden="true" />
+                  <div>
+                    <p className="text-[15px] font-semibold text-[#E8ECF3]">
+                      Legacy Governance Overview
+                    </p>
+                    <p className="text-[13.5px] text-[#A9B1C0] mt-0.5">
+                      Inspect workspace overview and simulated governance signals.
+                    </p>
+                  </div>
+                </div>
+                <ArrowRight className="h-4 w-4 text-[#8690A2] shrink-0 mt-1" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('reports')}
+                className="text-left rounded-xl border border-[#2E3440] bg-[#171A21] hover:bg-[#20242D] hover:border-[#474F5E] p-5 flex items-start justify-between gap-3 transition-colors"
+              >
+                <div className="flex items-start gap-3">
+                  <FileSpreadsheet
+                    className="h-5 w-5 text-[#5687ED] shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                  <div>
+                    <p className="text-[15px] font-semibold text-[#E8ECF3]">
+                      Workspace CSV Reports
+                    </p>
+                    <p className="text-[13.5px] text-[#A9B1C0] mt-0.5">
+                      Export recorded policy assessments and workspace governance summaries.
+                    </p>
+                  </div>
+                </div>
+                <ArrowRight className="h-4 w-4 text-[#8690A2] shrink-0 mt-1" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          <BusinessModelPage />
+        </div>
+      )}
+
+      {/* 7. DEVELOPMENT TOOLS */}
+      {!accessDenied && activeTab === 'development-tools' && (
+        <div className="space-y-4">
+          <p className="text-[14px] text-[#A9B1C0] max-w-3xl leading-relaxed">
+            Internal workspaces, legacy governance previews, and planned placeholders moved out of
+            regular customer navigation and global search.
+          </p>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {DEVELOPMENT_TOOLS.map((tool) => {
+              const Icon = tool.icon;
+              return (
+                <button
+                  key={tool.id}
+                  type="button"
+                  onClick={() => onNavigate?.(tool.id)}
+                  className="text-left rounded-xl border border-[#2E3440] bg-[#171A21] hover:bg-[#20242D] hover:border-[#474F5E] p-5 flex flex-col justify-between gap-4 transition-colors group"
+                >
+                  <div className="space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <Icon className="h-5 w-5 text-[#5687ED] shrink-0" aria-hidden="true" />
+                      <span className="text-[12px] text-[#8690A2]">{tool.status}</span>
+                    </div>
+                    <div>
+                      <h3 className="text-[15.5px] font-semibold text-[#E8ECF3]">{tool.label}</h3>
+                      <p className="text-[13.5px] text-[#A9B1C0] mt-1 leading-relaxed">
+                        {tool.description}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#5687ED] group-hover:text-[#7BA3F2]">
+                    <span>Open</span>
+                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 8. SYSTEM HEALTH */}
+      {data && !accessDenied && activeTab === 'system-health' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
+            <section className="rounded-xl border border-[#2E3440] bg-[#171A21] p-5 space-y-4">
+              <div className="flex items-center gap-2">
+                <Database className="h-4 w-4 text-[#5687ED] shrink-0" aria-hidden="true" />
+                <h2 className="text-[18px] font-semibold text-[#E8ECF3]">
+                  Infrastructure &amp; database status
+                </h2>
+              </div>
+              <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 text-[14px]">
+                <div>
+                  <dt className="text-[12.5px] text-[#8690A2]">Free-only enforcement</dt>
+                  <dd className="text-[#E8ECF3] font-medium mt-0.5">
+                    {data.freeOnlyMode ? 'Enforced' : 'Off'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[12.5px] text-[#8690A2]">Policy Gemini override</dt>
+                  <dd className="text-[#E8ECF3] font-medium mt-0.5">
+                    {data.policyGeminiAllowed ? 'Enabled' : 'Blocked (free-only)'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[12.5px] text-[#8690A2]">PostgreSQL status</dt>
+                  <dd className="text-[#E8ECF3] font-medium mt-0.5">
+                    {dbConnected ? 'Connected' : 'Unavailable'}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[12.5px] text-[#8690A2]">Analytics persistence</dt>
+                  <dd className="text-[#E8ECF3] font-medium mt-0.5">
+                    {data.persistenceMode === 'session_only_pending_migration'
+                      ? 'Session-only (migration pending)'
+                      : data.persistenceMode}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[12.5px] text-[#8690A2]">Authentication</dt>
+                  <dd className="text-[#E8ECF3] font-medium mt-0.5">
+                    Firebase Auth (verified admin)
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[12.5px] text-[#8690A2]">Fallback rule</dt>
+                  <dd className="text-[#E8ECF3] font-medium mt-0.5">Quota exhaustion only</dd>
+                </div>
+              </dl>
+            </section>
+
+            <section className="rounded-xl border border-[#2E3440] bg-[#171A21] p-5 space-y-4">
+              <div className="flex items-center gap-2">
+                <ScrollText className="h-4 w-4 text-[#5687ED] shrink-0" aria-hidden="true" />
+                <h2 className="text-[18px] font-semibold text-[#E8ECF3]">
+                  Operational diagnostics &amp; logs
+                </h2>
+              </div>
+              <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 text-[14px]">
+                <div>
+                  <dt className="text-[12.5px] text-[#8690A2]">Cloudflare state</dt>
+                  <dd className="text-[#E8ECF3] font-medium mt-0.5">
+                    {data.providerHealth.cloudflare.state}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[12.5px] text-[#8690A2]">Groq state</dt>
+                  <dd className="text-[#E8ECF3] font-medium mt-0.5">
+                    {data.providerHealth.groq.state}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[12.5px] text-[#8690A2]">Per-user monthly cap</dt>
+                  <dd className="text-[#E8ECF3] font-medium tabular-nums mt-0.5">
+                    {data.providers.userLimits.devMonthlyLimit} req/mo
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[12.5px] text-[#8690A2]">Per-user rate limit</dt>
+                  <dd className="text-[#E8ECF3] font-medium tabular-nums mt-0.5">
+                    {data.providers.userLimits.perUserRpm} req/min
+                  </dd>
+                </div>
+              </dl>
+              {onNavigate && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('logs')}
+                  className="inline-flex items-center gap-1.5 text-[13.5px] font-medium text-[#5687ED] hover:text-[#7BA3F2] pt-1"
+                >
+                  <span>Open Activity Logs</span>
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </button>
+              )}
+            </section>
+          </div>
         </div>
       )}
     </div>

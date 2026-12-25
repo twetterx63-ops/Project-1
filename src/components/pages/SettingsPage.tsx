@@ -1,35 +1,24 @@
 import { useState, useEffect, useRef } from 'react';
 import {
-  ArrowRight,
-  BookOpen,
-  Bot,
   CheckCircle2,
   CreditCard,
-  FileSpreadsheet,
   Globe2,
   History,
   Info,
   Loader2,
   LogIn,
-  Plug,
-  Presentation,
   RotateCcw,
-  ScrollText,
   Shield,
   ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
   Trash2,
   User,
-  Wrench,
 } from 'lucide-react';
-import { PageId, Workspace } from '../../types';
+import { Workspace } from '../../types';
 import { authFetch } from '../../lib/firebase';
-import { formatINR } from '../../utils/format';
 import { TARGET_AI_OPTIONS, type TargetAiProfileId } from '../../utils/targetAi';
 import type { MultiProviderStatusPayload } from '../../utils/providerStatus';
 import type { ProcessingPreference } from '../../shared/intelligence';
-import { ConnectedProvidersSection } from '../settings/ConnectedProvidersSection';
 
 interface SessionSubscription {
   planTier: 'starter' | 'professional' | 'business';
@@ -42,7 +31,7 @@ interface SessionSubscription {
   status: string;
 }
 
-type SettingsTabId = 'general' | 'prompts' | 'privacy' | 'plan' | 'advanced';
+type SettingsTabId = 'general' | 'preferences' | 'privacy' | 'plan';
 
 const SETTINGS_TABS: {
   id: SettingsTabId;
@@ -52,9 +41,9 @@ const SETTINGS_TABS: {
 }[] = [
   { id: 'general', label: 'General', description: 'Account & appearance', icon: User },
   {
-    id: 'prompts',
-    label: 'Prompt Preferences',
-    description: 'Target AI & refinement',
+    id: 'preferences',
+    label: 'Preferences',
+    description: 'Target AI & language',
     icon: SlidersHorizontal,
   },
   {
@@ -63,106 +52,11 @@ const SETTINGS_TABS: {
     description: 'Consent & retention',
     icon: ShieldCheck,
   },
-  { id: 'plan', label: 'Plan & Usage', description: 'Allowance & limits', icon: CreditCard },
-  { id: 'advanced', label: 'Advanced', description: 'Integrations & tools', icon: Wrench },
-];
-
-const ADVANCED_PROMPT_TOOLS: {
-  id: PageId;
-  label: string;
-  description: string;
-  icon: typeof Sparkles;
-}[] = [
-  {
-    id: 'prompt-intelligence',
-    label: 'Advanced Prompt Workspace',
-    description: 'Full refinement studio and offline prompt builder.',
-    icon: Sparkles,
-  },
-  {
-    id: 'integrations',
-    label: 'Integrations Catalog',
-    description: 'Preview optional provider connection workflows.',
-    icon: Plug,
-  },
-  {
-    id: 'agents',
-    label: 'Agent Governance',
-    description: 'Workspace rules and simulated approval queue.',
-    icon: Bot,
-  },
-  {
-    id: 'logs',
-    label: 'Activity Logs',
-    description: 'Review workspace activity and export CSV.',
-    icon: ScrollText,
-  },
-  {
-    id: 'reports',
-    label: 'Reports',
-    description: 'Download workspace CSV summaries.',
-    icon: FileSpreadsheet,
-  },
-  {
-    id: 'explain',
-    label: 'About Project 1',
-    description: 'Interactive guide in Tamil and English.',
-    icon: Presentation,
-  },
-];
-
-const POLICY_LINKS: {
-  id: PageId;
-  label: string;
-  description: string;
-  icon: typeof ShieldCheck;
-}[] = [
-  {
-    id: 'policy',
-    label: 'Policy Intelligence',
-    description: 'Deterministic risk checks and safer prompt rewrites.',
-    icon: ShieldCheck,
-  },
-  {
-    id: 'library',
-    label: 'Policy Library',
-    description: 'Official AI provider usage policy references.',
-    icon: BookOpen,
-  },
-];
-
-// Aligned with server PLAN_ENTITLEMENTS in src/server/seedData.ts
-const PREVIEW_PLANS = [
-  {
-    id: 'starter' as const,
-    name: 'Starter',
-    price: 499,
-    assessments: 50,
-    usageRows: 250,
-    projects: 3,
-  },
-  {
-    id: 'professional' as const,
-    name: 'Professional',
-    price: 999,
-    assessments: 250,
-    usageRows: 1500,
-    projects: 10,
-  },
-  {
-    id: 'business' as const,
-    name: 'Business',
-    price: 2999,
-    assessments: 1500,
-    usageRows: 10000,
-    projects: 50,
-  },
+  { id: 'plan', label: 'Plan & Usage', description: 'Allowance & plan status', icon: CreditCard },
 ];
 
 interface SettingsPageProps {
   workspace: Workspace;
-  monthlyBudget: number;
-  onChangeBudget: (val: number) => void;
   defaultTargetAi: TargetAiProfileId;
   onChangeDefaultTargetAi: (val: TargetAiProfileId) => void;
   processingPreference: ProcessingPreference;
@@ -179,7 +73,6 @@ interface SettingsPageProps {
   onOpenAuth?: () => void;
   onRefreshSession?: () => void;
   onDataDeleted?: () => void;
-  onNavigate?: (page: PageId) => void;
   onNotify: (
     title: string,
     description?: string,
@@ -196,8 +89,6 @@ function formatResetDate(iso?: string | null): string | null {
 
 export function SettingsPage({
   workspace,
-  monthlyBudget,
-  onChangeBudget,
   defaultTargetAi,
   onChangeDefaultTargetAi,
   processingPreference,
@@ -214,19 +105,16 @@ export function SettingsPage({
   onOpenAuth,
   onRefreshSession,
   onDataDeleted,
-  onNavigate,
   onNotify,
 }: SettingsPageProps) {
   const [activeTab, setActiveTab] = useState<SettingsTabId>('general');
   const [nameDraft, setNameDraft] = useState(displayName);
   const [workspaceLabel, setWorkspaceLabel] = useState(workspace.name);
-  const [budgetVal, setBudgetVal] = useState(String(monthlyBudget));
   const [consentDefault, setConsentDefault] = useState(aiConsentDefault);
   const [storePrompts, setStorePrompts] = useState(storePromptContent);
   const [retentionDays, setRetentionDays] = useState(String(promptRetentionDays));
 
   const [saving, setSaving] = useState(false);
-  const [switchingPlan, setSwitchingPlan] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deleting, setDeleting] = useState(false);
@@ -236,25 +124,19 @@ export function SettingsPage({
   useEffect(() => {
     setNameDraft(displayName);
     setWorkspaceLabel(workspace.name);
-    setBudgetVal(String(monthlyBudget));
     setConsentDefault(aiConsentDefault);
     setStorePrompts(storePromptContent);
     setRetentionDays(String(promptRetentionDays));
   }, [
     displayName,
     workspace.name,
-    monthlyBudget,
     aiConsentDefault,
     storePromptContent,
     promptRetentionDays,
   ]);
 
   const handleSave = async () => {
-    const parsedBudget = Number(budgetVal);
     if (!isAuthenticated) {
-      if (Number.isFinite(parsedBudget) && parsedBudget >= 500) {
-        onChangeBudget(Math.round(parsedBudget));
-      }
       onNotify('Preferences updated', 'Saved locally for this preview session.', 'success');
       return;
     }
@@ -277,41 +159,10 @@ export function SettingsPage({
         return;
       }
 
-      if (Number.isFinite(parsedBudget) && parsedBudget >= 500) {
-        await authFetch('/api/budget', {
-          method: 'PATCH',
-          body: JSON.stringify({ monthlyCapInr: Math.round(parsedBudget) }),
-        });
-        onChangeBudget(Math.round(parsedBudget));
-      }
       onRefreshSession?.();
       onNotify('Settings saved', 'Your account preferences have been updated.', 'success');
     } finally {
       setSaving(false);
-    }
-  };
-
-  const handleSwitchPlan = async (tier: 'starter' | 'professional' | 'business') => {
-    if (!isAuthenticated) return;
-    setSwitchingPlan(tier);
-    try {
-      const res = await authFetch('/api/subscription', {
-        method: 'PATCH',
-        body: JSON.stringify({ planTier: tier }),
-      });
-      const body = await res.json();
-      if (!res.ok) {
-        onNotify('Plan switch failed', body?.error || 'Could not update preview tier.', 'danger');
-        return;
-      }
-      onRefreshSession?.();
-      onNotify(
-        `Switched preview plan to ${tier}`,
-        'Limits updated for evaluation (no real charges applied).',
-        'success'
-      );
-    } finally {
-      setSwitchingPlan(null);
     }
   };
 
@@ -370,7 +221,9 @@ export function SettingsPage({
     ? Math.max(0, Math.min(monthlyLimit, applicationLimits.monthlyUserRemaining))
     : 0;
   const monthlyUsed = hasValidAllowance ? Math.max(0, monthlyLimit - monthlyRemaining) : 0;
-  const monthlyUsedPct = hasValidAllowance ? Math.min(100, Math.round((monthlyUsed / monthlyLimit) * 100)) : 0;
+  const monthlyUsedPct = hasValidAllowance
+    ? Math.min(100, Math.round((monthlyUsed / monthlyLimit) * 100))
+    : 0;
   const monthlyResetLabel = hasValidAllowance
     ? formatResetDate(applicationLimits.monthlyResetAt)
     : null;
@@ -408,7 +261,10 @@ export function SettingsPage({
 
       {/* Mobile category selector */}
       <div className="lg:hidden">
-        <label htmlFor="p1-settings-mobile-nav" className="block text-[13px] font-medium text-[#A9B1C0] mb-1.5">
+        <label
+          htmlFor="p1-settings-mobile-nav"
+          className="block text-[13px] font-medium text-[#A9B1C0] mb-1.5"
+        >
           Settings section
         </label>
         <select
@@ -554,9 +410,7 @@ export function SettingsPage({
                           Not available yet.
                         </p>
                       </div>
-                      <span className="text-[13px] text-[#8690A2] whitespace-nowrap">
-                        Planned
-                      </span>
+                      <span className="text-[13px] text-[#8690A2] whitespace-nowrap">Planned</span>
                     </div>
                   </div>
                 </section>
@@ -588,8 +442,8 @@ export function SettingsPage({
             </>
           )}
 
-          {/* 2. PROMPT PREFERENCES */}
-          {activeTab === 'prompts' && (
+          {/* 2. PREFERENCES */}
+          {activeTab === 'preferences' && (
             <>
               <section className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 sm:p-6 space-y-5">
                 <div className="pb-4 border-b border-[#2E3440]">
@@ -1054,210 +908,52 @@ export function SettingsPage({
                 <section className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 sm:p-6 space-y-5 flex flex-col">
                   <div className="pb-4 border-b border-[#2E3440]">
                     <h2 className="text-[19px] font-semibold text-[#E8ECF3]">
-                      Personal budget note
+                      Current plan &amp; upgrades
                     </h2>
                     <p className="text-[14px] text-[#A9B1C0] mt-1">
-                      Optional monthly reference for your own API usage tracking.
+                      Account tier status and billing availability.
                     </p>
                   </div>
 
-                  <div className="max-w-xs space-y-2 flex-1">
-                    <label
-                      htmlFor="p1-ws-budget"
-                      className="block text-[14px] font-medium text-[#E8ECF3]"
-                    >
-                      Monthly reference cap (INR)
-                    </label>
-                    <input
-                      id="p1-ws-budget"
-                      type="number"
-                      min={500}
-                      step={500}
-                      value={budgetVal}
-                      onChange={(e) => setBudgetVal(e.target.value)}
-                      className="w-full rounded-lg border border-[#353B46] bg-[#101217] px-3.5 py-2.5 text-[15px] tabular-nums text-[#E8ECF3] focus:border-[#5687ED] focus:outline-none"
-                    />
-                    <p className="text-[13px] text-[#8690A2]">
-                      Minimum ₹500. Automated billing alerts are not enabled.
-                    </p>
-                  </div>
+                  <div className="space-y-4 flex-1 text-[14px]">
+                    <div className="flex items-center justify-between gap-3 py-1.5 border-b border-[#2E3440]">
+                      <span className="text-[#A9B1C0]">Active tier</span>
+                      <span className="font-medium capitalize text-[#E8ECF3]">
+                        {isAuthenticated && subscription
+                          ? `${subscription.planTier} preview`
+                          : 'Free preview'}
+                      </span>
+                    </div>
 
-                  <div className="flex justify-end pt-2">
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => void handleSave()}
-                      className="inline-flex items-center gap-2 h-10 px-4 rounded-lg bg-[#3B6CD4] hover:bg-[#4778DF] disabled:opacity-50 text-[14px] font-medium text-white transition-colors"
-                    >
-                      {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-                      <span>Save budget</span>
-                    </button>
-                  </div>
-                </section>
-              </div>
+                    {isAuthenticated && subscription && (
+                      <>
+                        <div className="flex items-center justify-between gap-3 py-1.5 border-b border-[#2E3440]">
+                          <span className="text-[#A9B1C0]">Policy checks included</span>
+                          <span className="tabular-nums text-[#E8ECF3]">
+                            {subscription.monthlyAssessmentLimit.toLocaleString()} / month
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-3 py-1.5 border-b border-[#2E3440]">
+                          <span className="text-[#A9B1C0]">Workspace projects</span>
+                          <span className="tabular-nums text-[#E8ECF3]">
+                            Up to {subscription.maxProjects}
+                          </span>
+                        </div>
+                      </>
+                    )}
 
-              {isAuthenticated && subscription && (
-                <section className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 sm:p-6 space-y-5">
-                  <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#2E3440]">
-                    <div>
-                      <h3 className="text-[18px] font-semibold text-[#E8ECF3]">
-                        Preview plans (no real billing)
-                      </h3>
-                      <p className="text-[14px] text-[#A9B1C0] mt-0.5">
-                        Proposed tiers for evaluation only. No payment details are collected and no
-                        charges apply.
+                    <div className="flex items-start gap-2.5 rounded-lg bg-[#171A21] p-3.5 text-[13.5px] text-[#A9B1C0] leading-relaxed">
+                      <Info
+                        className="h-4 w-4 text-[#5687ED] shrink-0 mt-0.5"
+                        aria-hidden="true"
+                      />
+                      <p>
+                        Paid plans and self-serve upgrades are not available during the current
+                        preview. No payment details are collected and no charges apply.
                       </p>
                     </div>
-                    <span className="text-[13px] text-[#8690A2]">Current: {subscription.planTier}</span>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-stretch">
-                    {PREVIEW_PLANS.map((plan) => {
-                      const active = subscription.planTier === plan.id;
-                      return (
-                        <div
-                          key={plan.id}
-                          className={`rounded-xl border p-4 flex flex-col justify-between gap-4 ${
-                            active
-                              ? 'border-[#5687ED] bg-[#282D38]'
-                              : 'border-[#353B46] bg-[#171A21]'
-                          }`}
-                        >
-                          <div>
-                            <h4 className="text-[16px] font-semibold text-[#E8ECF3]">{plan.name}</h4>
-                            <p className="text-[22px] font-semibold tabular-nums text-[#E8ECF3] mt-1">
-                              {formatINR(plan.price)}
-                              <span className="text-[13px] font-normal text-[#8690A2]">
-                                /mo preview
-                              </span>
-                            </p>
-                            <ul className="text-[13.5px] text-[#A9B1C0] mt-3 space-y-1.5 tabular-nums">
-                              <li>{plan.assessments.toLocaleString()} policy checks / month</li>
-                              <li>{plan.usageRows.toLocaleString()} usage records / month</li>
-                              <li>Up to {plan.projects} projects</li>
-                            </ul>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={active || switchingPlan !== null}
-                            onClick={() => void handleSwitchPlan(plan.id)}
-                            className="w-full h-9 rounded-lg border border-[#353B46] text-[13.5px] font-medium text-[#E8ECF3] hover:bg-[#2E3442] disabled:opacity-50 transition-colors"
-                          >
-                            {active
-                              ? 'Current preview'
-                              : switchingPlan === plan.id
-                                ? 'Switching...'
-                                : `Preview ${plan.name}`}
-                          </button>
-                        </div>
-                      );
-                    })}
                   </div>
                 </section>
-              )}
-            </div>
-          )}
-
-          {/* 5. ADVANCED */}
-          {activeTab === 'advanced' && (
-            <div className="space-y-5">
-              {/* Policy Intelligence */}
-              <section className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 sm:p-6 space-y-4">
-                <div className="pb-3 border-b border-[#2E3440]">
-                  <h2 className="text-[19px] font-semibold text-[#E8ECF3]">Policy Intelligence</h2>
-                  <p className="text-[14px] text-[#A9B1C0] mt-1">
-                    Review prompts for privacy, compliance, and safety considerations.
-                  </p>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {POLICY_LINKS.map((tool) => {
-                    const Icon = tool.icon;
-                    return (
-                      <button
-                        key={tool.id}
-                        type="button"
-                        onClick={() => onNavigate?.(tool.id)}
-                        className="text-left rounded-xl border border-[#353B46] bg-[#171A21] hover:bg-[#252A35] hover:border-[#474F5E] p-4 flex items-start justify-between gap-3 transition-colors group"
-                      >
-                        <div className="flex items-start gap-3 min-w-0">
-                          <Icon
-                            className="h-4 w-4 text-[#5687ED] shrink-0 mt-1"
-                            aria-hidden="true"
-                          />
-                          <div className="min-w-0">
-                            <p className="text-[15px] font-semibold text-[#E8ECF3]">{tool.label}</p>
-                            <p className="text-[13.5px] text-[#A9B1C0] mt-0.5 leading-snug">
-                              {tool.description}
-                            </p>
-                          </div>
-                        </div>
-                        <ArrowRight
-                          className="h-4 w-4 text-[#8690A2] group-hover:text-[#E8ECF3] shrink-0 mt-1 transition-colors"
-                          aria-hidden="true"
-                        />
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-
-              {/* Advanced prompt tools */}
-              <section className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 sm:p-6 space-y-4">
-                <div className="pb-3 border-b border-[#2E3440]">
-                  <h2 className="text-[19px] font-semibold text-[#E8ECF3]">
-                    Advanced prompt tools
-                  </h2>
-                  <p className="text-[14px] text-[#A9B1C0] mt-1">
-                    Optional workspaces kept out of the main navigation for a simpler daily flow.
-                  </p>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {ADVANCED_PROMPT_TOOLS.map((tool) => {
-                    const Icon = tool.icon;
-                    return (
-                      <button
-                        key={tool.id}
-                        type="button"
-                        onClick={() => onNavigate?.(tool.id)}
-                        className="text-left rounded-xl border border-[#353B46] bg-[#171A21] hover:bg-[#252A35] hover:border-[#474F5E] p-4 flex items-start justify-between gap-3 transition-colors group"
-                      >
-                        <div className="flex items-start gap-2.5 min-w-0">
-                          <Icon
-                            className="h-4 w-4 text-[#5687ED] shrink-0 mt-1"
-                            aria-hidden="true"
-                          />
-                          <div className="min-w-0">
-                            <p className="text-[14.5px] font-semibold text-[#E8ECF3]">
-                              {tool.label}
-                            </p>
-                            <p className="text-[13px] text-[#A9B1C0] mt-0.5 leading-snug">
-                              {tool.description}
-                            </p>
-                          </div>
-                        </div>
-                        <ArrowRight
-                          className="h-4 w-4 text-[#8690A2] group-hover:text-[#E8ECF3] shrink-0 mt-1 transition-colors"
-                          aria-hidden="true"
-                        />
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-
-              {/* Optional customer-facing integrations (BYOK — compact when disabled) */}
-              <ConnectedProvidersSection
-                isAuthenticated={isAuthenticated}
-                onOpenAuth={onOpenAuth}
-                onNotify={onNotify}
-              />
-
-              <div className="flex items-start gap-2.5 px-1 text-[13px] text-[#8690A2] leading-relaxed">
-                <Info className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
-                <span>
-                  Internal provider diagnostics, infrastructure status, and business planning tools
-                  are restricted to verified administrators in the Admin Console.
-                </span>
               </div>
             </div>
           )}

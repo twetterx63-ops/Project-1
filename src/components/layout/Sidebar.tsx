@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { PageId } from '../../types';
+import { getNavigationEntry } from '../../config/navigation';
 import { Logo } from '../ui/Logo';
 import { getShortcutHint } from '../../utils/platform';
 import { AuthViewStatus, FEATURE_STATUS_MAP } from '../ui/FeatureStatus';
@@ -40,20 +41,6 @@ const PRIMARY_NAV: NavItem[] = [
   { id: 'usage', label: 'AI Intelligence', icon: BarChart3 },
 ];
 
-const ADVANCED_TOOL_PAGES: PageId[] = [
-  'prompt-intelligence',
-  'policy',
-  'library',
-  'agents',
-  'logs',
-  'integrations',
-  'reports',
-  'knowledge',
-  'analytics',
-  'explain',
-  'business',
-];
-
 export function Sidebar({
   activePage,
   onSelectPage,
@@ -67,7 +54,7 @@ export function Sidebar({
   authStatus,
   isAdmin = false,
 }: SidebarProps) {
-  const isAdvancedToolActive = ADVANCED_TOOL_PAGES.includes(activePage);
+  const isAdminPageActive = getNavigationEntry(activePage)?.audience === 'admin';
 
   const handleSelect = (id: PageId) => {
     onSelectPage(id);
@@ -193,12 +180,12 @@ export function Sidebar({
         </div>
       </nav>
 
-      {/* Bottom Settings entry (includes Advanced Tools) + Admin Console (verified admins only) */}
+      {/* Bottom Settings entry + Admin Console (verified admins only) */}
       <div className="border-t border-[#282D37] px-3 py-2.5 space-y-1.5 shrink-0">
         {authStatus === 'authenticated' && isAdmin && (
-          renderItem({ id: 'admin', label: 'Admin Console', icon: ShieldCheck })
+          renderItem({ id: 'admin', label: 'Admin Console', icon: ShieldCheck }, isAdminPageActive)
         )}
-        {renderItem({ id: 'settings', label: 'Settings', icon: Settings }, isAdvancedToolActive)}
+        {renderItem({ id: 'settings', label: 'Settings', icon: Settings })}
         <div className="px-3 pt-0.5 flex items-center justify-between text-[11.5px] text-[#8690A2]">
           <span>Your Intelligence Layer</span>
           <span>

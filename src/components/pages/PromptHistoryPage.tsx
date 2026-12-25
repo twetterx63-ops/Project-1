@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   Copy,
+  Download,
   History,
   Info,
   LogIn,
@@ -14,7 +15,7 @@ import {
 } from 'lucide-react';
 import { PageId, ProviderId } from '../../types';
 import { authFetch } from '../../lib/firebase';
-import { formatINR, providerDisplayName } from '../../utils/format';
+import { downloadCSV, formatINR, providerDisplayName } from '../../utils/format';
 import { AuthViewStatus } from '../ui/FeatureStatus';
 import { EmptyState, ErrorBanner, SkeletonBlock } from '../ui/StateViews';
 
@@ -231,6 +232,34 @@ export function PromptHistoryPage({
     }
   };
 
+  const handleExportHistoryCsv = () => {
+    if (filtered.length === 0) return;
+    downloadCSV(
+      'project1-prompt-history.csv',
+      [
+        'Date',
+        'Storage',
+        'Action',
+        'Style',
+        'Target Provider',
+        'Original Prompt',
+        'Improved Prompt',
+        'Explanation',
+      ],
+      filtered.map((item) => [
+        item.createdAt,
+        item.promptStored ? 'Full content' : 'Metadata only',
+        item.actionType,
+        item.style,
+        providerLabel(item.targetProvider),
+        item.promptStored ? item.originalPrompt : item.promptPreview,
+        item.promptStored ? item.improvedPrompt : '',
+        item.explanation,
+      ])
+    );
+    onNotify('History exported', `Exported ${filtered.length} prompt entry(s).`, 'success');
+  };
+
   return (
     <div className="w-full max-w-[1400px] mx-auto space-y-6 py-2">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -243,7 +272,17 @@ export function PromptHistoryPage({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {isLive && filtered.length > 0 && (
+            <button
+              type="button"
+              onClick={handleExportHistoryCsv}
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg border border-[#353B46] bg-[#20242D] hover:bg-[#282D38] text-[13px] font-medium text-[#E8ECF3] whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Export CSV</span>
+            </button>
+          )}
           {isLive && (
             <button
               type="button"
@@ -260,7 +299,7 @@ export function PromptHistoryPage({
           )}
           <button
             type="button"
-            onClick={() => onNavigate('prompt-intelligence')}
+            onClick={() => onNavigate('overview')}
             className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-[#3B6CD4] hover:bg-[#4778DF] text-[13px] font-medium text-white whitespace-nowrap"
           >
             <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -380,11 +419,11 @@ export function PromptHistoryPage({
                   items.length === 0 ? (
                     <button
                       type="button"
-                      onClick={() => onNavigate('prompt-intelligence')}
+                      onClick={() => onNavigate('overview')}
                       className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-[#3B6CD4] hover:bg-[#4778DF] text-[13px] font-medium text-white"
                     >
                       <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Open Prompt Intelligence</span>
+                      <span>Improve a prompt</span>
                     </button>
                   ) : undefined
                 }

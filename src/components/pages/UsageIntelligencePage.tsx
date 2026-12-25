@@ -38,6 +38,7 @@ import {
   type ParsedUsageRow,
 } from '../../utils/usageCsv';
 import { authFetch } from '../../lib/firebase';
+import type { MultiProviderStatusPayload } from '../../utils/providerStatus';
 import { ProviderMark } from '../ui/ProviderMark';
 import { EmptyState, SkeletonBlock } from '../ui/StateViews';
 
@@ -45,6 +46,8 @@ interface UsageIntelligencePageProps {
   workspace: Workspace;
   monthlyBudget: number;
   onChangeBudget: (amount: number) => void;
+  applicationLimits?: MultiProviderStatusPayload['applicationLimits'] | null;
+  authorizedProviders?: ('cloudflare' | 'groq')[];
   isAuthenticated?: boolean;
   onOpenAuth?: () => void;
   onRefreshSession?: () => void;
@@ -56,7 +59,7 @@ interface UsageIntelligencePageProps {
 }
 
 type DateWindow = '7d' | '30d' | '90d' | 'all';
-type AnyFilterProvider = 'all' | ProviderId | 'groq';
+type AnyFilterProvider = 'all' | ProviderId | 'cloudflare' | 'groq';
 
 interface ServerUsageRecord {
   id: number;
@@ -110,6 +113,7 @@ function isWithinDateWindow(dateStr: string, window: DateWindow): boolean {
 }
 
 function anyProviderName(id: string): string {
+  if (id === 'cloudflare') return 'Cloudflare Workers AI';
   if (id === 'groq') return 'Groq';
   if (id === 'ollama') return 'Local Ollama';
   if (id === 'openai' || id === 'anthropic' || id === 'gemini') return providerDisplayName(id);
@@ -119,6 +123,8 @@ function anyProviderName(id: string): string {
 export function UsageIntelligencePage({
   monthlyBudget,
   onChangeBudget,
+  applicationLimits = null,
+  authorizedProviders = [],
   isAuthenticated = false,
   onOpenAuth,
   onRefreshSession,
@@ -413,25 +419,35 @@ export function UsageIntelligencePage({
   const hasApiRecords = filteredApiRecords.length > 0;
   const hasPromptHistory = filteredPromptHistory.length > 0;
 
-  const actualSpendInr = filteredApiRecords
-    .filter((r) => r.costBasis === 'actual')
-    .reduce((s, r) => s + r.recordedCostInr, 0);
-  const estimatedSpendInr = filteredApiRecords
-    .filter((r) => r.costBasis === 'estimated')
-    .reduce((s, r) => s + r.recordedCostInr, 0);
-  const totalSpendInr = actualSpendInr + estimatedSpendInr;
-
-  const apiInputTokens = filteredApiRecords.reduce((s, r) => s + r.inputTokens, 0);
-  const apiOutputTokens = filteredApiRecords.reduce((s, r) => s + r.outputTokens, 0);
-  const reportedPromptTokens = filteredPromptHistory.reduce(
-    (s, r) => s + (r.inputTokens ?? 0) + (r.outputTokens ?? 0),
-    0
-  );
-  const hasReportedPromptTokens = filteredPromptHistory.some(
-    (r) => r.inputTokens !== null || r.outputTokens !== null
-  );
+  const totalSpendInr = filteredApiRecords.reduce((s, r) => s + r.recordedCostInr, 0);
 
   const { utilisationPct } = evaluateBudgetThresholds(totalSpendInr, monthlyBudget);
+
+  const hasValidAllowance =
+    isAuthenticated &&
+    applicationLimits !== null &&
+    typeof applicationLimits.monthlyUserLimit === 'number' &&
+    applicationLimits.monthlyUserLimit > 0 &&
+    typeof applicationLimits.monthlyUserRemaining === 'number' &&
+    Number.isFinite(applicationLimits.monthlyUserRemaining);
+
+  const allowanceLimit = hasValidAllowance ? applicationLimits.monthlyUserLimit : 0;
+  const allowanceRemaining = hasValidAllowance
+    ? Math.max(0, Math.min(allowanceLimit, applicationLimits.monthlyUserRemaining))
+    : 0;
+  const allowanceResetLabel = (() => {
+    if (!hasValidAllowance || !applicationLimits.monthlyResetAt) return null;
+    const d = new Date(applicationLimits.monthlyResetAt);
+    if (Number.isNaN(d.getTime())) return null;
+    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  })();
+
+  const showCloudflareFilter =
+    authorizedProviders.includes('cloudflare') ||
+    promptHistory.some((p) => p.refinementProvider === 'cloudflare');
+  const showGroqFilter =
+    authorizedProviders.includes('groq') ||
+    promptHistory.some((p) => p.refinementProvider === 'groq');
 
   // Unified real model activity (combines recorded API ledger + prompt refinements including Groq)
   const modelActivity = useMemo(() => {
@@ -551,7 +567,8 @@ export function UsageIntelligencePage({
             AI Intelligence
           </h1>
           <p className="text-[15px] text-[#A9B1C0] mt-1 max-w-2xl">
-            Understand your prompt improvements, recorded model activity, and optional API usage.
+            Review your prompt improvements, activity trends, efficiency insights, and remaining
+            monthly allowance.
           </p>
         </div>
 
@@ -581,7 +598,7 @@ export function UsageIntelligencePage({
             ))}
           </div>
 
-          {/* Provider filter including Groq */}
+          {/* Provider filter */}
           <select
             value={providerFilter}
             onChange={(e) => setProviderFilter(e.target.value as AnyFilterProvider)}
@@ -589,7 +606,8 @@ export function UsageIntelligencePage({
             className="h-9 rounded-lg border border-[#353B46] bg-[#20242D] px-3 text-[13px] text-[#E8ECF3] focus:border-[#5687ED] focus:outline-none"
           >
             <option value="all">All providers</option>
-            <option value="groq">Groq</option>
+            {showCloudflareFilter && <option value="cloudflare">Cloudflare Workers AI</option>}
+            {showGroqFilter && <option value="groq">Groq</option>}
             <option value="openai">OpenAI</option>
             <option value="anthropic">Anthropic</option>
             <option value="gemini">Gemini</option>
@@ -642,50 +660,48 @@ export function UsageIntelligencePage({
           </div>
 
           <div className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 space-y-1.5">
-            <p className="text-[13px] text-[#A9B1C0]">AI activity entries</p>
+            <p className="text-[13px] text-[#A9B1C0]">Prompt activity</p>
             <p className="text-[24px] font-semibold tabular-nums text-[#E8ECF3]">
               {!isAuthenticated
                 ? 'Unavailable'
                 : hasApiRecords || hasPromptHistory
-                  ? formatNumber(filteredApiRecords.length + filteredPromptHistory.length)
+                  ? formatNumber(filteredPromptHistory.length + filteredApiRecords.length)
                   : 'No records'}
             </p>
-            <p className="text-[12px] text-[#8690A2]">Refinements + ledger entries</p>
+            <p className="text-[12px] text-[#8690A2]">Recorded in selected period</p>
           </div>
 
           <div className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 space-y-1.5">
-            <p className="text-[13px] text-[#A9B1C0]">Available token usage</p>
+            <p className="text-[13px] text-[#A9B1C0]">Efficiency insights</p>
             <p className="text-[24px] font-semibold tabular-nums text-[#E8ECF3]">
               {!isAuthenticated
                 ? 'Unavailable'
-                : hasApiRecords || hasReportedPromptTokens
-                  ? formatCompactTokens(apiInputTokens + apiOutputTokens + reportedPromptTokens)
+                : insights.length > 0
+                  ? `${insights.length}`
+                  : 'Early data'}
+            </p>
+            <p className="text-[12px] text-[#8690A2]">
+              {insights.length > 0
+                ? 'Verified from your saved activity'
+                : 'No savings claims are fabricated'}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 space-y-1.5">
+            <p className="text-[13px] text-[#A9B1C0]">Remaining allowance</p>
+            <p className="text-[24px] font-semibold tabular-nums text-[#E8ECF3]">
+              {!isAuthenticated
+                ? 'Unavailable'
+                : hasValidAllowance
+                  ? `${allowanceRemaining} / ${allowanceLimit}`
                   : 'Unavailable'}
             </p>
             <p className="text-[12px] text-[#8690A2]">
-              {hasApiRecords && hasReportedPromptTokens
-                ? 'Reported + recorded tokens'
-                : hasReportedPromptTokens
-                  ? 'Provider-reported (refinements)'
-                  : hasApiRecords
-                    ? 'Manual / CSV recorded'
-                    : 'No token data recorded'}
-            </p>
-          </div>
-
-          <div className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 space-y-1.5">
-            <p className="text-[13px] text-[#A9B1C0]">Recorded API expenditure</p>
-            <p className="text-[24px] font-semibold tabular-nums text-[#E8ECF3]">
-              {!isAuthenticated
-                ? 'Unavailable'
-                : hasApiRecords
-                  ? formatINR(totalSpendInr)
-                  : 'No records'}
-            </p>
-            <p className="text-[12px] text-[#8690A2]">
-              {hasApiRecords
-                ? `${formatINR(actualSpendInr)} actual · ${formatINR(estimatedSpendInr)} est.`
-                : 'Optional manual / CSV entries'}
+              {hasValidAllowance
+                ? allowanceResetLabel
+                  ? `Resets ${allowanceResetLabel}`
+                  : 'Monthly AI refinement allowance'
+                : 'Local refinements stay available'}
             </p>
           </div>
         </section>
@@ -780,10 +796,12 @@ export function UsageIntelligencePage({
           className="w-full px-5 py-4 flex items-center justify-between gap-4 text-left hover:bg-[#282D38]/60 transition-colors"
         >
           <div>
-            <h2 className="text-[18px] font-semibold text-[#E8ECF3]">Advanced API Usage</h2>
+            <h2 className="text-[18px] font-semibold text-[#E8ECF3]">
+              Optional personal API tracking
+            </h2>
             <p className="text-[13px] text-[#8690A2] mt-0.5">
-              Optional tools for manual API records, CSV import/export, reference pricing, budgets,
-              and expenditure charts.
+              Optional tools for users tracking their own external API invoices, CSV imports,
+              reference pricing, and budgets.
             </p>
           </div>
           <ChevronDown

@@ -759,7 +759,7 @@ export function HomePage({
               role="switch"
               aria-checked={policyCheckEnabled}
               onClick={() => setPolicyCheckEnabled((v) => !v)}
-              title="Optional deterministic safety & policy check (runs locally in your browser in Local only mode)"
+              title="Optional safety & policy check (runs locally in your browser in Local only mode)"
               className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[12.5px] font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5687ED] ${
                 policyCheckEnabled
                   ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35'
@@ -775,7 +775,7 @@ export function HomePage({
               onClick={() => setPreferencesOpen((v) => !v)}
               aria-expanded={preferencesOpen}
               aria-label="Preferences"
-              title="Optional preferences (Processing mode, Destination AI, Strategy, Style)"
+              title="Optional prompt preferences"
               className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[12.5px] font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5687ED] ${
                 preferencesOpen
                   ? 'bg-[#2E3442] text-[#5687ED]'

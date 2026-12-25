@@ -20,6 +20,7 @@ import {
   type MultiProviderStatusPayload,
 } from '../../utils/providerStatus';
 import { getShortcutHint } from '../../utils/platform';
+import { PAGE_LABEL_MAP } from '../../config/navigation';
 import { AuthViewStatus } from '../ui/FeatureStatus';
 
 export interface TopBarProjectOption {
@@ -27,27 +28,6 @@ export interface TopBarProjectOption {
   name: string;
   description: string;
 }
-
-const PAGE_LABELS: Record<PageId, string> = {
-  overview: 'Chat',
-  'prompt-intelligence': 'Prompt Intelligence',
-  'prompt-history': 'Prompt History',
-  'important-prompts': 'Important Prompts',
-  knowledge: 'Knowledge Files',
-  projects: 'Projects',
-  usage: 'AI Intelligence',
-  policy: 'Policy Intelligence',
-  settings: 'Settings',
-  admin: 'Admin Console',
-  analytics: 'Analytics Overview',
-  library: 'Policy Library',
-  agents: 'Agent Governance',
-  logs: 'Activity Logs',
-  integrations: 'Integrations',
-  reports: 'Reports',
-  explain: 'About Project 1',
-  business: 'Business Model',
-};
 
 interface TopBarProps {
   activePage: PageId;
@@ -436,7 +416,7 @@ export function TopBar({
                 /
               </span>
               <span className="hidden md:inline text-[13px] font-medium text-[#A9B1C0] truncate whitespace-nowrap">
-                {PAGE_LABELS[activePage]}
+                {PAGE_LABEL_MAP[activePage]}
               </span>
             </>
           )}

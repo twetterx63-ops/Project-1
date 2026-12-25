@@ -287,6 +287,12 @@ const planSchema = z.object({
 
 app.patch('/api/subscription', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
   try {
+    if (!isVerifiedAdminUser(req.user)) {
+      res.status(403).json({
+        error: 'Verified administrator access is required to modify plan entitlements.',
+      });
+      return;
+    }
     const parsed = planSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid plan selection.' });
@@ -2177,6 +2183,12 @@ const discoverSchema = z.object({
 
 app.post('/api/managed-ai/discover-models', aiLimiter, requireAuth, async (req: AuthRequest, res, next) => {
   try {
+    if (!isVerifiedAdminUser(req.user)) {
+      res.status(403).json({
+        error: 'Verified administrator access is required to run model discovery.',
+      });
+      return;
+    }
     const parsed = discoverSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid model discovery provider.' });

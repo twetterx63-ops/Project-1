@@ -55,6 +55,7 @@ import { IntegrationsPage } from './components/pages/IntegrationsPage';
 import { ReportsPage } from './components/pages/ReportsPage';
 import { SettingsPage } from './components/pages/SettingsPage';
 import { AdminConsolePage } from './components/pages/AdminConsolePage';
+import { getSearchablePages, isPageAllowedForRole } from './config/navigation';
 import { ExplainPolicyGuardPage } from './components/pages/ExplainPolicyGuardPage';
 import { BusinessModelPage } from './components/pages/BusinessModelPage';
 
@@ -87,27 +88,6 @@ interface SessionContext {
   };
   isAdmin?: boolean;
 }
-
-const QUICK_PAGES: { id: PageId; label: string; description: string }[] = [
-  { id: 'overview', label: 'Chat', description: 'Project 1 workspace for prompt improvement and local checks' },
-  { id: 'projects', label: 'Projects', description: 'Organise your work in personal projects' },
-  { id: 'prompt-history', label: 'Prompt History', description: 'Personal library of saved prompt refinements' },
-  { id: 'usage', label: 'AI Intelligence', description: 'Prompt activity, model usage, and optional API records' },
-  { id: 'policy', label: 'Policy Intelligence', description: 'Deterministic risk checks and consent-gated review' },
-  { id: 'settings', label: 'Settings', description: 'Account, prompt preferences, privacy, plan & usage, and tools' },
-  { id: 'admin', label: 'Admin Console', description: 'Administrator-only routing, quotas, quality, and account metrics' },
-  { id: 'prompt-intelligence', label: 'Prompt Intelligence', description: 'Full prompt refinement studio and offline Manual Builder' },
-  { id: 'knowledge', label: 'Knowledge Files', description: 'Document storage (not yet available)' },
-  { id: 'important-prompts', label: 'Important Prompts', description: 'Pinned prompts (not yet available)' },
-  { id: 'analytics', label: 'Analytics Overview', description: 'Workspace summary and checklist' },
-  { id: 'library', label: 'Policy Library', description: 'Official provider policy portals' },
-  { id: 'agents', label: 'Agent Governance', description: 'Workspace rules and simulated approval queue' },
-  { id: 'logs', label: 'Activity Logs', description: 'Workspace activity history and CSV export' },
-  { id: 'integrations', label: 'Integrations', description: 'Simulated provider connections' },
-  { id: 'reports', label: 'Reports', description: 'Downloadable workspace CSV reports' },
-  { id: 'explain', label: 'About Project 1', description: 'Interactive product guide (Tamil & English)' },
-  { id: 'business', label: 'Business Model', description: 'Proposed plans and revenue calculator' },
-];
 
 export default function App() {
   const [activePage, setActivePage] = useState<PageId>('overview');
@@ -596,26 +576,27 @@ export default function App() {
   }, []);
 
   const isVerifiedAdmin = isAuthenticated && Boolean(session?.isAdmin);
+  const canViewActivePage = isPageAllowedForRole(activePage, isVerifiedAdmin);
 
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const matchedPages = QUICK_PAGES.filter(
+    const matchedPages = getSearchablePages(isVerifiedAdmin).filter(
       (p) =>
-        ((p.id !== 'admin' && p.id !== 'business') || isVerifiedAdmin) &&
-        (!q ||
-          p.label.toLowerCase().includes(q) ||
-          p.description.toLowerCase().includes(q))
+        !q ||
+        p.label.toLowerCase().includes(q) ||
+        p.description.toLowerCase().includes(q)
     );
-    const matchedLogs = q
-      ? activityLogs
-          .filter(
-            (l) =>
-              l.activity.toLowerCase().includes(q) ||
-              l.user.toLowerCase().includes(q) ||
-              l.project.toLowerCase().includes(q)
-          )
-          .slice(0, 4)
-      : [];
+    const matchedLogs =
+      q && isVerifiedAdmin
+        ? activityLogs
+            .filter(
+              (l) =>
+                l.activity.toLowerCase().includes(q) ||
+                l.user.toLowerCase().includes(q) ||
+                l.project.toLowerCase().includes(q)
+            )
+            .slice(0, 4)
+        : [];
     return { matchedPages, matchedLogs };
   }, [searchQuery, activityLogs, isVerifiedAdmin]);
 
@@ -673,242 +654,251 @@ export default function App() {
         />
 
         <main className="flex-1 w-full min-w-0 px-4 sm:px-5 lg:px-8 py-4 sm:py-6">
-          {activePage === 'overview' && (
-            <HomePage
-              authStatus={authStatus}
-              authError={authError}
-              isAuthenticated={isAuthenticated}
-              activeProject={projectsList.find((p) => p.id === activeProjectId) ?? null}
-              managedAi={managedAiSummary}
-              defaultTargetAi={defaultTargetAi}
-              processingPreference={processingPreference}
-              onChangeProcessingPreference={handleSetProcessingPreference}
-              consentGrant={consentGrant}
-              currentConsentScope={currentConsentScope}
-              onGrantConsent={handleGrantConsent}
-              onRevokeConsent={handleRevokeConsent}
-              chatResetKey={chatResetKey}
-              onRefreshWorkspaceData={() => void refreshProviderStatus(true)}
-              onOpenAuth={() => setAuthModalOpen(true)}
-              onRetryAuth={() => void refreshSession()}
-              onNavigate={handleSelectPage}
-              onLaunchPromptIntelligence={(prompt, action) => {
-                if (prompt) {
-                  setPromptIntelPrefill({ prompt, action });
-                }
-                handleSelectPage('prompt-intelligence');
-              }}
-              onSendToPolicyIntelligence={(prompt, provider) => {
-                setStudioPrefill({ prompt, provider });
-                handleSelectPage('policy');
-              }}
-              onNotify={pushToast}
-            />
-          )}
+          {!canViewActivePage ? (
+            <div className="max-w-xl mx-auto mt-12 rounded-xl border border-red-500/40 bg-red-950/20 p-6 text-center space-y-3">
+              <h1 className="text-[18px] font-semibold text-red-200">Access restricted</h1>
+              <p className="text-[14px] text-red-100/90">
+                Verified administrator access is required to view this section.
+              </p>
+              <button
+                type="button"
+                onClick={() => handleSelectPage('overview')}
+                className="inline-flex items-center justify-center h-9 px-4 rounded-lg border border-[#353B46] bg-[#171A21] hover:bg-[#282D38] text-[13.5px] font-medium text-[#E8ECF3]"
+              >
+                Back to workspace
+              </button>
+            </div>
+          ) : (
+            <>
+              {activePage === 'overview' && (
+                <HomePage
+                  authStatus={authStatus}
+                  authError={authError}
+                  isAuthenticated={isAuthenticated}
+                  activeProject={projectsList.find((p) => p.id === activeProjectId) ?? null}
+                  managedAi={managedAiSummary}
+                  defaultTargetAi={defaultTargetAi}
+                  processingPreference={processingPreference}
+                  onChangeProcessingPreference={handleSetProcessingPreference}
+                  consentGrant={consentGrant}
+                  currentConsentScope={currentConsentScope}
+                  onGrantConsent={handleGrantConsent}
+                  onRevokeConsent={handleRevokeConsent}
+                  chatResetKey={chatResetKey}
+                  onRefreshWorkspaceData={() => void refreshProviderStatus(true)}
+                  onOpenAuth={() => setAuthModalOpen(true)}
+                  onRetryAuth={() => void refreshSession()}
+                  onNavigate={handleSelectPage}
+                  onLaunchPromptIntelligence={(prompt, action) => {
+                    if (isVerifiedAdmin) {
+                      if (prompt) {
+                        setPromptIntelPrefill({ prompt, action });
+                      }
+                      handleSelectPage('prompt-intelligence');
+                    } else {
+                      handleSelectPage('overview');
+                    }
+                  }}
+                  onSendToPolicyIntelligence={(prompt, provider) => {
+                    setStudioPrefill({ prompt, provider });
+                    handleSelectPage('policy');
+                  }}
+                  onNotify={pushToast}
+                />
+              )}
 
-          {activePage === 'prompt-intelligence' && (
-            <PersonalAiHubPage
-              authStatus={authStatus}
-              authError={authError}
-              isAuthenticated={isAuthenticated}
-              userName={session?.user.displayName || firebaseUser?.displayName || ''}
-              userEmail={session?.user.email || firebaseUser?.email || ''}
-              initialPrompt={promptIntelPrefill?.prompt}
-              initialAction={promptIntelPrefill?.action}
-              onClearInitialPrompt={() => setPromptIntelPrefill(null)}
-              onOpenAuth={() => setAuthModalOpen(true)}
-              onRetryAuth={() => void refreshSession()}
-              onNavigate={handleSelectPage}
-              onSendToPolicyIntelligence={(prompt, provider) => {
-                setStudioPrefill({ prompt, provider });
-                handleSelectPage('policy');
-              }}
-              onNotify={pushToast}
-            />
-          )}
+              {activePage === 'prompt-intelligence' && (
+                <PersonalAiHubPage
+                  authStatus={authStatus}
+                  authError={authError}
+                  isAuthenticated={isAuthenticated}
+                  userName={session?.user.displayName || firebaseUser?.displayName || ''}
+                  userEmail={session?.user.email || firebaseUser?.email || ''}
+                  initialPrompt={promptIntelPrefill?.prompt}
+                  initialAction={promptIntelPrefill?.action}
+                  onClearInitialPrompt={() => setPromptIntelPrefill(null)}
+                  onOpenAuth={() => setAuthModalOpen(true)}
+                  onRetryAuth={() => void refreshSession()}
+                  onNavigate={handleSelectPage}
+                  onSendToPolicyIntelligence={(prompt, provider) => {
+                    setStudioPrefill({ prompt, provider });
+                    handleSelectPage('policy');
+                  }}
+                  onNotify={pushToast}
+                />
+              )}
 
-          {activePage === 'prompt-history' && (
-            <PromptHistoryPage
-              authStatus={authStatus}
-              isAuthenticated={isAuthenticated}
-              onOpenAuth={() => setAuthModalOpen(true)}
-              onNavigate={handleSelectPage}
-              onOpenInPromptIntelligence={(prompt) => {
-                setPromptIntelPrefill({ prompt, action: 'improve' });
-                handleSelectPage('prompt-intelligence');
-              }}
-              onNotify={pushToast}
-            />
-          )}
+              {activePage === 'prompt-history' && (
+                <PromptHistoryPage
+                  authStatus={authStatus}
+                  isAuthenticated={isAuthenticated}
+                  onOpenAuth={() => setAuthModalOpen(true)}
+                  onNavigate={handleSelectPage}
+                  onOpenInPromptIntelligence={(prompt) => {
+                    if (isVerifiedAdmin) {
+                      setPromptIntelPrefill({ prompt, action: 'improve' });
+                      handleSelectPage('prompt-intelligence');
+                    } else {
+                      handleSelectPage('overview');
+                    }
+                  }}
+                  onNotify={pushToast}
+                />
+              )}
 
-          {activePage === 'important-prompts' && (
-            <ImportantPromptsPage onNavigate={handleSelectPage} />
-          )}
+              {activePage === 'important-prompts' && (
+                <ImportantPromptsPage onNavigate={handleSelectPage} />
+              )}
 
-          {activePage === 'knowledge' && (
-            <KnowledgeFilesPage onNavigate={handleSelectPage} />
-          )}
+              {activePage === 'knowledge' && (
+                <KnowledgeFilesPage onNavigate={handleSelectPage} />
+              )}
 
-          {activePage === 'analytics' && (
-            <OverviewPage
-              dateRange={dateRange}
-              onChangeDateRange={setDateRange}
-              workspace={selectedWorkspace}
-              connectedProvidersCount={connectedProvidersCount}
-              monthlyBudget={monthlyBudget}
-              alerts={RECENT_POLICY_ALERTS}
-              agentActivities={agentActivities}
-              onNavigate={handleSelectPage}
-              authStatus={authStatus}
-              authError={authError}
-              isAuthenticated={isAuthenticated}
-              onOpenAuth={() => setAuthModalOpen(true)}
-              onRetryAuth={() => void refreshSession()}
-            />
-          )}
+              {activePage === 'analytics' && (
+                <OverviewPage
+                  dateRange={dateRange}
+                  onChangeDateRange={setDateRange}
+                  workspace={selectedWorkspace}
+                  connectedProvidersCount={connectedProvidersCount}
+                  monthlyBudget={monthlyBudget}
+                  alerts={RECENT_POLICY_ALERTS}
+                  agentActivities={agentActivities}
+                  onNavigate={handleSelectPage}
+                  authStatus={authStatus}
+                  authError={authError}
+                  isAuthenticated={isAuthenticated}
+                  onOpenAuth={() => setAuthModalOpen(true)}
+                  onRetryAuth={() => void refreshSession()}
+                />
+              )}
 
-          {activePage === 'policy' && (
-            <PolicyIntelligencePage
-              history={policyHistory}
-              onRecordAnalysis={handleRecordAnalysis}
-              onNavigateHome={() => handleSelectPage('overview')}
-              onNavigateLibrary={() => handleSelectPage('library')}
-              isAuthenticated={isAuthenticated}
-              aiConsentDefault={session?.user.aiConsentDefault ?? false}
-              assessmentsUsed={session?.subscription.assessmentsUsed}
-              monthlyAssessmentLimit={session?.subscription.monthlyAssessmentLimit}
-              planTier={session?.subscription.planTier}
-              onOpenAuth={() => setAuthModalOpen(true)}
-              onRefreshSession={() => void refreshSession()}
-              prefillPrompt={studioPrefill?.prompt}
-              prefillProvider={studioPrefill?.provider}
-              onClearPrefill={() => setStudioPrefill(null)}
-              onNotify={pushToast}
-            />
-          )}
+              {activePage === 'policy' && (
+                <PolicyIntelligencePage
+                  history={policyHistory}
+                  onRecordAnalysis={handleRecordAnalysis}
+                  onNavigateHome={() => handleSelectPage('overview')}
+                  onNavigateLibrary={() => handleSelectPage('library')}
+                  isAuthenticated={isAuthenticated}
+                  aiConsentDefault={session?.user.aiConsentDefault ?? false}
+                  assessmentsUsed={session?.subscription.assessmentsUsed}
+                  monthlyAssessmentLimit={session?.subscription.monthlyAssessmentLimit}
+                  planTier={session?.subscription.planTier}
+                  onOpenAuth={() => setAuthModalOpen(true)}
+                  onRefreshSession={() => void refreshSession()}
+                  prefillPrompt={studioPrefill?.prompt}
+                  prefillProvider={studioPrefill?.provider}
+                  onClearPrefill={() => setStudioPrefill(null)}
+                  onNotify={pushToast}
+                />
+              )}
 
-          {activePage === 'library' && <PolicyLibraryPage />}
+              {activePage === 'library' && <PolicyLibraryPage />}
 
-          {activePage === 'usage' && (
-            <UsageIntelligencePage
-              workspace={selectedWorkspace}
-              monthlyBudget={monthlyBudget}
-              onChangeBudget={setMonthlyBudget}
-              isAuthenticated={isAuthenticated}
-              onOpenAuth={() => setAuthModalOpen(true)}
-              onRefreshSession={() => void refreshSession()}
-              onNotify={pushToast}
-            />
-          )}
+              {activePage === 'usage' && (
+                <UsageIntelligencePage
+                  workspace={selectedWorkspace}
+                  monthlyBudget={monthlyBudget}
+                  onChangeBudget={setMonthlyBudget}
+                  applicationLimits={managedAiSummary?.multiProvider?.applicationLimits ?? null}
+                  authorizedProviders={resolvedTopBarProvider.authorizedProviders}
+                  isAuthenticated={isAuthenticated}
+                  onOpenAuth={() => setAuthModalOpen(true)}
+                  onRefreshSession={() => void refreshSession()}
+                  onNotify={pushToast}
+                />
+              )}
 
-          {activePage === 'agents' && (
-            <AgentGovernancePage
-              activities={agentActivities}
-              rules={governanceRules}
-              onSimulateDecision={handleSimulateAgentDecision}
-              onToggleRule={handleToggleRule}
-              isAuthenticated={isAuthenticated}
-              onOpenAuth={() => setAuthModalOpen(true)}
-              onNotify={pushToast}
-            />
-          )}
+              {activePage === 'agents' && (
+                <AgentGovernancePage
+                  activities={agentActivities}
+                  rules={governanceRules}
+                  onSimulateDecision={handleSimulateAgentDecision}
+                  onToggleRule={handleToggleRule}
+                  isAuthenticated={isAuthenticated}
+                  onOpenAuth={() => setAuthModalOpen(true)}
+                  onNotify={pushToast}
+                />
+              )}
 
-          {activePage === 'projects' && (
-            <ProjectsPage
-              isAuthenticated={isAuthenticated}
-              maxProjects={session?.subscription.maxProjects ?? 3}
-              onOpenAuth={() => setAuthModalOpen(true)}
-              onNotify={pushToast}
-            />
-          )}
+              {activePage === 'projects' && (
+                <ProjectsPage
+                  isAuthenticated={isAuthenticated}
+                  maxProjects={session?.subscription.maxProjects ?? 3}
+                  onOpenAuth={() => setAuthModalOpen(true)}
+                  onNotify={pushToast}
+                />
+              )}
 
-          {activePage === 'logs' && (
-            <ActivityLogsPage
-              logs={activityLogs}
-              isAuthenticated={isAuthenticated}
-              onOpenAuth={() => setAuthModalOpen(true)}
-              onNotify={pushToast}
-            />
-          )}
+              {activePage === 'logs' && (
+                <ActivityLogsPage
+                  logs={activityLogs}
+                  isAuthenticated={isAuthenticated}
+                  onOpenAuth={() => setAuthModalOpen(true)}
+                  onNotify={pushToast}
+                />
+              )}
 
-          {activePage === 'integrations' && (
-            <IntegrationsPage
-              integrations={integrations}
-              onToggleIntegration={handleToggleIntegration}
-            />
-          )}
+              {activePage === 'integrations' && (
+                <IntegrationsPage
+                  integrations={integrations}
+                  onToggleIntegration={handleToggleIntegration}
+                />
+              )}
 
-          {activePage === 'reports' && (
-            <ReportsPage
-              workspace={selectedWorkspace}
-              agentActivities={agentActivities}
-              policyHistory={policyHistory}
-              isAuthenticated={isAuthenticated}
-              onNotify={pushToast}
-            />
-          )}
+              {activePage === 'reports' && (
+                <ReportsPage
+                  workspace={selectedWorkspace}
+                  agentActivities={agentActivities}
+                  policyHistory={policyHistory}
+                  isAuthenticated={isAuthenticated}
+                  onNotify={pushToast}
+                />
+              )}
 
-          {activePage === 'settings' && (
-            <SettingsPage
-              workspace={selectedWorkspace}
-              monthlyBudget={monthlyBudget}
-              onChangeBudget={setMonthlyBudget}
-              defaultTargetAi={defaultTargetAi}
-              onChangeDefaultTargetAi={handleSetDefaultTargetAi}
-              processingPreference={processingPreference}
-              onChangeProcessingPreference={handleSetProcessingPreference}
-              applicationLimits={managedAiSummary?.multiProvider?.applicationLimits ?? null}
-              onResetDemo={handleResetDemo}
-              isAuthenticated={isAuthenticated}
-              displayName={session?.user.displayName ?? ''}
-              userEmail={session?.user.email || firebaseUser?.email || ''}
-              aiConsentDefault={session?.user.aiConsentDefault ?? false}
-              storePromptContent={session?.user.storePromptContent ?? false}
-              promptRetentionDays={session?.user.promptRetentionDays ?? 30}
-              subscription={session?.subscription ?? null}
-              onOpenAuth={() => setAuthModalOpen(true)}
-              onRefreshSession={() => void refreshSession()}
-              onNavigate={handleSelectPage}
-              onDataDeleted={() => {
-                void refreshSession();
-                handleSelectPage('overview');
-              }}
-              onNotify={pushToast}
-            />
-          )}
+              {activePage === 'settings' && (
+                <SettingsPage
+                  workspace={selectedWorkspace}
+                  defaultTargetAi={defaultTargetAi}
+                  onChangeDefaultTargetAi={handleSetDefaultTargetAi}
+                  processingPreference={processingPreference}
+                  onChangeProcessingPreference={handleSetProcessingPreference}
+                  applicationLimits={managedAiSummary?.multiProvider?.applicationLimits ?? null}
+                  onResetDemo={handleResetDemo}
+                  isAuthenticated={isAuthenticated}
+                  displayName={session?.user.displayName ?? ''}
+                  userEmail={session?.user.email || firebaseUser?.email || ''}
+                  aiConsentDefault={session?.user.aiConsentDefault ?? false}
+                  storePromptContent={session?.user.storePromptContent ?? false}
+                  promptRetentionDays={session?.user.promptRetentionDays ?? 30}
+                  subscription={session?.subscription ?? null}
+                  onOpenAuth={() => setAuthModalOpen(true)}
+                  onRefreshSession={() => void refreshSession()}
+                  onDataDeleted={() => {
+                    void refreshSession();
+                    handleSelectPage('overview');
+                  }}
+                  onNotify={pushToast}
+                />
+              )}
 
-          {activePage === 'admin' && (
-            isVerifiedAdmin ? (
-              <AdminConsolePage
-                isAuthenticated={isAuthenticated}
-                onNavigate={handleSelectPage}
-                onNotify={pushToast}
-              />
-            ) : (
-              <div className="max-w-xl mx-auto mt-12 rounded-xl border border-red-500/40 bg-red-950/20 p-6 text-center space-y-2">
-                <h1 className="text-[18px] font-semibold text-red-200">Access restricted</h1>
-                <p className="text-[14px] text-red-100/90">
-                  Verified administrator access is required to view the Admin Console.
-                </p>
-              </div>
-            )
-          )}
+              {activePage === 'admin' && (
+                <AdminConsolePage
+                  isAuthenticated={isAuthenticated}
+                  subscription={session?.subscription ?? null}
+                  onRefreshSession={() => void refreshSession()}
+                  onNavigate={handleSelectPage}
+                  onNotify={pushToast}
+                />
+              )}
 
-          {activePage === 'explain' && <ExplainPolicyGuardPage />}
+              {activePage === 'explain' && <ExplainPolicyGuardPage />}
 
-          {activePage === 'business' && (
-            isVerifiedAdmin ? (
-              <div className="w-full max-w-[1600px] mx-auto">
-                <BusinessModelPage />
-              </div>
-            ) : (
-              <div className="max-w-xl mx-auto mt-12 rounded-xl border border-red-500/40 bg-red-950/20 p-6 text-center space-y-2">
-                <h1 className="text-[18px] font-semibold text-red-200">Access restricted</h1>
-                <p className="text-[14px] text-red-100/90">
-                  Business model planning tools are available only to verified administrators.
-                </p>
-              </div>
-            )
+              {activePage === 'business' && (
+                <div className="w-full max-w-[1600px] mx-auto">
+                  <BusinessModelPage />
+                </div>
+              )}
+            </>
           )}
         </main>
       </div>

@@ -46,6 +46,19 @@ interface AdminApiManagementResponse {
       verificationDetail: string;
       usage: {
         persistenceMode: string;
+        survivesRestart?: boolean;
+        allocation?: {
+          configuredTotalTokens: number | null;
+          consumedTokensEffective: number;
+          reservedTokens: number;
+          remainingTokens: number | null;
+          expiresAtIso: string | null;
+        };
+        reconciliation?: {
+          reconciledProviderCalls: number;
+          reconciledFloorAdjustments: number;
+          lastReconciledDeltaTokens: number | null;
+        };
         daily: {
           dayKey: string;
           requestsAttempted: number;
@@ -57,6 +70,13 @@ interface AdminApiManagementResponse {
         };
         abstentionCount: number;
         lowConfidenceCount: number;
+        avgConfidence?: number | null;
+        confidenceBuckets?: {
+          high: number;
+          medium: number;
+          low: number;
+          unknown: number;
+        };
         lastOutcome: string | null;
         lastFailureCategory: string | null;
         avgDurationMs: number | null;
@@ -345,13 +365,23 @@ export function AdminApiManagementSection() {
 
           <div className="space-y-1.5 text-[#A9B1C0]">
             <p className="text-[12px] text-[#8690A2]">
-              Session-only usage (pending Stage 2A.7 persistent accounting)
+              {bivia.usage.survivesRestart
+                ? 'Restart-safe ledger (pending PostgreSQL migration)'
+                : 'Session-only usage (pending Stage 2A.7 persistent accounting)'}
             </p>
             <p className="tabular-nums">
               Today ({bivia.usage.daily.dayKey}):{' '}
               <span className="text-[#E8ECF3]">
                 {bivia.usage.daily.requestsAttempted} req ·{' '}
                 {bivia.usage.daily.billableTokensEffective.toLocaleString()} billable tokens (est./floor)
+              </span>
+            </p>
+            <p className="tabular-nums">
+              Allocation balance:{' '}
+              <span className="text-[#E8ECF3]">
+                {bivia.usage.allocation?.remainingTokens != null
+                  ? `${bivia.usage.allocation.remainingTokens.toLocaleString()} / ${bivia.usage.allocation.configuredTotalTokens?.toLocaleString() ?? '—'}`
+                  : 'Total cap not configured'}
               </span>
             </p>
             <p className="tabular-nums">
@@ -362,11 +392,18 @@ export function AdminApiManagementSection() {
               </span>
             </p>
             <p className="tabular-nums">
-              Abstentions / low-conf:{' '}
+              Abstentions / low-conf / avg conf:{' '}
               <span className="text-[#E8ECF3]">
-                {bivia.usage.abstentionCount} / {bivia.usage.lowConfidenceCount}
+                {bivia.usage.abstentionCount} / {bivia.usage.lowConfidenceCount} /{' '}
+                {bivia.usage.avgConfidence != null ? bivia.usage.avgConfidence.toFixed(2) : '—'}
               </span>
             </p>
+            {bivia.usage.reconciliation && (
+              <p className="text-[12px] text-[#8690A2] tabular-nums">
+                Reconciled: {bivia.usage.reconciliation.reconciledProviderCalls} calls ·{' '}
+                {bivia.usage.reconciliation.reconciledFloorAdjustments} floor-adjusted
+              </p>
+            )}
             <p className="text-[12px] text-[#8690A2]">
               Min {bivia.minBillableTokensPerRequest.toLocaleString()} billable tokens/request · 0 output
               tokens ≠ 0 consumption.

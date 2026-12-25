@@ -31,6 +31,7 @@ export interface BiviaConfig {
   timeoutMs: number;
   maxRequestsPerDay: number;
   maxBillableTokensPerDay: number;
+  totalAllocationTokens: number | null;
   allocationExpiresAtIso: string | null;
   allocationExpiresAtValid: boolean;
   allowedScope: BiviaAllowedScope;
@@ -78,6 +79,7 @@ export interface SafeBiviaConfigSummary {
   timeoutMs: number;
   maxRequestsPerDay: number;
   maxBillableTokensPerDay: number;
+  totalAllocationTokens: number | null;
   minBillableTokensPerRequest: number;
   allocationExpiresAtIso: string | null;
   allocationSource: 'project1_server_config';
@@ -184,6 +186,13 @@ export function getBiviaConfig(env: NodeJS.ProcessEnv = process.env): BiviaConfi
       0,
       2_000_000
     ),
+    totalAllocationTokens: (() => {
+      const raw = (env.BIVIA_TOTAL_ALLOCATION_TOKENS ?? '').trim();
+      if (!raw) return null;
+      const parsed = Number.parseInt(raw, 10);
+      if (!Number.isFinite(parsed) || parsed < 0) return null;
+      return Math.min(parsed, 100_000_000);
+    })(),
     allocationExpiresAtIso: allocationExpiresAtValid ? new Date(parsedExpiryMs).toISOString() : null,
     allocationExpiresAtValid,
     allowedScope: parseScope(env.BIVIA_ALLOWED_SCOPE),
@@ -402,6 +411,7 @@ export function getSafeBiviaSummary(
     timeoutMs: config.timeoutMs,
     maxRequestsPerDay: config.maxRequestsPerDay,
     maxBillableTokensPerDay: config.maxBillableTokensPerDay,
+    totalAllocationTokens: config.totalAllocationTokens,
     minBillableTokensPerRequest: BIVIA_MIN_BILLABLE_TOKENS_PER_REQUEST,
     allocationExpiresAtIso: config.allocationExpiresAtIso,
     allocationSource: 'project1_server_config',

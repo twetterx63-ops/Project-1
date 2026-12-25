@@ -355,4 +355,81 @@ export const managedAiDailyUsage = pgTable('managed_ai_daily_usage', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
+// =========================================================================
+// PROPOSED STAGE 2A.7B — PERSISTENT ACCOUNTING SCHEMA DEFINITIONS
+// NOT YET MIGRATED. DO NOT APPLY LIVE MIGRATION WITHOUT EXPLICIT APPROVAL.
+// Strictly zero prompt text, zero credentials, numeric counters & enums only.
+// =========================================================================
+
+export const providerDailyUsage = pgTable(
+  'provider_daily_usage',
+  {
+    id: serial('id').primaryKey(),
+    dayKey: text('day_key').notNull(), // YYYY-MM-DD (UTC)
+    provider: text('provider').notNull(), // cloudflare | groq | bivia
+    model: text('model').notNull().default(''),
+    attemptedRequests: integer('attempted_requests').notNull().default(0),
+    succeededRequests: integer('succeeded_requests').notNull().default(0),
+    failedRequests: integer('failed_requests').notNull().default(0),
+    reservedRequests: integer('reserved_requests').notNull().default(0),
+    inputTokensReported: integer('input_tokens_reported'),
+    outputTokensReported: integer('output_tokens_reported'),
+    reasoningTokensReported: integer('reasoning_tokens_reported'),
+    billableTokensReported: integer('billable_tokens_reported'),
+    billableTokensEffective: integer('billable_tokens_effective').notNull().default(0),
+    estimatedQuotaUnits: doublePrecision('estimated_quota_units'),
+    abstentionCount: integer('abstention_count').notNull().default(0),
+    lowConfidenceCount: integer('low_confidence_count').notNull().default(0),
+    confidenceSum: doublePrecision('confidence_sum').notNull().default(0),
+    confidenceCount: integer('confidence_count').notNull().default(0),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('provider_daily_usage_day_provider_model_idx').on(
+      table.dayKey,
+      table.provider,
+      table.model
+    ),
+  ]
+);
+
+export const biviaAllocationLedger = pgTable('bivia_allocation_ledger', {
+  id: serial('id').primaryKey(),
+  allocationKey: text('allocation_key').notNull().unique(),
+  configuredTotalTokens: integer('configured_total_tokens'),
+  consumedTokensEffective: integer('consumed_tokens_effective').notNull().default(0),
+  reservedTokens: integer('reserved_tokens').notNull().default(0),
+  expiresAtIso: text('expires_at_iso'),
+  source: text('source').notNull().default('project1_server_config'),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const adminDevAllowanceUsage = pgTable(
+  'admin_dev_allowance_usage',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    periodKey: text('period_key').notNull(), // YYYY-MM (UTC)
+    devRefinementsUsed: integer('dev_refinements_used').notNull().default(0),
+    devRefinementsReserved: integer('dev_refinements_reserved').notNull().default(0),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('admin_dev_allowance_user_period_idx').on(table.userId, table.periodKey),
+  ]
+);
+
+export const refinementEfficiencyDaily = pgTable('refinement_efficiency_daily', {
+  id: serial('id').primaryKey(),
+  dayKey: text('day_key').notNull().unique(), // YYYY-MM-DD (UTC)
+  alreadyClearCount: integer('already_clear_count').notNull().default(0),
+  localRefinementCount: integer('local_refinement_count').notNull().default(0),
+  biviaDecisionCount: integer('bivia_decision_count').notNull().default(0),
+  generativeAiCount: integer('generative_ai_count').notNull().default(0),
+  clarificationRequiredCount: integer('clarification_required_count').notNull().default(0),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
 

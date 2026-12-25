@@ -41,6 +41,7 @@ function makeActiveAdminConfig(overrides: Partial<BiviaConfig> = {}): BiviaConfi
     timeoutMs: 5000,
     maxRequestsPerDay: 10,
     maxBillableTokensPerDay: 20_000,
+    totalAllocationTokens: null,
     allocationExpiresAtIso: FUTURE_ISO,
     allocationExpiresAtValid: true,
     allowedScope: 'admin_test',

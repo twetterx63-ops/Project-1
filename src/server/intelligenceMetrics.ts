@@ -8,6 +8,23 @@ import type {
   EngagementEventName,
 } from '../shared/analytics/events.ts';
 
+/**
+ * Canonical 5-way refinement efficiency outcomes (Stage 2A.7B).
+ * STRICT RULE: ONLY 'generative_ai' consumes the external generation allowance.
+ */
+export type RefinementEfficiencyOutcome =
+  | 'already_clear'
+  | 'local_refinement'
+  | 'bivia_decision'
+  | 'generative_ai'
+  | 'clarification_required';
+
+export function doesOutcomeConsumeGenerationAllowance(
+  outcome: RefinementEfficiencyOutcome
+): boolean {
+  return outcome === 'generative_ai';
+}
+
 export interface ProviderUsageMetricsBucket {
   successCount: number;
   failedCount: number;
@@ -34,6 +51,7 @@ interface MetricsState {
     local: number;
     externalAi: number;
   };
+  efficiencyOutcomes: Record<RefinementEfficiencyOutcome, number>;
   providerAttempts: {
     cloudflareSuccess: number;
     cloudflareFailed: number;
@@ -101,6 +119,13 @@ function createInitialState(): MetricsState {
     executionCounts: {
       local: 0,
       externalAi: 0,
+    },
+    efficiencyOutcomes: {
+      already_clear: 0,
+      local_refinement: 0,
+      bivia_decision: 0,
+      generative_ai: 0,
+      clarification_required: 0,
     },
     providerAttempts: {
       cloudflareSuccess: 0,
@@ -174,6 +199,7 @@ export class IntelligenceMetricsCollector {
     language?: 'en' | 'ta' | 'mixed_ta_en' | 'other';
     fallbackUsed?: boolean;
     validationIssueKinds?: string[];
+    efficiencyOutcome?: RefinementEfficiencyOutcome;
   }): void {
     this.state.totalSubmissions += 1;
     if (params.succeeded) {
@@ -181,6 +207,20 @@ export class IntelligenceMetricsCollector {
     }
     if (params.routingDecision) {
       this.state.routingDecisions[params.routingDecision] += 1;
+    }
+    if (params.efficiencyOutcome) {
+      this.state.efficiencyOutcomes[params.efficiencyOutcome] += 1;
+    } else if (params.succeeded) {
+      // Infer cleanly from existing routingDecision & executionMode when omitted
+      if (params.routingDecision === 'NO_CHANGE_REQUIRED') {
+        this.state.efficiencyOutcomes.already_clear += 1;
+      } else if (params.routingDecision === 'CLARIFICATION_REQUIRED') {
+        this.state.efficiencyOutcomes.clarification_required += 1;
+      } else if (params.executionMode === 'external_ai') {
+        this.state.efficiencyOutcomes.generative_ai += 1;
+      } else if (params.executionMode === 'local') {
+        this.state.efficiencyOutcomes.local_refinement += 1;
+      }
     }
     if (params.executionMode === 'local') {
       this.state.executionCounts.local += 1;
@@ -199,6 +239,11 @@ export class IntelligenceMetricsCollector {
         this.state.constraintFailureCount += 1;
       }
     }
+  }
+
+  /** Records a standalone BIVIA-assisted decision outcome (never consumes generation allowance). */
+  recordEfficiencyOutcome(outcome: RefinementEfficiencyOutcome): void {
+    this.state.efficiencyOutcomes[outcome] += 1;
   }
 
   /**
@@ -294,6 +339,19 @@ export class IntelligenceMetricsCollector {
       this.state.tokenTotals.externalInputEstimated +
       this.state.tokenTotals.externalOutputEstimated;
 
+    const totalOutcomes =
+      this.state.efficiencyOutcomes.already_clear +
+      this.state.efficiencyOutcomes.local_refinement +
+      this.state.efficiencyOutcomes.bivia_decision +
+      this.state.efficiencyOutcomes.generative_ai +
+      this.state.efficiencyOutcomes.clarification_required;
+    const localOnlyOutcomes =
+      this.state.efficiencyOutcomes.already_clear +
+      this.state.efficiencyOutcomes.local_refinement +
+      this.state.efficiencyOutcomes.clarification_required;
+    const avgTokensPerRefinement =
+      extCount > 0 ? Math.round(totalExtTokens / extCount) : null;
+
     return {
       sinceIso: this.state.sinceIso,
       persistenceMode: 'session_only_pending_migration' as const,
@@ -304,25 +362,58 @@ export class IntelligenceMetricsCollector {
       validationFailureCount: this.state.validationFailureCount,
       constraintFailureCount: this.state.constraintFailureCount,
       routingDecisions: { ...this.state.routingDecisions },
+      efficiencyOutcomes: { ...this.state.efficiencyOutcomes },
       executionCounts: { ...this.state.executionCounts },
       localProcessingRatioPct,
       externalAiProcessingRatioPct,
+      externalGenerationRatioPct:
+        totalOutcomes > 0
+          ? Math.round((this.state.efficiencyOutcomes.generative_ai / totalOutcomes) * 1000) / 10
+          : null,
+      biviaDecisionRatioPct:
+        totalOutcomes > 0
+          ? Math.round((this.state.efficiencyOutcomes.bivia_decision / totalOutcomes) * 1000) / 10
+          : null,
+      localOutcomeRatioPct:
+        totalOutcomes > 0 ? Math.round((localOnlyOutcomes / totalOutcomes) * 1000) / 10 : null,
       providerAttempts: { ...this.state.providerAttempts },
       providerDetails: {
         cloudflare: { ...this.state.providerDetails.cloudflare },
         groq: { ...this.state.providerDetails.groq },
       },
       tokenTotals: { ...this.state.tokenTotals },
-      avgTokensPerExternalRefinement:
-        extCount > 0 ? Math.round(totalExtTokens / extCount) : null,
+      avgTokensPerExternalRefinement: avgTokensPerRefinement,
+      avgTokensPerRefinement,
       tokenOverheadComparison: {
         baselineAvgSystemTokens: 846,
         currentAvgSystemTokens: 231,
         estimatedReductionPct: 72.7,
         source: 'measured_stage2a6_instruction_benchmark' as const,
       },
-      estimatedOperatingCostInr:
-        Math.round(this.state.estimatedOperatingCostInr * 100) / 100,
+      measuredUsage: {
+        source: 'server_authoritative_runtime_counters' as const,
+        totalOutcomes,
+        localOnlyOutcomes,
+        biviaDecisionOutcomes: this.state.efficiencyOutcomes.bivia_decision,
+        generativeAiOutcomes: this.state.efficiencyOutcomes.generative_ai,
+        externalInputReported: this.state.tokenTotals.externalInputActual,
+        externalOutputReported: this.state.tokenTotals.externalOutputActual,
+        externalRefinementsCounted: extCount,
+        avgTokensPerRefinement,
+        operatingCostInr: null as number | null,
+        operatingCostStatus: 'not_connected_billing_ledger' as const,
+      },
+      estimatedSavings: {
+        source: 'estimated_offline_benchmark_not_billing' as const,
+        baselineAvgSystemTokens: 846,
+        currentAvgSystemTokens: 231,
+        estimatedInstructionReductionPct: 72.7,
+        estimatedExternalInputTokens: this.state.tokenTotals.externalInputEstimated,
+        estimatedExternalOutputTokens: this.state.tokenTotals.externalOutputEstimated,
+        note: 'Estimated token reductions are separate from provider-reported billing consumption.',
+      },
+      // Never fabricate operating cost when billing ledger is unconnected.
+      estimatedOperatingCostInr: null as number | null,
       serverAuthoritativeUsage: {
         totalSubmissions: this.state.totalSubmissions,
         successfulRefinements: this.state.successfulRefinements,

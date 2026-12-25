@@ -135,6 +135,10 @@ import { getBiviaConfig, getSafeBiviaSummary } from './src/server/ai/biviaConfig
 import { defaultBiviaMetrics } from './src/server/ai/biviaMetrics.ts';
 import { defaultBiviaAdapter } from './src/server/ai/biviaAdapter.ts';
 import { evaluatePromptWithBiviaAdvisory } from './src/server/ai/biviaRouting.ts';
+import {
+  getSafeAdminAllowanceSummary,
+  resolveEffectiveMonthlyRefinementLimit,
+} from './src/server/ai/adminAllowance.ts';
 import { PLAN_ENTITLEMENTS } from './src/server/seedData.ts';
 
 dotenv.config();
@@ -1775,15 +1779,19 @@ app.delete('/api/providers/:provider', generalLimiter, requireAuth, async (req: 
 const providerReadiness = getProviderReadinessService();
 let cachedOllamaModels: { models: DiscoveredManagedModel[]; discoveredAt: string } | null = null;
 
-async function buildManagedAiStatusPayload(userId: number) {
+async function buildManagedAiStatusPayload(userId: number, isVerifiedAdmin = false) {
   const cfg = getManagedAiConfig();
   const periodKey = currentUtcPeriodKey();
   const dayKey = currentUtcDayKey();
   const usage = await getManagedAiUsageSnapshot({ userId, periodKey, dayKey });
+  const allowance = resolveEffectiveMonthlyRefinementLimit({
+    isVerifiedAdmin,
+    customerMonthlyLimit: cfg.devMonthlyLimit,
+  });
 
   const monthlyRemaining = Math.max(
     0,
-    cfg.devMonthlyLimit - (usage.monthly.refinementsUsed + usage.monthly.refinementsReserved)
+    allowance.effectiveLimit - (usage.monthly.refinementsUsed + usage.monthly.refinementsReserved)
   );
   const dailyRemaining = Math.max(
     0,
@@ -1898,7 +1906,9 @@ async function buildManagedAiStatusPayload(userId: number) {
       secondaryProvider: 'groq' as const,
       finalFallback: 'local' as const,
       applicationLimits: {
-        monthlyUserLimit: cfg.devMonthlyLimit,
+        monthlyUserLimit: allowance.effectiveLimit,
+        monthlyCustomerStandardLimit: allowance.customerLimit,
+        adminDevAllowanceApplied: allowance.adminDevApplied,
         monthlyUserRemaining: monthlyRemaining,
         monthlyResetAt: getNextUtcMonthResetIso(),
         globalDailyCap: cfg.globalDailyRequestCap,
@@ -1911,8 +1921,12 @@ async function buildManagedAiStatusPayload(userId: number) {
     discoveredModels: readiness.discoveredModels,
     modelsDiscoveredAt: readiness.modelsDiscoveredAt,
     quotas: {
-      scope: 'development_single_allowance' as const,
-      monthlyLimit: cfg.devMonthlyLimit,
+      scope: allowance.adminDevApplied
+        ? ('verified_admin_development' as const)
+        : ('development_single_allowance' as const),
+      monthlyLimit: allowance.effectiveLimit,
+      customerMonthlyLimit: allowance.customerLimit,
+      adminDevAllowanceApplied: allowance.adminDevApplied,
       monthlyUsed: usage.monthly.refinementsUsed,
       monthlyReserved: usage.monthly.refinementsReserved,
       monthlyRemaining,
@@ -1951,7 +1965,10 @@ async function buildManagedAiStatusPayload(userId: number) {
 app.get('/api/managed-ai/status', generalLimiter, requireAuth, async (req: AuthRequest, res, next) => {
   try {
     const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
-    const status = await buildManagedAiStatusPayload(ctx.user.id);
+    const status = await buildManagedAiStatusPayload(
+      ctx.user.id,
+      isVerifiedAdminUser(req.user)
+    );
     res.json(status);
   } catch (err) {
     next(err);
@@ -2174,10 +2191,17 @@ app.get('/api/admin/intelligence-metrics', generalLimiter, requireAuth, async (r
       uncollectedReason:
         'Dedicated engagement, returning-user, feedback, and conversion tables are pending database migration approval.',
     },
-    bivia: {
-      config: getSafeBiviaSummary(getBiviaConfig(), now),
-      metrics: defaultBiviaMetrics.getSnapshot(now),
-    },
+    bivia: (() => {
+      const biviaCfg = getBiviaConfig();
+      return {
+        config: getSafeBiviaSummary(biviaCfg, now),
+        metrics: defaultBiviaMetrics.getSnapshot(now, {
+          totalAllocationTokens: biviaCfg.totalAllocationTokens,
+          allocationExpiresAtIso: biviaCfg.allocationExpiresAtIso,
+        }),
+      };
+    })(),
+    adminDevAllowance: getSafeAdminAllowanceSummary(),
     entitlements: {
       free: resolvePlanEntitlements('free'),
       pro: resolvePlanEntitlements('pro'),
@@ -2197,7 +2221,10 @@ app.get('/api/admin/api-management', generalLimiter, requireAuth, (req: AuthRequ
   const safeProviders = getSafeMultiProviderSummary(multiCfg);
   const biviaCfg = getBiviaConfig();
   const biviaSummary = getSafeBiviaSummary(biviaCfg, now);
-  const biviaSnapshot = defaultBiviaMetrics.getSnapshot(now);
+  const biviaSnapshot = defaultBiviaMetrics.getSnapshot(now, {
+    totalAllocationTokens: biviaCfg.totalAllocationTokens,
+    allocationExpiresAtIso: biviaCfg.allocationExpiresAtIso,
+  });
   const cfQuota = defaultQuotaManager.getSnapshot('cloudflare', now);
   const groqQuota = defaultQuotaManager.getSnapshot('groq', now);
   const cfHealth = defaultHealthTracker.getProviderHealth('cloudflare', multiCfg, defaultQuotaManager, { now });
@@ -2375,6 +2402,10 @@ app.post('/api/admin/bivia/evaluate', generalLimiter, requireAuth, async (req: A
         persistentAccountingReady: false,
       }
     );
+    if (result.status !== 'blocked_guardrail') {
+      // Decision-only outcome — NEVER increments external generation allowance.
+      defaultIntelligenceMetrics.recordEfficiencyOutcome('bivia_decision');
+    }
     logStructured(result.ok ? 'info' : 'warn', 'admin_bivia_boolean_eval', {
       status: result.status,
       durationMs: result.durationMs,
@@ -2397,6 +2428,11 @@ app.post('/api/admin/bivia/evaluate', generalLimiter, requireAuth, async (req: A
     isCustomerTraffic: false,
     persistentAccountingReady: false,
   });
+
+  if (advisory.used) {
+    // Decision-only outcome — NEVER increments external generation allowance.
+    defaultIntelligenceMetrics.recordEfficiencyOutcome('bivia_decision');
+  }
 
   logStructured('info', 'admin_bivia_batch_eval', {
     used: advisory.used,
@@ -2450,7 +2486,7 @@ app.post('/api/managed-ai/discover-models', aiLimiter, requireAuth, async (req: 
         provider: 'ollama',
         models,
         discoveredAt: cachedOllamaModels.discoveredAt,
-        status: await buildManagedAiStatusPayload(ctx.user.id),
+        status: await buildManagedAiStatusPayload(ctx.user.id, isVerifiedAdminUser(req.user)),
       });
       return;
     }
@@ -2496,7 +2532,7 @@ app.post('/api/managed-ai/discover-models', aiLimiter, requireAuth, async (req: 
       fromCache: result.fromCache,
       cooldownSkipped: result.cooldownSkipped,
       discoveredAt: result.discoveredAt,
-      status: await buildManagedAiStatusPayload(ctx.user.id),
+      status: await buildManagedAiStatusPayload(ctx.user.id, isVerifiedAdminUser(req.user)),
     });
   } catch (err) {
     if (err instanceof GroqRateLimitError) {
@@ -2750,13 +2786,17 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
           strategyOverride: action,
           signal: requestAbort.signal,
           checkAndReserveUserAllowance: async (prov, mod) => {
+            const effectiveAllowance = resolveEffectiveMonthlyRefinementLimit({
+              isVerifiedAdmin: isVerifiedAdminUser(req.user),
+              customerMonthlyLimit: cfg.devMonthlyLimit,
+            });
             const reservation = await reserveManagedAiSlot({
               userId: managedUserId,
               periodKey: managedPeriodKey,
               dayKey: managedDayKey,
               provider: prov,
               model: mod,
-              devMonthlyLimit: cfg.devMonthlyLimit,
+              devMonthlyLimit: effectiveAllowance.effectiveLimit,
               globalDailyRequestCap: cfg.globalDailyRequestCap,
             });
             if (!reservation.ok) {
@@ -2779,7 +2819,9 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
               return {
                 ok: false as const,
                 reason: 'monthly_quota_reached' as const,
-                message: `Your monthly development allowance is exhausted (${cfg.devMonthlyLimit}/month per user). Further requests stop until ${getNextUtcMonthResetIso()}.`,
+                message: effectiveAllowance.adminDevApplied
+                  ? `Your administrator development allowance is exhausted (${effectiveAllowance.effectiveLimit}/month). Historical counters are unchanged and further requests stop until ${getNextUtcMonthResetIso()}.`
+                  : `Your monthly development allowance is exhausted (${effectiveAllowance.effectiveLimit}/month per user). Further requests stop until ${getNextUtcMonthResetIso()}.`,
                 resetAt: getNextUtcMonthResetIso(),
               };
             }
@@ -2863,10 +2905,17 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
       // Only persist DB history rows & audit logs when an external AI model actually ran
       // (avoid polluting history with local fallback/contradiction stops).
       if (routerRes.provider === 'local') {
+        const localEfficiencyOutcome =
+          routerRes.routingDecision === 'NO_CHANGE_REQUIRED'
+            ? ('already_clear' as const)
+            : routerRes.routingDecision === 'CLARIFICATION_REQUIRED'
+              ? ('clarification_required' as const)
+              : ('local_refinement' as const);
         defaultIntelligenceMetrics.recordServerSubmission({
           succeeded: true,
           routingDecision: routerRes.routingDecision,
           executionMode: 'local',
+          efficiencyOutcome: localEfficiencyOutcome,
           language: detectedScript,
           fallbackUsed: routerRes.fallbackUsed,
           validationIssueKinds: routerRes.validationIssueKinds,
@@ -2918,6 +2967,7 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
         succeeded: true,
         routingDecision: routerRes.routingDecision,
         executionMode: 'external_ai',
+        efficiencyOutcome: 'generative_ai',
         language: detectedScript,
         fallbackUsed: routerRes.fallbackUsed,
         validationIssueKinds: routerRes.validationIssueKinds,
@@ -3355,7 +3405,7 @@ app.get('/api/hub/summary', generalLimiter, requireAuth, async (req: AuthRequest
       listAssessmentsWithFindings(ctx.workspace.id, ctx.user.promptRetentionDays),
       listUsageAndSummary(ctx.workspace.id),
       listPromptHistoryForOwner(ctx.workspace.id, ctx.user.id, ctx.user.promptRetentionDays),
-      buildManagedAiStatusPayload(ctx.user.id),
+      buildManagedAiStatusPayload(ctx.user.id, isVerifiedAdminUser(req.user)),
     ]);
 
     const recordedSpendInr = usageData.records.reduce(

@@ -294,7 +294,8 @@ test('Stage 2A.6 entitlements & privacy-safe analytics preserve quality and stor
   assert.equal(snap.containsPromptContent, false);
   assert.equal(snap.localProcessingRatioPct, 50);
   assert.equal(snap.avgTokensPerExternalRefinement, 420);
-  assert.equal(snap.estimatedOperatingCostInr, 0);
+  // Stage 2A.7B: never fabricate operating cost when billing ledger is unconnected.
+  assert.equal(snap.estimatedOperatingCostInr, null);
 
   // Admin email gate defaults strictly to deny when env var unset
   const prev = process.env.ADMIN_EMAILS;

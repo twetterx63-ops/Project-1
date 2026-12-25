@@ -87,8 +87,18 @@ interface AdminMetricsResponse {
       local: number;
       externalAi: number;
     };
+    efficiencyOutcomes?: {
+      already_clear: number;
+      local_refinement: number;
+      bivia_decision: number;
+      generative_ai: number;
+      clarification_required: number;
+    };
     localProcessingRatioPct: number | null;
     externalAiProcessingRatioPct: number | null;
+    externalGenerationRatioPct?: number | null;
+    biviaDecisionRatioPct?: number | null;
+    localOutcomeRatioPct?: number | null;
     providerAttempts: {
       cloudflareSuccess: number;
       cloudflareFailed: number;
@@ -107,11 +117,34 @@ interface AdminMetricsResponse {
       externalRefinementsCounted: number;
     };
     avgTokensPerExternalRefinement: number | null;
+    avgTokensPerRefinement?: number | null;
     tokenOverheadComparison: {
       baselineAvgSystemTokens: number;
       currentAvgSystemTokens: number;
       estimatedReductionPct: number;
       source: string;
+    };
+    measuredUsage?: {
+      source: string;
+      totalOutcomes: number;
+      localOnlyOutcomes: number;
+      biviaDecisionOutcomes: number;
+      generativeAiOutcomes: number;
+      externalInputReported: number;
+      externalOutputReported: number;
+      externalRefinementsCounted: number;
+      avgTokensPerRefinement: number | null;
+      operatingCostInr: number | null;
+      operatingCostStatus: string;
+    };
+    estimatedSavings?: {
+      source: string;
+      baselineAvgSystemTokens: number;
+      currentAvgSystemTokens: number;
+      estimatedInstructionReductionPct: number;
+      estimatedExternalInputTokens: number;
+      estimatedExternalOutputTokens: number;
+      note: string;
     };
     estimatedOperatingCostInr: number | null;
     clientReportedEngagement: {
@@ -231,6 +264,14 @@ interface AdminMetricsResponse {
     advancedFeatureInterest: number | null;
     conversionRatePct: number | null;
     uncollectedReason: string;
+  };
+  adminDevAllowance?: {
+    enabled: boolean;
+    monthlyRefinementLimit: number;
+    maxConfigurableLimit: number;
+    appliesOnlyToVerifiedAdmins: boolean;
+    resetsHistoricalUsage: boolean;
+    modifiesCustomerEntitlements: boolean;
   };
 }
 
@@ -861,26 +902,125 @@ export function AdminConsolePage({
             </section>
           </div>
 
-          <section className="rounded-xl border border-[#2E3440] bg-[#171A21] p-5 space-y-2 text-[14px]">
-            <h2 className="text-[18px] font-semibold text-[#E8ECF3]">
-              Instruction token overhead (Stage 2A.6 optimization)
-            </h2>
-            <p className="text-[#A9B1C0] leading-relaxed">
-              Measured baseline avg:{' '}
-              <strong className="text-[#E8ECF3] tabular-nums">
-                ~{data.metrics.tokenOverheadComparison.baselineAvgSystemTokens} est. tokens
-              </strong>{' '}
-              → Current compact avg:{' '}
-              <strong className="text-[#E8ECF3] tabular-nums">
-                ~{data.metrics.tokenOverheadComparison.currentAvgSystemTokens} est. tokens
-              </strong>{' '}
-              (
-              <strong className="text-emerald-300 tabular-nums">
-                -{data.metrics.tokenOverheadComparison.estimatedReductionPct}%
-              </strong>
-              ). Source: offline instruction benchmark.
-            </p>
+          <section className="rounded-xl border border-[#2E3440] bg-[#171A21] p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-[18px] font-semibold text-[#E8ECF3]">
+                  Refinement efficiency outcomes (5-way distinction)
+                </h2>
+                <p className="text-[13.5px] text-[#8690A2] mt-0.5">
+                  Only generative AI refinements increment external generation allowances. Local and
+                  decision-only outcomes never consume generation allowance.
+                </p>
+              </div>
+              <span className="text-[12.5px] text-[#8690A2] tabular-nums">
+                Avg tokens / refinement:{' '}
+                {formatNullableCount(
+                  data.metrics.avgTokensPerRefinement ??
+                    data.metrics.avgTokensPerExternalRefinement,
+                  'No data yet'
+                )}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-[13.5px]">
+              {[
+                [
+                  'Original prompt already clear',
+                  data.metrics.efficiencyOutcomes?.already_clear ?? 0,
+                  '0 allowance',
+                ],
+                [
+                  'Local refinement completed',
+                  data.metrics.efficiencyOutcomes?.local_refinement ?? 0,
+                  '0 allowance',
+                ],
+                [
+                  'BIVIA-assisted decision',
+                  data.metrics.efficiencyOutcomes?.bivia_decision ?? 0,
+                  '0 gen allowance',
+                ],
+                [
+                  'Generative AI refinement',
+                  data.metrics.efficiencyOutcomes?.generative_ai ?? 0,
+                  'Uses allowance',
+                ],
+                [
+                  'User clarification required',
+                  data.metrics.efficiencyOutcomes?.clarification_required ?? 0,
+                  '0 allowance',
+                ],
+              ].map(([label, count, badge]) => (
+                <div key={label as string} className="rounded-lg bg-[#20242D] p-3.5 space-y-1">
+                  <p className="text-[12.5px] text-[#A9B1C0] leading-snug">{label}</p>
+                  <p className="text-[22px] font-semibold tabular-nums text-[#E8ECF3]">
+                    {(count as number).toLocaleString()}
+                  </p>
+                  <p className="text-[11.5px] text-[#8690A2]">{badge}</p>
+                </div>
+              ))}
+            </div>
           </section>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <section className="rounded-xl border border-[#2E3440] bg-[#171A21] p-5 space-y-2 text-[14px]">
+              <h2 className="text-[18px] font-semibold text-[#E8ECF3]">
+                Measured usage (separate from estimates)
+              </h2>
+              <p className="text-[#A9B1C0] leading-relaxed tabular-nums">
+                Local outcome share:{' '}
+                <strong className="text-[#E8ECF3]">
+                  {formatNullablePct(data.metrics.localOutcomeRatioPct)}
+                </strong>{' '}
+                · External generation share:{' '}
+                <strong className="text-[#E8ECF3]">
+                  {formatNullablePct(data.metrics.externalGenerationRatioPct)}
+                </strong>{' '}
+                · BIVIA decision share:{' '}
+                <strong className="text-[#E8ECF3]">
+                  {formatNullablePct(data.metrics.biviaDecisionRatioPct)}
+                </strong>
+              </p>
+              <p className="text-[13px] text-[#8690A2] tabular-nums">
+                Provider-reported input / output tokens:{' '}
+                {data.metrics.measuredUsage
+                  ? `${data.metrics.measuredUsage.externalInputReported.toLocaleString()} / ${data.metrics.measuredUsage.externalOutputReported.toLocaleString()}`
+                  : 'Not reported'}{' '}
+                · Operating cost: Not reported (billing ledger not connected)
+              </p>
+            </section>
+
+            <section className="rounded-xl border border-[#2E3440] bg-[#171A21] p-5 space-y-2 text-[14px]">
+              <h2 className="text-[18px] font-semibold text-[#E8ECF3]">
+                Estimated savings (benchmark, not billing)
+              </h2>
+              <p className="text-[#A9B1C0] leading-relaxed">
+                Baseline avg:{' '}
+                <strong className="text-[#E8ECF3] tabular-nums">
+                  ~{data.metrics.tokenOverheadComparison.baselineAvgSystemTokens} est. tokens
+                </strong>{' '}
+                → Current compact avg:{' '}
+                <strong className="text-[#E8ECF3] tabular-nums">
+                  ~{data.metrics.tokenOverheadComparison.currentAvgSystemTokens} est. tokens
+                </strong>{' '}
+                (
+                <strong className="text-emerald-300 tabular-nums">
+                  -{data.metrics.tokenOverheadComparison.estimatedReductionPct}%
+                </strong>
+                ).
+              </p>
+              {data.adminDevAllowance && (
+                <p className="text-[13px] text-[#8690A2] tabular-nums">
+                  Admin dev allowance:{' '}
+                  <strong className="text-[#E8ECF3]">
+                    {data.adminDevAllowance.enabled
+                      ? `Enabled (${data.adminDevAllowance.monthlyRefinementLimit}/mo, verified admins only)`
+                      : 'Disabled'}
+                  </strong>{' '}
+                  · Never resets historical usage or alters customer plans.
+                </p>
+              )}
+            </section>
+          </div>
         </div>
       )}
 

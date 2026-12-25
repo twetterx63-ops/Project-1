@@ -131,6 +131,10 @@ import {
 import { resolvePlanEntitlements } from './src/shared/entitlements.ts';
 import { detectScriptInfo } from './src/shared/intelligence/multilingual.ts';
 import { routeManagedRefinement } from './src/server/ai/providerRouter.ts';
+import { getBiviaConfig, getSafeBiviaSummary } from './src/server/ai/biviaConfig.ts';
+import { defaultBiviaMetrics } from './src/server/ai/biviaMetrics.ts';
+import { defaultBiviaAdapter } from './src/server/ai/biviaAdapter.ts';
+import { evaluatePromptWithBiviaAdvisory } from './src/server/ai/biviaRouting.ts';
 import { PLAN_ENTITLEMENTS } from './src/server/seedData.ts';
 
 dotenv.config();
@@ -2170,10 +2174,242 @@ app.get('/api/admin/intelligence-metrics', generalLimiter, requireAuth, async (r
       uncollectedReason:
         'Dedicated engagement, returning-user, feedback, and conversion tables are pending database migration approval.',
     },
+    bivia: {
+      config: getSafeBiviaSummary(getBiviaConfig(), now),
+      metrics: defaultBiviaMetrics.getSnapshot(now),
+    },
     entitlements: {
       free: resolvePlanEntitlements('free'),
       pro: resolvePlanEntitlements('pro'),
     },
+  });
+});
+
+// Admin-only consolidated API & integration management summary (Stage 2A.6.4).
+// Never returns any secret values or credentials; only configured/missing booleans & metadata.
+app.get('/api/admin/api-management', generalLimiter, requireAuth, (req: AuthRequest, res) => {
+  if (!isVerifiedAdminUser(req.user)) {
+    res.status(403).json({ error: 'Verified administrator access required.' });
+    return;
+  }
+  const now = new Date();
+  const multiCfg = getMultiProviderConfig();
+  const safeProviders = getSafeMultiProviderSummary(multiCfg);
+  const biviaCfg = getBiviaConfig();
+  const biviaSummary = getSafeBiviaSummary(biviaCfg, now);
+  const biviaSnapshot = defaultBiviaMetrics.getSnapshot(now);
+  const cfQuota = defaultQuotaManager.getSnapshot('cloudflare', now);
+  const groqQuota = defaultQuotaManager.getSnapshot('groq', now);
+  const cfHealth = defaultHealthTracker.getProviderHealth('cloudflare', multiCfg, defaultQuotaManager, { now });
+  const groqHealth = defaultHealthTracker.getProviderHealth('groq', multiCfg, defaultQuotaManager, { now });
+
+  const geminiKeyConfigured = Boolean((process.env.GEMINI_API_KEY ?? '').trim());
+  const allowPaidGeminiPolicy = process.env.ALLOW_PAID_GEMINI_POLICY_ANALYSIS === 'true';
+  const geminiEnabled = geminiKeyConfigured && (!multiCfg.freeOnly || allowPaidGeminiPolicy);
+
+  const byokEnabled = process.env.ENABLE_BYOK === 'true';
+  const encryptionKeyConfigured = Boolean((process.env.CREDENTIALS_ENCRYPTION_KEY ?? '').trim());
+
+  res.json({
+    secretsGuide: {
+      location: 'AI Studio Secrets (server-only environment variables)',
+      instructions:
+        'Add or rotate keys strictly via AI Studio Secrets. Never commit secrets to source code, never prefix them with VITE_, and restart the server after updating a secret.',
+      neverExposedToBrowser: true,
+    },
+    sections: {
+      bivia: {
+        ...biviaSummary,
+        usage: biviaSnapshot,
+      },
+      cloudflare: {
+        provider: 'cloudflare',
+        vendor: 'Cloudflare Workers AI',
+        role: 'Primary managed generation',
+        purpose:
+          'Generates refined prompts for English, Tamil, and mixed-language inputs whenever eligible under free-tier guardrails.',
+        enabled: safeProviders.cloudflare.enabled,
+        credentialsConfigured:
+          safeProviders.cloudflare.tokenConfigured && safeProviders.cloudflare.accountIdConfigured,
+        tokenConfigured: safeProviders.cloudflare.tokenConfigured,
+        accountIdConfigured: safeProviders.cloudflare.accountIdConfigured,
+        requiredSecretNames: ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID'],
+        requiredConfigNames: [
+          'CLOUDFLARE_ENABLED',
+          'CLOUDFLARE_MODEL',
+          'CLOUDFLARE_FREE_PLAN_CONFIRMED',
+          'CLOUDFLARE_DAILY_NEURON_CAP',
+        ],
+        model: safeProviders.cloudflare.model,
+        freePlanConfirmed: safeProviders.cloudflare.freePlanConfirmed,
+        verificationStatus: cfHealth.state,
+        verificationDetail: cfHealth.detail,
+        allocationInfo: {
+          source: 'project1_server_config_and_session_counter',
+          dayKey: cfQuota.dayKey,
+          requestsUsed: cfQuota.requestsUsed,
+          dailyRequestCap: safeProviders.cloudflare.dailyRequestCap,
+          estimatedUnitsUsed: cfQuota.unitsUsed,
+          dailyUnitCap: safeProviders.cloudflare.dailyNeuronCap,
+          officialDailyFreeUnits: safeProviders.cloudflare.officialDailyFreeNeurons,
+          unitLabel: 'neurons (est.)',
+        },
+      },
+      groq: {
+        provider: 'groq',
+        vendor: 'Groq',
+        role: 'Secondary managed generation (quota-exhaustion fallback only)',
+        purpose:
+          'Fallback prompt generator invoked only when Cloudflare hits quota exhaustion and explicit external-processing consent is present.',
+        enabled: safeProviders.groq.enabled && safeProviders.fallbackEnabled,
+        credentialsConfigured: safeProviders.groq.keyConfigured,
+        requiredSecretNames: ['GROQ_API_KEY'],
+        requiredConfigNames: ['GROQ_ENABLED', 'GROQ_MODEL', 'ENABLE_MANAGED_PROVIDER_FALLBACK'],
+        model: safeProviders.groq.model,
+        verificationStatus: groqHealth.state,
+        verificationDetail: groqHealth.detail,
+        allocationInfo: {
+          source: 'project1_server_config_and_session_counter',
+          dayKey: groqQuota.dayKey,
+          requestsUsed: groqQuota.requestsUsed,
+          dailyRequestCap: safeProviders.groq.dailyRequestCap,
+          estimatedUnitsUsed: groqQuota.unitsUsed,
+          dailyUnitCap: safeProviders.groq.dailyRequestCap,
+          officialDailyFreeUnits: null,
+          unitLabel: 'requests',
+        },
+      },
+      geminiPolicy: {
+        provider: 'gemini_policy',
+        vendor: 'Google Gemini',
+        role: 'Optional policy analysis (separate from Prompt Studio)',
+        purpose:
+          'Used strictly for optional Policy Intelligence checks when explicitly enabled. Never reused for Prompt Studio generation or as a Cloudflare/Groq fallback.',
+        enabled: geminiEnabled,
+        credentialsConfigured: geminiKeyConfigured,
+        allowPaidPolicyAnalysis: allowPaidGeminiPolicy,
+        freeOnlyMode: multiCfg.freeOnly,
+        requiredSecretNames: ['GEMINI_API_KEY'],
+        requiredConfigNames: ['ALLOW_PAID_GEMINI_POLICY_ANALYSIS', 'MANAGED_AI_FREE_ONLY'],
+        verificationStatus: !geminiKeyConfigured
+          ? 'missing_credentials'
+          : geminiEnabled
+            ? 'configured_policy_only'
+            : 'blocked_free_only_mode',
+        verificationDetail: !geminiKeyConfigured
+          ? 'GEMINI_API_KEY is not configured in server secrets.'
+          : geminiEnabled
+            ? 'Configured strictly for explicit Policy Intelligence analysis.'
+            : 'Blocked while MANAGED_AI_FREE_ONLY=true and ALLOW_PAID_GEMINI_POLICY_ANALYSIS is not true.',
+      },
+      personalConnections: {
+        provider: 'byok',
+        vendor: 'Bring Your Own Key (OpenAI / Anthropic / Gemini)',
+        role: 'Personal API connections (disabled for MVP)',
+        purpose:
+          'Allows users to connect personal encrypted API keys only when BYOK is explicitly enabled with a server encryption key. No unencrypted storage is permitted.',
+        enabled: byokEnabled,
+        credentialsConfigured: encryptionKeyConfigured,
+        requiredSecretNames: ['CREDENTIALS_ENCRYPTION_KEY'],
+        requiredConfigNames: ['ENABLE_BYOK'],
+        storagePolicy: 'Encrypted server-side only (AES-256-GCM). Disabled while ENABLE_BYOK=false.',
+        verificationStatus: !byokEnabled
+          ? 'disabled'
+          : encryptionKeyConfigured
+            ? 'configured_encrypted'
+            : 'blocked_missing_encryption_key',
+        verificationDetail: !byokEnabled
+          ? 'Personal API connections are disabled for the current MVP. Customers use managed free-tier refinement.'
+          : encryptionKeyConfigured
+            ? 'BYOK enabled with server-side encryption key configured.'
+            : 'ENABLE_BYOK=true requires CREDENTIALS_ENCRYPTION_KEY in AI Studio Secrets.',
+      },
+    },
+  });
+});
+
+// Admin-only explicit-consent BIVIA decision evaluation endpoint (Stage 2A.6.4).
+// - Requires verified administrator identity (403 otherwise).
+// - Requires explicit biviaConsent: true (independent of Cloudflare/Groq consent).
+// - Never runs automatic retries and never invokes Cloudflare/Groq fallback.
+// - Never logs promptText.
+app.post('/api/admin/bivia/evaluate', generalLimiter, requireAuth, async (req: AuthRequest, res) => {
+  if (!isVerifiedAdminUser(req.user)) {
+    res.status(403).json({ error: 'Verified administrator access required.' });
+    return;
+  }
+
+  const schema = z.object({
+    promptText: z.string().trim().min(1).max(2000),
+    biviaConsent: z.boolean().optional(),
+    mode: z.enum(['prompt_analysis_batch', 'boolean']).optional(),
+    question: z.string().trim().min(1).max(300).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid BIVIA evaluation request payload.' });
+    return;
+  }
+
+  if (parsed.data.biviaConsent !== true) {
+    res.status(403).json({
+      error:
+        'Explicit BIVIA consent (biviaConsent: true) is required. Cloudflare/Groq consent does not authorize BIVIA.',
+      code: 'missing_bivia_consent',
+    });
+    return;
+  }
+
+  if (parsed.data.mode === 'boolean') {
+    const q = parsed.data.question || 'Is this prompt actionable as written?';
+    const result = await defaultBiviaAdapter.decideBoolean(
+      {
+        state: parsed.data.promptText.slice(0, 1800),
+        question: q,
+        allowAbstain: true,
+      },
+      {
+        isAdmin: true,
+        explicitBiviaConsent: true,
+        isCustomerTraffic: false,
+        persistentAccountingReady: false,
+      }
+    );
+    logStructured(result.ok ? 'info' : 'warn', 'admin_bivia_boolean_eval', {
+      status: result.status,
+      durationMs: result.durationMs,
+      billableTokensEffective: result.billableTokensEffective,
+      failureCategory: result.failureCategory ?? 'none',
+      guardrailReason: result.guardrailReason ?? null,
+    });
+    res.status(result.ok ? 200 : result.status === 'blocked_guardrail' ? 403 : 502).json({
+      mode: 'boolean',
+      persistenceMode: 'session_only_pending_stage2a7',
+      result,
+    });
+    return;
+  }
+
+  const advisory = await evaluatePromptWithBiviaAdvisory({
+    promptText: parsed.data.promptText,
+    isAdmin: true,
+    explicitBiviaConsent: true,
+    isCustomerTraffic: false,
+    persistentAccountingReady: false,
+  });
+
+  logStructured('info', 'admin_bivia_batch_eval', {
+    used: advisory.used,
+    fallbackToExistingWorkflow: advisory.fallbackToExistingWorkflow,
+    skipReason: advisory.skipReason ?? null,
+    durationMs: advisory.durationMs,
+    billableTokensEffective: advisory.billableTokensEffective,
+  });
+
+  res.json({
+    mode: 'prompt_analysis_batch',
+    persistenceMode: 'session_only_pending_stage2a7',
+    advisory,
   });
 });
 

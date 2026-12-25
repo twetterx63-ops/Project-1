@@ -631,9 +631,12 @@ export function SettingsPage({
                     </div>
 
                     <p className="text-[13.5px] text-[#8690A2] leading-relaxed pt-2 border-t border-[#2E3440]">
-                      Data handling by external AI providers follows each provider&apos;s terms and
-                      your account settings. You can revoke session consent anytime from the prompt
-                      workspace.
+                      Data handling by external AI providers (Cloudflare Workers AI and Groq for
+                      prompt refinement) follows each provider&apos;s terms and your account settings.
+                      Optional structured decision checks via Articul8 BIVIA are disabled for
+                      customer traffic and require separate explicit consent—existing refinement
+                      consent never authorizes BIVIA. You can revoke session consent or enable
+                      local-only mode anytime.
                     </p>
                   </div>
 

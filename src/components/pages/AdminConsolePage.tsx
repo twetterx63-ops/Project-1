@@ -24,6 +24,7 @@ import {
 import { authFetch } from '../../lib/firebase';
 import { PageId } from '../../types';
 import { formatINR } from '../../utils/format';
+import { AdminApiManagementSection } from '../settings/AdminApiManagementSection';
 import { AiProviderConfigSection } from '../settings/AiProviderConfigSection';
 import { ConnectedProvidersSection } from '../settings/ConnectedProvidersSection';
 import { BusinessModelPage } from './BusinessModelPage';
@@ -661,6 +662,8 @@ export function AdminConsolePage({
       {/* 2. API MANAGEMENT */}
       {data && !accessDenied && activeTab === 'api-management' && (
         <div className="space-y-6">
+          <AdminApiManagementSection />
+
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
             <ProviderUsageCard
               title="Primary · Cloudflare Workers AI"

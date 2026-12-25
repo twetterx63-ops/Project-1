@@ -118,6 +118,15 @@ import {
 } from './src/server/ai/providerRegistry.ts';
 import { defaultHealthTracker } from './src/server/ai/providerHealth.ts';
 import { defaultQuotaManager } from './src/server/ai/quotaManager.ts';
+import {
+  defaultIntelligenceMetrics,
+  isAuthorizedAdminEmail,
+} from './src/server/intelligenceMetrics.ts';
+import {
+  ALLOWED_ENGAGEMENT_EVENTS,
+  ALLOWED_ROUTING_DECISIONS,
+} from './src/shared/analytics/events.ts';
+import { resolvePlanEntitlements } from './src/shared/entitlements.ts';
 import { routeManagedRefinement } from './src/server/ai/providerRouter.ts';
 import { PLAN_ENTITLEMENTS } from './src/server/seedData.ts';
 
@@ -1922,6 +1931,56 @@ app.get('/api/managed-ai/status', generalLimiter, requireAuth, async (req: AuthR
   }
 });
 
+// Privacy-safe allowlisted engagement event endpoint (Stage 2A.6).
+// Rejects any unexpected fields via strict Zod object — ZERO prompt content accepted or stored.
+const analyticsEventSchema = z
+  .object({
+    event: z.enum(ALLOWED_ENGAGEMENT_EVENTS),
+    routingDecision: z.enum(ALLOWED_ROUTING_DECISIONS).optional(),
+    executionMode: z.enum(['local', 'external_ai']).optional(),
+    language: z.enum(['en', 'ta', 'mixed_ta_en', 'other']).optional(),
+    inputTokens: z.number().int().min(0).max(100_000).optional(),
+    outputTokens: z.number().int().min(0).max(100_000).optional(),
+  })
+  .strict();
+
+app.post('/api/analytics/event', generalLimiter, requireAuth, (req: AuthRequest, res) => {
+  const parsed = analyticsEventSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid analytics event payload.' });
+    return;
+  }
+  defaultIntelligenceMetrics.recordEngagement({
+    event: parsed.data.event,
+    routingDecision: parsed.data.routingDecision,
+    executionMode: parsed.data.executionMode,
+    language: parsed.data.language,
+  });
+  res.status(204).end();
+});
+
+// Admin-only background usage, routing ratio, provider health & entitlement summary (Stage 2A.6).
+// Strictly blocked (403) unless req.user.email is listed in process.env.ADMIN_EMAILS.
+app.get('/api/admin/intelligence-metrics', generalLimiter, requireAuth, (req: AuthRequest, res) => {
+  if (!isAuthorizedAdminEmail(req.user?.email)) {
+    res.status(403).json({ error: 'Administrator access required.' });
+    return;
+  }
+  const multiCfg = getMultiProviderConfig();
+  res.json({
+    metrics: defaultIntelligenceMetrics.getSnapshot(),
+    providers: getSafeMultiProviderSummary(multiCfg),
+    providerHealth: {
+      cloudflare: defaultHealthTracker.getProviderHealth('cloudflare', multiCfg, defaultQuotaManager),
+      groq: defaultHealthTracker.getProviderHealth('groq', multiCfg, defaultQuotaManager),
+    },
+    entitlements: {
+      free: resolvePlanEntitlements('free'),
+      pro: resolvePlanEntitlements('pro'),
+    },
+  });
+});
+
 const discoverSchema = z.object({
   provider: z.enum(['groq', 'ollama']).default('groq'),
 });
@@ -2229,6 +2288,17 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
               cooldownReason: event.cooldownReason,
               cooldownUntilIso: event.cooldownUntilIso,
             });
+            if (event.provider === 'cloudflare' || event.provider === 'groq') {
+              defaultIntelligenceMetrics.recordProviderOutcome({
+                provider: event.provider,
+                ok: event.errorKind === 'none',
+                inputTokens: event.inputTokens,
+                outputTokens: event.outputTokens,
+                inputTokensSource: event.inputTokensSource,
+                outputTokensSource: event.outputTokensSource,
+                estimatedCostInr: 0,
+              });
+            }
           },
           consent: {
             cloudflare: cloudflareConsented,

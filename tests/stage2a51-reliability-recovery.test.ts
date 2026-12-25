@@ -923,7 +923,8 @@ test('15. Safe telemetry excludes credentials, Account IDs, prompts, refined tex
 
 test('16. Frontend submissionRunner requests status refresh after fallback/error without dropping draft', async () => {
   const outcome = await executePromptSubmission({
-    promptText: 'Draft a polite follow-up email after an interview.',
+    promptText:
+      'Design a multi-tenant SaaS billing architecture with usage metering, idempotent webhooks, GST invoicing for India, zero downtime migration, and audit logs without paid tools.',
     preference: 'auto',
     externalAvailable: true,
     externalStateLabel: 'Available',

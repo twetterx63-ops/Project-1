@@ -25,6 +25,7 @@ interface RefinementResultCardProps {
   onCopySuccess?: (text: string) => void;
   onCopyError?: () => void;
   onEditSave?: (id: string, nextPrompt: string) => void;
+  onCompareToggle?: (isOpen: boolean) => void;
   onChangeTargetAi?: (id: string, nextTarget: TargetAiProfileId) => void;
   onOpenPolicyWorkspace?: (originalPrompt: string, provider: 'openai' | 'anthropic' | 'gemini') => void;
 }
@@ -69,6 +70,7 @@ export function RefinementResultCard({
   onCopySuccess,
   onCopyError,
   onEditSave,
+  onCompareToggle,
   onChangeTargetAi,
   onOpenPolicyWorkspace,
 }: RefinementResultCardProps) {
@@ -161,21 +163,15 @@ export function RefinementResultCard({
     return '';
   })();
 
+  // Unified customer-facing primary headline regardless of engine.
+  // Accurate processing provenance (AI model vs deterministic local) is always shown inside View details.
   const friendlyStatusLabel = result.isContradictory
     ? 'Contradictory instructions'
     : result.outcomeKind === 'missing_information'
       ? 'A clarification is needed'
-      : result.outcomeKind === 'unable_to_refine'
-        ? 'Improved locally'
-        : result.isNoChange
-          ? 'Your prompt is already clear'
-          : result.provenance === 'ai_refined'
-            ? actualEngineLabel
-              ? `Improved with AI · ${actualEngineLabel}`
-              : 'Improved with AI'
-            : result.provenanceReason && /unavailable|limit|could not be reached/i.test(result.provenanceReason)
-              ? 'Improved locally'
-              : 'Improved locally';
+      : result.isNoChange
+        ? 'Your prompt is already clear'
+        : 'Refined prompt';
 
   return (
     <article
@@ -402,7 +398,13 @@ export function RefinementResultCard({
 
           <button
             type="button"
-            onClick={() => setComparing((v) => !v)}
+            onClick={() =>
+              setComparing((v) => {
+                const next = !v;
+                onCompareToggle?.(next);
+                return next;
+              })
+            }
             className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[12.5px] font-medium transition-colors ${
               comparing
                 ? 'bg-[#282D38] text-[#5687ED]'
@@ -533,22 +535,28 @@ export function RefinementResultCard({
             </div>
           )}
 
-          {/* Refinement engine provenance (distinct from suggested destination AI) */}
+          {/* Accurate processing provenance (distinct from suggested destination AI) */}
           <div className="space-y-1.5 pb-2 border-b border-[#2E3440]">
-            <p className="text-[11.5px] font-medium text-[#8690A2]">Refinement engine (separate from destination AI)</p>
+            <p className="text-[11.5px] font-medium text-[#8690A2]">Processing details (separate from destination AI)</p>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px]">
               <span>
-                Provider:{' '}
+                Method:{' '}
                 <strong className="text-[#E8ECF3] font-medium">
-                  {result.refinementProvider === 'cloudflare'
-                    ? 'Cloudflare Workers AI'
-                    : result.refinementProvider === 'groq'
-                      ? 'Groq'
-                      : result.provenance === 'local_refined' || result.refinementProvider === 'local'
-                        ? 'Local Intelligence'
-                        : result.refinementProvider || 'External AI'}
+                  {result.provenance === 'ai_refined'
+                    ? actualEngineLabel
+                      ? `AI-generated · ${actualEngineLabel}`
+                      : 'AI-generated refinement'
+                    : 'Local deterministic refinement (no AI model called)'}
                 </strong>
               </span>
+              {result.routingDecision && (
+                <span>
+                  Decision:{' '}
+                  <strong className="text-[#E8ECF3] font-medium font-mono text-[11px]">
+                    {result.routingDecision}
+                  </strong>
+                </span>
+              )}
               <span>
                 Model:{' '}
                 <strong className="text-[#E8ECF3] font-medium font-mono text-[11.5px]">
@@ -562,6 +570,11 @@ export function RefinementResultCard({
             </div>
             {result.fallbackReason && (
               <p className="text-[11.5px] text-[#8690A2]">{result.fallbackReason}</p>
+            )}
+            {result.validationIssues && result.validationIssues.length > 0 && (
+              <p className="text-[11.5px] text-amber-300">
+                Quality check notes: {result.validationIssues.join(' ')}
+              </p>
             )}
             {result.providerAttempts && result.providerAttempts.length > 0 && (
               <div className="pt-1.5 space-y-1">

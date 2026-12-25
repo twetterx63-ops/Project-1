@@ -32,6 +32,10 @@ import {
   resolveProviderStatus,
   type RawManagedAiStatus,
 } from '../../utils/providerStatus';
+import {
+  buildSafeEngagementPayload,
+  type PrivacySafeEngagementEvent,
+} from '../../shared/analytics/events';
 import { SafeMarkdown } from '../../utils/safeMarkdown';
 import { AuthViewStatus } from '../ui/FeatureStatus';
 import { ErrorBanner } from '../ui/StateViews';
@@ -103,31 +107,6 @@ const WELCOME_SHORTCUTS: { label: string; prompt: string }[] = [
   },
 ];
 
-const PROCESSING_OPTIONS: { id: ProcessingPreference; label: string; hint: string }[] = [
-  { id: 'auto', label: 'Auto refinement', hint: 'Uses authorised AI when available, otherwise refines locally.' },
-  { id: 'local_only', label: 'Local only', hint: 'Never sends prompts to external AI providers.' },
-  { id: 'ai_only', label: 'AI-assisted refinement', hint: 'Requires an available provider and explicit consent.' },
-];
-
-const STRATEGY_OVERRIDES: { id: RefinementStrategyId | 'auto'; label: string }[] = [
-  { id: 'auto', label: 'Auto (recommended)' },
-  { id: 'improve', label: 'Improve clarity' },
-  { id: 'structured', label: 'Structure task' },
-  { id: 'concise', label: 'Make concise' },
-  { id: 'detailed', label: 'Add detail' },
-  { id: 'reasoning', label: 'Reasoning' },
-  { id: 'coding', label: 'Coding' },
-  { id: 'research', label: 'Research' },
-];
-
-const STYLE_OVERRIDES: { id: string; label: string }[] = [
-  { id: 'simple', label: 'Simple' },
-  { id: 'professional', label: 'Professional' },
-  { id: 'technical', label: 'Technical' },
-  { id: 'detailed', label: 'Detailed' },
-  { id: 'structured', label: 'Structured' },
-];
-
 function mapTargetToPolicyProvider(targetId: TargetAiProfileId): 'openai' | 'anthropic' | 'gemini' {
   if (targetId === 'anthropic') return 'anthropic';
   if (targetId === 'gemini') return 'gemini';
@@ -146,7 +125,6 @@ export function HomePage({
   managedAi,
   defaultTargetAi,
   processingPreference,
-  onChangeProcessingPreference,
   consentGrant,
   currentConsentScope,
   onGrantConsent,
@@ -556,7 +534,7 @@ export function HomePage({
         return;
       }
 
-      // outcome.outcome === 'result' (AI-refined OR single-interaction local result/fallback)
+      // outcome.outcome === 'result' (unified experience for local or AI-assisted results)
       setMessages((prev) => [
         ...prev,
         {
@@ -570,6 +548,20 @@ export function HomePage({
           createdAt: new Date().toISOString(),
         },
       ]);
+      if (isAuthenticated) {
+        void authFetch('/api/analytics/event', {
+          method: 'POST',
+          body: JSON.stringify(
+            buildSafeEngagementPayload({
+              event: 'refinement_completed',
+              routingDecision: outcome.result.routingDecision,
+              executionMode:
+                outcome.result.provenance === 'ai_refined' ? 'external_ai' : 'local',
+              language: outcome.result.scriptInfo?.script,
+            })
+          ),
+        }).catch(() => {});
+      }
       if (outcome.shouldRefreshWorkspace) {
         onRefreshWorkspaceData();
       }
@@ -580,6 +572,14 @@ export function HomePage({
         setBusy(false);
       }
     }
+  };
+
+  const trackEngagement = (payload: PrivacySafeEngagementEvent) => {
+    if (!isAuthenticated) return;
+    void authFetch('/api/analytics/event', {
+      method: 'POST',
+      body: JSON.stringify(buildSafeEngagementPayload(payload)),
+    }).catch(() => {});
   };
 
   const handleEditResultPrompt = (resultId: string, nextPrompt: string) => {
@@ -597,6 +597,7 @@ export function HomePage({
         };
       })
     );
+    trackEngagement({ event: 'edit' });
     onNotify('Updated', 'Refined prompt and estimated tokens updated.', 'info');
   };
 
@@ -659,11 +660,11 @@ export function HomePage({
 
   const composerElement = (
     <div className="w-full max-w-[760px] mx-auto space-y-2.5">
-      {/* Optional collapsed Preferences panel */}
+      {/* Optional simplified Preferences panel — unified customer experience */}
       {preferencesOpen && (
         <div className="rounded-xl border border-[#353B46] bg-[#20242D] p-4 space-y-3 text-[13px]">
           <div className="flex items-center justify-between">
-            <p className="font-medium text-[#E8ECF3]">Preferences (optional)</p>
+            <p className="font-medium text-[#E8ECF3]">Preferences</p>
             <button
               type="button"
               onClick={() => setPreferencesOpen(false)}
@@ -674,32 +675,7 @@ export function HomePage({
             </button>
           </div>
 
-          <div className="space-y-1.5">
-            <span className="text-[12px] text-[#8690A2]">Processing mode</span>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              {PROCESSING_OPTIONS.map((opt) => {
-                const active = processingPreference === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => onChangeProcessingPreference(opt.id)}
-                    className={`rounded-lg border px-3 py-2 text-left transition-colors ${
-                      active
-                        ? 'border-[#5687ED] bg-[#282D38] text-[#E8ECF3]'
-                        : 'border-[#353B46] bg-[#171A21] text-[#A9B1C0] hover:text-[#E8ECF3]'
-                    }`}
-                  >
-                    <p className="text-[12.5px] font-medium">{opt.label}</p>
-                    <p className="text-[11px] text-[#8690A2] leading-snug mt-0.5">{opt.hint}</p>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-4 pt-1">
+          <div className="flex flex-wrap items-center gap-4">
             <div className="flex items-center gap-2 text-[#A9B1C0]">
               <span>Destination AI</span>
               <TargetAiSelect
@@ -708,41 +684,12 @@ export function HomePage({
                 disabled={busy}
               />
             </div>
-
-            <label className="flex items-center gap-2 text-[#A9B1C0]">
-              <span>Strategy</span>
-              <select
-                value={strategyOverride}
-                onChange={(e) =>
-                  setStrategyOverride(e.target.value as RefinementStrategyId | 'auto')
-                }
-                className="h-9 rounded-lg border border-[#353B46] bg-[#101217] px-2.5 text-[13px] text-[#E8ECF3] focus:border-[#5687ED] focus:outline-none"
-              >
-                {STRATEGY_OVERRIDES.map((opt) => (
-                  <option key={opt.id} value={opt.id}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="flex items-center gap-2 text-[#A9B1C0]">
-              <span>Style</span>
-              <select
-                value={selectedStyle}
-                onChange={(e) => setSelectedStyle(e.target.value)}
-                className="h-9 rounded-lg border border-[#353B46] bg-[#101217] px-2.5 text-[13px] text-[#E8ECF3] focus:border-[#5687ED] focus:outline-none"
-              >
-                {STYLE_OVERRIDES.map((opt) => (
-                  <option key={opt.id} value={opt.id}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <p className="text-[12px] text-[#8690A2]">
+              Project 1 automatically selects the most efficient refinement method for each prompt.
+            </p>
           </div>
 
-          {providerStatus.canCallExternal && processingPreference !== 'local_only' && (
+          {providerStatus.canCallExternal && (
             <label className="flex items-start gap-2.5 pt-2 border-t border-[#2E3440] text-[12.5px] text-[#A9B1C0] cursor-pointer select-none">
               <input
                 type="checkbox"
@@ -751,15 +698,15 @@ export function HomePage({
                 className="mt-0.5 h-4 w-4 rounded border-[#353B46] bg-[#101217] accent-[#5687ED]"
               />
               <span className="leading-relaxed">
-                Allow sending my prompt for refinement to{' '}
+                When a complex prompt benefits from external AI refinement, allow sending it to our
+                configured providers (
                 <strong className="text-[#E8ECF3] font-medium">
                   {providerStatus.authorizedProviders
                     .map((p) => (p === 'cloudflare' ? 'Cloudflare Workers AI' : 'Groq'))
                     .join(' and ')}
-                </strong>{' '}
-                (when needed for fallback). Persists across New Chat, may reset after a full page
-                refresh, does not send unrelated history or project files, and can be revoked
-                anytime.
+                </strong>
+                ). Simple prompts stay local. Session-only, excludes unrelated history, and can be
+                revoked anytime.
               </span>
             </label>
           )}
@@ -820,13 +767,7 @@ export function HomePage({
               }`}
             >
               <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">
-                {processingPreference === 'local_only'
-                  ? 'Local only'
-                  : processingPreference === 'ai_only'
-                    ? 'AI only'
-                    : 'Preferences'}
-              </span>
+              <span className="hidden sm:inline">Options</span>
             </button>
           </div>
 
@@ -856,8 +797,8 @@ export function HomePage({
         </div>
       </div>
 
-      {/* Quiet consent line only when external AI is usable and not local_only */}
-      {providerStatus.canCallExternal && processingPreference !== 'local_only' && !preferencesOpen && (
+      {/* Transparent informed consent line when external AI is available */}
+      {providerStatus.canCallExternal && !preferencesOpen && (
         <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[12px] text-[#8690A2]">
           <label className="inline-flex items-center gap-2 cursor-pointer select-none">
             <input
@@ -866,16 +807,10 @@ export function HomePage({
               onChange={(e) => (e.target.checked ? onGrantConsent() : onRevokeConsent())}
               className="h-3.5 w-3.5 rounded border-[#353B46] bg-[#20242D] accent-[#5687ED]"
             />
-            <span>
-              Allow AI processing (
-              {providerStatus.authorizedProviders
-                .map((p) => (p === 'cloudflare' ? 'Cloudflare Workers AI' : 'Groq'))
-                .join(' + ') || activeScopeModel}
-              )
-            </span>
+            <span>Allow external AI for complex prompts when needed</span>
           </label>
           <span className="text-[11px] text-[#6E7789]">
-            Session only · revocable anytime · history stays local
+            Simple prompts stay local · session-only · revocable anytime
           </span>
           {consentValid && (
             <button
@@ -959,7 +894,10 @@ export function HomePage({
                     {turn.kind === 'result' && turn.result ? (
                       <RefinementResultCard
                         result={turn.result}
-                        onCopySuccess={() => onNotify('Copied', 'Refined prompt copied.', 'info')}
+                        onCopySuccess={() => {
+                          trackEngagement({ event: 'copy' });
+                          onNotify('Copied', 'Refined prompt copied.', 'info');
+                        }}
                         onCopyError={() =>
                           onNotify(
                             'Clipboard blocked',
@@ -968,6 +906,9 @@ export function HomePage({
                           )
                         }
                         onEditSave={handleEditResultPrompt}
+                        onCompareToggle={(isOpen) => {
+                          if (isOpen) trackEngagement({ event: 'compare' });
+                        }}
                         onChangeTargetAi={handleChangeResultTarget}
                         onOpenPolicyWorkspace={(orig, prov) =>
                           onSendToPolicyIntelligence(orig, prov)

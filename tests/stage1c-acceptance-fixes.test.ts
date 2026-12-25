@@ -32,7 +32,8 @@ function makeServerPolicySnapshot(promptText: string): PolicySummarySnapshot {
 }
 
 test('Auto mode falls back to local refinement immediately after HTTP 429 without retrying or duplicating policy assessment', async () => {
-  const promptText = 'Review this API handler for SQL injection risks.';
+  const promptText =
+    'Design a multi-tenant API gateway architecture with rate limiting, idempotent webhooks, SQL injection defenses, zero downtime migration, and audit logs without paid tools.';
   let refineCalls = 0;
   let policyCalls = 0;
   const controller = new AbortController();
@@ -72,7 +73,8 @@ test('Auto mode falls back to local refinement immediately after HTTP 429 withou
 });
 
 test('Auto mode falls back to local refinement after provider 503 error and network failure without retrying or duplicating policy assessment', async () => {
-  const promptText = 'Draft a short onboarding guide for new teammates.';
+  const promptText =
+    'Architect a zero-downtime onboarding and IAM migration strategy for a multi-tenant SaaS platform balancing security compliance, rollback safety, and engineering velocity without paid tools.';
 
   // 1) Provider HTTP 503 error
   let refineCalls503 = 0;
@@ -172,7 +174,8 @@ test('AI-only mode never silently substitutes local refinement on 429, 503, or n
 });
 
 test('User cancellation produces no fallback, no notice, and no rate-limit trigger', async () => {
-  const promptText = 'Write a technical specification.';
+  const promptText =
+    'Design a distributed multi-tenant billing architecture with usage metering, idempotent webhooks, GST compliance, zero downtime migration, and rollback audit logs without paid tools.';
 
   // Pre-aborted signal
   let preRefineCalls = 0;
@@ -340,7 +343,7 @@ test('HomePage wires IME handlers, cancellation guards, shared submission runner
   assert.match(source, /onCompositionStart/);
   assert.match(source, /onCompositionEnd/);
   assert.match(source, /shouldSubmitOnComposerKeyDown/);
-  assert.match(source, /persists across New[\s\S]*refresh/i);
+  assert.match(source, /session-only[\s\S]*revocable anytime/i);
   assert.match(source, /evaluateLocalPolicyCheck\(/);
   assert.match(source, /onClick=\{handleCancel\}/);
 

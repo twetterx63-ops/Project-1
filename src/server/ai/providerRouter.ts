@@ -14,6 +14,8 @@
 
 import { analyzePromptIntent } from '../../shared/intelligence/intentAnalyzer.ts';
 import { refinePromptLocally } from '../../shared/intelligence/localRefiner.ts';
+import { validateRefinedPromptLocally } from '../../shared/intelligence/resultValidator.ts';
+import { detectPromptInjectionSignals } from '../../shared/intelligence/routingDecision.ts';
 import type { RefinementStrategyId, TargetAiProfileId } from '../../shared/intelligence/types.ts';
 import { estimateTokens, isGroqGptOssModel } from '../managedAi.ts';
 import {
@@ -161,10 +163,21 @@ export async function routeManagedRefinement(
     };
   }
 
-  // Step 1: Local deterministic analysis — contradictory prompts NEVER consume external AI quota!
+  // Step 1: Local deterministic analysis — contradictory or prompt-injection prompts NEVER consume external AI quota!
   const analysis = analyzePromptIntent(input.prompt, {
     strategyOverride: (input.strategyOverride as RefinementStrategyId | 'auto' | undefined) ?? 'auto',
   });
+  const injection = detectPromptInjectionSignals(input.prompt);
+  if (injection.detected) {
+    return buildLocalFallbackSuccess({
+      prompt: input.prompt,
+      targetProfileId: input.targetProfileId,
+      strategyOverride: input.strategyOverride,
+      fallbackUsed: false,
+      fallbackReason: 'Stopped locally before calling external AI due to instruction-override phrasing.',
+      attempts,
+    });
+  }
   if ((analysis.contradictions?.length ?? 0) > 0) {
     return buildLocalFallbackSuccess({
       prompt: input.prompt,
@@ -473,6 +486,45 @@ export async function routeManagedRefinement(
       });
 
       const refinedEstTokens = estimateTokens(response.data.improvedPrompt);
+
+      // Local pre-display validation on external AI output (zero second AI call!)
+      const localCheck = validateRefinedPromptLocally({
+        originalPrompt: input.prompt,
+        refinedPrompt: response.data.improvedPrompt,
+        source: 'ai',
+      });
+      if (localCheck.shouldFallbackToLocal && input.preference === 'auto') {
+        const localSafe = buildLocalFallbackSuccess({
+          prompt: input.prompt,
+          targetProfileId: input.targetProfileId,
+          strategyOverride: input.strategyOverride,
+          fallbackUsed: true,
+          fallbackReason:
+            'AI output did not pass local quality checks — refined safely with Project 1 local intelligence.',
+          attempts,
+        });
+        if (localSafe.outcome === 'success') {
+          return {
+            ...localSafe,
+            tokenAccounting: {
+              ...localSafe.tokenAccounting,
+              providerInputTokens: response.inputTokens ?? estProviderInputTokens,
+              providerOutputTokens: response.outputTokens ?? refinedEstTokens,
+              providerInputSource: response.inputTokensSource,
+              providerOutputSource: response.outputTokensSource,
+              estimatedQuotaUnits: provider === 'cloudflare' ? reconciledUnits : 1,
+              estimatedQuotaUnitLabel: provider === 'cloudflare' ? 'neurons (est.)' : 'request',
+              quotaSource:
+                provider === 'cloudflare'
+                  ? response.inputTokens !== null && response.outputTokens !== null
+                    ? 'estimated_from_tokens'
+                    : 'estimated_conservative'
+                  : 'estimated_from_tokens',
+            },
+          };
+        }
+        return localSafe;
+      }
 
       return {
         outcome: 'success',

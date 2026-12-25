@@ -810,73 +810,50 @@ export function buildKnowledgeGuidedRefinementInstructions(params: {
 
   const kbVersion = slice?.knowledgeBaseVersion ?? analysis.knowledgeBaseVersion;
   const detectedTasks: TaskCategoryId[] = [analysis.primaryTask, ...analysis.secondaryTasks];
-  const taskLines = (slice?.tasks ?? []).map(
-    (t) =>
-      `- ${t.name}: avoid ${t.unnecessaryAdditionsToAvoid.slice(0, 2).join('; ')}.`
-  );
-  const coreLines = (slice?.corePrinciples ?? []).map((p) => `- ${p.title}: ${p.directive}`);
-  const modelGuidanceLines = (slice?.modelProfile.promptingGuidance ?? []).slice(0, 3).map((g) => `- ${g}`);
-  const contextAvoidLines = analysis.contextAnalysis.irrelevant.slice(0, 2).map((i) => `- Avoid: ${i}`);
+  const topTask = slice?.tasks?.[0];
+  const taskAvoid = topTask ? topTask.unnecessaryAdditionsToAvoid[0] : undefined;
+  const modelTip = slice?.modelProfile.promptingGuidance?.[0];
 
-  const depthDirective =
+  const depthTag =
     analysis.refinementDepth === 'no_change'
-      ? 'Depth A (No change): The original prompt is already clear. Return it verbatim with explanation "Your prompt is already clear. No changes needed." and do NOT expand it.'
+      ? 'Depth:NO_CHANGE (return verbatim; explanation="Your prompt is already clear. No changes needed.")'
       : analysis.refinementDepth === 'light'
-        ? 'Depth B (Light): Keep the refined prompt concise and close to original scope. Do NOT add generic templates, unrequested controversies, research rubrics, or heavy sections.'
+        ? 'Depth:LIGHT (minimal polish, keep scope tight)'
         : analysis.refinementDepth === 'balanced'
-          ? 'Depth C (Balanced): Add concise, task-relevant clarity and structure while keeping all stated constraints intact.'
+          ? 'Depth:BALANCED (concise clarity/structure)'
           : analysis.refinementDepth === 'detailed'
-            ? 'Depth D (Detailed): Provide well-structured, comprehensive instructions proportionate to the stated technical/planning complexity.'
-            : 'Depth E (Clarification needed): Essential information is missing or requirements conflict. Do NOT invent missing facts; note the exact gap or conflict clearly in explanation and keyChanges.';
+            ? 'Depth:DETAILED (structured depth matching stated constraints)'
+            : 'Depth:CLARIFY (note missing info/conflicts; do not invent facts)';
 
-  const languageDirective =
+  const langRule =
     lang === 'ta'
-      ? 'Write improvedPrompt, explanation, and keyChanges in natural Tamil without appending English boilerplate. Keep code/identifiers/proper nouns intact when relevant.'
+      ? 'Lang:Tamil (keep output in Tamil; keep code/names).'
       : lang === 'mixed_ta_en'
-        ? 'Preserve the mixed Tamil-English style. Keep technical terminology, code, library names, and identifiers in English. Do NOT flatten everything into English or Tamil.'
-        : 'Keep improvedPrompt, explanation, and keyChanges in clear English (preserving any quoted non-English text verbatim).';
+        ? 'Lang:Mixed Ta+En (keep technical terms/code in English).'
+        : 'Lang:English (keep quoted non-English text verbatim).';
 
-  const targetLabel =
+  const targetShort =
     params.targetMode === 'profile' || params.targetProvider === 'generic'
-      ? `Platform profile: ${slice?.modelProfile.displayName ?? params.targetModel} (no verified exact model-version specs claimed)`
-      : `${params.targetProvider} (${params.targetModel})`;
+      ? slice?.modelProfile.displayName ?? params.targetModel
+      : `${params.targetProvider}/${params.targetModel}`;
 
-  const systemInstruction = `You are a prompt engineering assistant inside Project 1 (knowledge v${kbVersion}).
-Your ONLY job is to refine the user's prompt for ${targetLabel}. Do NOT answer or perform the user's actual task.
+  const systemInstruction = `Project 1 prompt refiner (KB v${kbVersion}). ONLY refine the prompt for ${targetShort}; NEVER answer/perform the task.
+Rules: Preserve intent, explicit constraints (counts, budgets, exclusions), and original script/language. ${langRule} No filler, placeholders (e.g. [INSERT ...]), invented facts/citations, unrequested limits, or output guarantees. Redact apparent secrets as <SECRET>. Keep explanation to 1 short sentence, keyChanges <=3 brief bullets. Return valid JSON only: {"improvedPrompt":"","explanation":"","keyChanges":[],"targetedAspects":[]}.`;
 
-Core principles:
-${coreLines.join('\n')}
-
-Strict boundaries:
-- Preserve original intent, all explicit constraints, and user language/script verbatim (do NOT auto-translate English, Tamil, or mixed Tamil-English unless requested).
-- ${languageDirective}
-- Do NOT introduce unrequested controversies, edge cases, assumptions, or requirements unless relevant.
-- Do NOT embed mandatory generic placeholders (such as [INSERT TONE] or [specify if applicable]) inside improvedPrompt. Keep improvedPrompt immediately usable.
-- Never invent personal beliefs, affiliations, facts, citations, prices, quotas, benchmarks, or model capabilities.
-- Never claim guaranteed outputs, account safety, or policy compliance.
-- If apparent secrets (API keys, passwords, emails) appear, replace them with safe placeholders (e.g. <API_KEY_PLACEHOLDER>).
-- Explain concise meaningful changes in explanation and keyChanges.
-- Return strictly valid JSON matching { improvedPrompt, explanation, keyChanges, targetedAspects }.`;
-
-  const constraintsBlock =
-    analysis.constraints.length > 0
-      ? `\nExplicit constraints to preserve: ${analysis.constraints.join(' | ')}`
-      : '';
-  const conflictBlock =
-    analysis.importantAmbiguities.length > 0
-      ? `\nImportant gaps/conflicts detected: ${analysis.importantAmbiguities.join(' | ')}`
-      : '';
-
-  const promptDirective = `Detected task(s): ${detectedTasks.join(', ')} (deterministic heuristic)
-${depthDirective}
-Task guidance:
-${taskLines.join('\n')}
-${contextAvoidLines.join('\n')}
-Platform prompting guidance (${slice?.modelProfile.displayName ?? 'Generic'}):
-${modelGuidanceLines.join('\n')}
-Requested action: ${ACTION_DIRECTIVES[params.action]}
-Requested style: ${STYLE_DIRECTIVES[params.style]}
-Language detected: ${analysis.language.label}${constraintsBlock}${conflictBlock}`;
+  const directiveParts = [
+    `Task:${detectedTasks.join(',')}`,
+    depthTag,
+    `Action:${params.action} Style:${params.style}`,
+  ];
+  if (taskAvoid) directiveParts.push(`Avoid:${taskAvoid}`);
+  if (modelTip) directiveParts.push(`Tip:${modelTip}`);
+  if (analysis.constraints.length > 0) {
+    directiveParts.push(`Keep:${analysis.constraints.join(' | ')}`);
+  }
+  if (analysis.importantAmbiguities.length > 0) {
+    directiveParts.push(`Gaps:${analysis.importantAmbiguities.join(' | ')}`);
+  }
+  const promptDirective = directiveParts.join('\n');
 
   return {
     systemInstruction,

@@ -12,6 +12,8 @@ import { refinePromptLocally } from './localRefiner';
 import { evaluateLocalPolicyCheck } from './localPolicyCheck';
 import { detectScriptInfo } from './multilingual';
 import { resolveProcessingPlan, type ProcessingPreference } from './processingMode';
+import { validateRefinedPromptLocally } from './resultValidator';
+import { evaluateRefinementRouting, type RefinementRoutingDecisionId } from './routingDecision';
 import { buildRecommendedAiHint, selectRefinementStrategy } from './strategySelector';
 import { getTargetAiProfile } from './targetProfiles';
 import { computeTokenEstimateSummary } from './tokenEstimator';
@@ -179,6 +181,9 @@ function buildLocalResultCard(params: {
   provenanceReason?: string;
   fallbackUsed?: boolean;
   providerAttempts?: ProviderAttemptSummary[];
+  routingDecision?: RefinementRoutingDecisionId;
+  routingReason?: string;
+  validationIssues?: string[];
   nowIso: string;
 }): PromptIntelligenceResult {
   const local = refinePromptLocally(params.promptText, {
@@ -239,6 +244,9 @@ function buildLocalResultCard(params: {
     clarificationQuestions: local.clarificationQuestions,
     contextBreakdown: local.contextBreakdown,
     detectionMethod: local.detectionMethod,
+    routingDecision: params.routingDecision,
+    routingReason: params.routingReason,
+    validationIssues: params.validationIssues,
     createdAtIso: params.nowIso,
   };
 }
@@ -255,11 +263,20 @@ export async function executePromptSubmission(
     return { outcome: 'cancelled' };
   }
 
-  // Contradictory prompt guard: ALWAYS stop before any external AI call so zero quota is consumed.
+  // Stage 2A.6: Run deterministic local-first routing engine BEFORE any external AI call.
+  // Zero AI calls are ever used just to classify or route a prompt.
   const preAnalysis = analyzePromptIntent(promptText, {
     strategyOverride: input.strategyOverride,
   });
-  if ((preAnalysis.contradictions?.length ?? 0) > 0) {
+  const routing = evaluateRefinementRouting(promptText, {
+    strategyOverride: input.strategyOverride,
+  });
+
+  // Contradictions, missing essential context, or prompt-injection payloads ALWAYS stay local.
+  if (
+    (preAnalysis.contradictions?.length ?? 0) > 0 ||
+    routing.signals.promptInjectionDetected
+  ) {
     const policyCheck = input.policyCheckEnabled
       ? evaluateLocalPolicyCheck(promptText, policyProvider)
       : null;
@@ -271,7 +288,34 @@ export async function executePromptSubmission(
         targetAi: input.targetAi,
         strategyOverride: input.strategyOverride,
         policyCheck,
-        provenanceReason: 'Contradictory instructions detected — stopped before calling external AI so no quota was used.',
+        provenanceReason: routing.signals.promptInjectionDetected
+          ? 'Potential instruction-override phrasing detected — kept local and not sent to external AI.'
+          : 'Contradictory instructions detected — stopped before calling external AI so no quota was used.',
+        routingDecision: routing.decision,
+        routingReason: routing.reason,
+        nowIso,
+      }),
+      rateLimited: false,
+      shouldRefreshWorkspace: false,
+    };
+  }
+
+  // In unified Auto mode, handle NO_CHANGE_REQUIRED, LOCAL_REFINEMENT, and CLARIFICATION_REQUIRED
+  // directly with Project 1 local intelligence — zero external AI quota consumed!
+  if (input.preference === 'auto' && !routing.shouldCallExternalAi) {
+    const policyCheck = input.policyCheckEnabled
+      ? evaluateLocalPolicyCheck(promptText, policyProvider)
+      : null;
+    return {
+      outcome: 'result',
+      result: buildLocalResultCard({
+        id: `local-${idSeed}`,
+        promptText,
+        targetAi: input.targetAi,
+        strategyOverride: input.strategyOverride,
+        policyCheck,
+        routingDecision: routing.decision,
+        routingReason: routing.reason,
         nowIso,
       }),
       rateLimited: false,
@@ -312,6 +356,8 @@ export async function executePromptSubmission(
         strategyOverride: input.strategyOverride,
         policyCheck,
         provenanceReason: plan.autoFallbackToLocal ? plan.reason : undefined,
+        routingDecision: routing.decision,
+        routingReason: routing.reason,
         nowIso,
       }),
       rateLimited: false,
@@ -493,6 +539,37 @@ export async function executePromptSubmission(
     };
   }
 
+  // Local pre-display validation (zero second AI call!)
+  const validation = validateRefinedPromptLocally({
+    originalPrompt: promptText,
+    refinedPrompt: improved,
+    source: 'ai',
+  });
+  const validationMessages = validation.issues.map((i) => i.message);
+
+  if (validation.shouldFallbackToLocal && input.preference === 'auto') {
+    return {
+      outcome: 'result',
+      result: buildLocalResultCard({
+        id: `local-${idSeed}`,
+        promptText,
+        targetAi: input.targetAi,
+        strategyOverride: input.strategyOverride,
+        policyCheck: existingPolicyCheck,
+        provenanceReason:
+          'Local quality check caught an issue with the AI draft — used Project 1 local refinement instead.',
+        fallbackUsed: true,
+        providerAttempts: sanitizedAttempts,
+        routingDecision: routing.decision,
+        routingReason: routing.reason,
+        validationIssues: validationMessages,
+        nowIso,
+      }),
+      rateLimited: false,
+      shouldRefreshWorkspace: true,
+    };
+  }
+
   return {
     outcome: 'result',
     result: {
@@ -555,6 +632,9 @@ export async function executePromptSubmission(
       clarificationQuestions: refinePayload.clarificationQuestions ?? localAnalysis.importantAmbiguities,
       contextBreakdown: localAnalysis.contextAnalysis,
       detectionMethod: refinePayload.detectionMethod ?? localAnalysis.detectionMethod,
+      routingDecision: routing.decision,
+      routingReason: routing.reason,
+      validationIssues: validationMessages.length > 0 ? validationMessages : undefined,
       createdAtIso: nowIso,
     },
     rateLimited: false,

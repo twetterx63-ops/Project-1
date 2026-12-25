@@ -11,4 +11,6 @@ export * from './policyFreshness';
 export * from './policyRules';
 export * from './localPolicyCheck';
 export * from './composerInput';
+export * from './routingDecision';
+export * from './resultValidator';
 export * from './submissionRunner';

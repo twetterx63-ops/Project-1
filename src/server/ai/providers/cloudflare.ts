@@ -193,7 +193,9 @@ export async function refineWithCloudflare(params: ProviderCallRequest & {
         messages: [
           {
             role: 'system',
-            content: `${params.systemInstruction}\nReturn strictly valid JSON matching the required keys (improvedPrompt, explanation, keyChanges, targetedAspects). Preserve Unicode scripts such as Tamil verbatim.`,
+            content: params.systemInstruction.includes('improvedPrompt')
+              ? params.systemInstruction
+              : `${params.systemInstruction}\nReturn valid JSON: {"improvedPrompt":"","explanation":"","keyChanges":[],"targetedAspects":[]}. Preserve original script verbatim.`,
           },
           {
             role: 'user',

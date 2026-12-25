@@ -646,7 +646,9 @@ export async function refineWithGroq(params: {
     messages: [
       {
         role: 'system',
-        content: `${systemInstruction}\nKeep explanation to 1 short sentence and keyChanges to at most 3 brief bullets. Preserve Unicode scripts such as Tamil verbatim. Return strictly valid JSON only with keys: improvedPrompt, explanation, keyChanges, targetedAspects.`,
+        content: systemInstruction.includes('improvedPrompt')
+          ? systemInstruction
+          : `${systemInstruction}\nReturn valid JSON: {"improvedPrompt":"","explanation":"","keyChanges":[],"targetedAspects":[]}. Preserve original script verbatim.`,
       },
       { role: 'user', content: userInput },
     ],

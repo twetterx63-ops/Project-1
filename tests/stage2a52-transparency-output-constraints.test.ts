@@ -285,7 +285,7 @@ test('5. Router sanitizes raw provider errors across attempts and fallbackReason
 test('6. submissionRunner exposes exact provenance-backed labels and sanitized ordered attempts', async () => {
   const cfOut = await executePromptSubmission({
     promptText: 'Explain osmosis clearly.',
-    preference: 'auto',
+    preference: 'ai_only',
     externalAvailable: true,
     externalStateLabel: 'Available',
     consentGrantedForScope: true,
@@ -314,7 +314,7 @@ test('6. submissionRunner exposes exact provenance-backed labels and sanitized o
 
   const groqOut = await executePromptSubmission({
     promptText: 'Explain osmosis clearly.',
-    preference: 'auto',
+    preference: 'ai_only',
     externalAvailable: true,
     externalStateLabel: 'Available',
     consentGrantedForScope: true,

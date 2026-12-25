@@ -202,6 +202,11 @@ export interface PromptIntelligenceResult {
   clarificationQuestions?: string[];
   contextBreakdown?: ContextBreakdown;
   detectionMethod?: 'deterministic_knowledge_heuristic' | 'user_override';
+  /** Stage 2A.6 deterministic local-first routing decision */
+  routingDecision?: 'NO_CHANGE_REQUIRED' | 'LOCAL_REFINEMENT' | 'CLARIFICATION_REQUIRED' | 'AI_REFINEMENT_REQUIRED';
+  routingReason?: string;
+  /** True when local pre-display validation caught an issue and fell back safely */
+  validationIssues?: string[];
   createdAtIso: string;
 }
 

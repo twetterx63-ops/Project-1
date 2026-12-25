@@ -1,4 +1,4 @@
-// Bounded in-memory background usage & conversion intelligence store (Stage 2A.6).
+// Bounded in-memory background usage & conversion intelligence store (Stage 2A.6.1).
 // STRICT INVARIANT: Stores strictly numeric counters and allowlisted enum labels.
 // NEVER stores prompt text, refined prompts, emails, IP addresses, or credentials.
 // Note: Resets on server restart until the proposed DB migration is approved & applied.
@@ -8,8 +8,27 @@ import type {
   EngagementEventName,
 } from '../shared/analytics/events.ts';
 
+export interface ProviderUsageMetricsBucket {
+  successCount: number;
+  failedCount: number;
+  attemptsWithUnknownUsage: number;
+  inputTokensReported: number | null;
+  inputTokensEstimated: number | null;
+  outputTokensReported: number | null;
+  outputTokensEstimated: number | null;
+  reasoningTokensReported: number | null;
+  failedInputTokensEstimated: number | null;
+  failedOutputTokensEstimated: number | null;
+  estimatedNeurons: number | null;
+}
+
 interface MetricsState {
   sinceIso: string;
+  totalSubmissions: number;
+  successfulRefinements: number;
+  localFallbackCount: number;
+  validationFailureCount: number;
+  constraintFailureCount: number;
   routingDecisions: Record<AnalyticsRoutingDecision, number>;
   executionCounts: {
     local: number;
@@ -20,6 +39,10 @@ interface MetricsState {
     cloudflareFailed: number;
     groqSuccess: number;
     groqFailed: number;
+  };
+  providerDetails: {
+    cloudflare: ProviderUsageMetricsBucket;
+    groq: ProviderUsageMetricsBucket;
   };
   tokenTotals: {
     externalInputActual: number;
@@ -38,9 +61,37 @@ interface MetricsState {
   };
 }
 
+function createEmptyProviderBucket(): ProviderUsageMetricsBucket {
+  return {
+    successCount: 0,
+    failedCount: 0,
+    attemptsWithUnknownUsage: 0,
+    inputTokensReported: null,
+    inputTokensEstimated: null,
+    outputTokensReported: null,
+    outputTokensEstimated: null,
+    reasoningTokensReported: null,
+    failedInputTokensEstimated: null,
+    failedOutputTokensEstimated: null,
+    estimatedNeurons: null,
+  };
+}
+
+function addNullable(current: number | null, delta: number | null | undefined): number | null {
+  if (typeof delta !== 'number' || !Number.isFinite(delta) || delta < 0) {
+    return current;
+  }
+  return (current ?? 0) + delta;
+}
+
 function createInitialState(): MetricsState {
   return {
     sinceIso: new Date().toISOString(),
+    totalSubmissions: 0,
+    successfulRefinements: 0,
+    localFallbackCount: 0,
+    validationFailureCount: 0,
+    constraintFailureCount: 0,
     routingDecisions: {
       NO_CHANGE_REQUIRED: 0,
       LOCAL_REFINEMENT: 0,
@@ -56,6 +107,10 @@ function createInitialState(): MetricsState {
       cloudflareFailed: 0,
       groqSuccess: 0,
       groqFailed: 0,
+    },
+    providerDetails: {
+      cloudflare: createEmptyProviderBucket(),
+      groq: createEmptyProviderBucket(),
     },
     tokenTotals: {
       externalInputActual: 0,
@@ -84,6 +139,9 @@ function createInitialState(): MetricsState {
 export class IntelligenceMetricsCollector {
   private state: MetricsState = createInitialState();
 
+  /**
+   * Client-reported privacy-safe engagement event (distinct from server-authoritative API stats).
+   */
   recordEngagement(event: {
     event: EngagementEventName;
     routingDecision?: AnalyticsRoutingDecision;
@@ -106,15 +164,59 @@ export class IntelligenceMetricsCollector {
     }
   }
 
+  /**
+   * Server-authoritative submission & adaptive routing outcome.
+   */
+  recordServerSubmission(params: {
+    succeeded: boolean;
+    routingDecision?: AnalyticsRoutingDecision;
+    executionMode?: 'local' | 'external_ai';
+    language?: 'en' | 'ta' | 'mixed_ta_en' | 'other';
+    fallbackUsed?: boolean;
+    validationIssueKinds?: string[];
+  }): void {
+    this.state.totalSubmissions += 1;
+    if (params.succeeded) {
+      this.state.successfulRefinements += 1;
+    }
+    if (params.routingDecision) {
+      this.state.routingDecisions[params.routingDecision] += 1;
+    }
+    if (params.executionMode === 'local') {
+      this.state.executionCounts.local += 1;
+    } else if (params.executionMode === 'external_ai') {
+      this.state.executionCounts.externalAi += 1;
+    }
+    if (params.language) {
+      this.state.languageCounts[params.language] += 1;
+    }
+    if (params.fallbackUsed) {
+      this.state.localFallbackCount += 1;
+    }
+    if (Array.isArray(params.validationIssueKinds) && params.validationIssueKinds.length > 0) {
+      this.state.validationFailureCount += 1;
+      if (params.validationIssueKinds.some((k) => /constraint|negative|number|length|language|script/i.test(k))) {
+        this.state.constraintFailureCount += 1;
+      }
+    }
+  }
+
+  /**
+   * Server-authoritative provider attempt outcome.
+   * Unknown provider-reported usage stays null — never converted to fake 0.
+   */
   recordProviderOutcome(params: {
     provider: 'cloudflare' | 'groq';
     ok: boolean;
     inputTokens: number | null;
     outputTokens: number | null;
+    reasoningTokens?: number | null;
     inputTokensSource?: 'provider_reported' | 'estimated' | 'none';
     outputTokensSource?: 'provider_reported' | 'estimated' | 'none';
+    quotaUnits?: number | null;
     estimatedCostInr?: number;
   }): void {
+    const bucket = this.state.providerDetails[params.provider];
     if (params.provider === 'cloudflare') {
       if (params.ok) this.state.providerAttempts.cloudflareSuccess += 1;
       else this.state.providerAttempts.cloudflareFailed += 1;
@@ -123,24 +225,53 @@ export class IntelligenceMetricsCollector {
       else this.state.providerAttempts.groqFailed += 1;
     }
 
+    if (params.provider === 'cloudflare' && typeof params.quotaUnits === 'number' && params.quotaUnits >= 0) {
+      bucket.estimatedNeurons = addNullable(bucket.estimatedNeurons, params.quotaUnits);
+    }
+
+    const hasKnownInput = typeof params.inputTokens === 'number' && params.inputTokens >= 0;
+    const hasKnownOutput = typeof params.outputTokens === 'number' && params.outputTokens >= 0;
+    if (!hasKnownInput && !hasKnownOutput) {
+      bucket.attemptsWithUnknownUsage += 1;
+    }
+
     if (params.ok) {
+      bucket.successCount += 1;
       this.state.tokenTotals.externalRefinementsCounted += 1;
-      if (typeof params.inputTokens === 'number' && params.inputTokens >= 0) {
+      if (hasKnownInput) {
         if (params.inputTokensSource === 'provider_reported') {
-          this.state.tokenTotals.externalInputActual += params.inputTokens;
+          bucket.inputTokensReported = addNullable(bucket.inputTokensReported, params.inputTokens);
+          this.state.tokenTotals.externalInputActual += params.inputTokens!;
         } else {
-          this.state.tokenTotals.externalInputEstimated += params.inputTokens;
+          bucket.inputTokensEstimated = addNullable(bucket.inputTokensEstimated, params.inputTokens);
+          this.state.tokenTotals.externalInputEstimated += params.inputTokens!;
         }
       }
-      if (typeof params.outputTokens === 'number' && params.outputTokens >= 0) {
+      if (hasKnownOutput) {
         if (params.outputTokensSource === 'provider_reported') {
-          this.state.tokenTotals.externalOutputActual += params.outputTokens;
+          bucket.outputTokensReported = addNullable(bucket.outputTokensReported, params.outputTokens);
+          this.state.tokenTotals.externalOutputActual += params.outputTokens!;
         } else {
-          this.state.tokenTotals.externalOutputEstimated += params.outputTokens;
+          bucket.outputTokensEstimated = addNullable(bucket.outputTokensEstimated, params.outputTokens);
+          this.state.tokenTotals.externalOutputEstimated += params.outputTokens!;
         }
+      }
+      if (typeof params.reasoningTokens === 'number' && params.reasoningTokens >= 0) {
+        bucket.reasoningTokensReported = addNullable(bucket.reasoningTokensReported, params.reasoningTokens);
       }
       if (typeof params.estimatedCostInr === 'number' && params.estimatedCostInr >= 0) {
         this.state.estimatedOperatingCostInr += params.estimatedCostInr;
+      }
+    } else {
+      bucket.failedCount += 1;
+      if (hasKnownInput) {
+        bucket.failedInputTokensEstimated = addNullable(bucket.failedInputTokensEstimated, params.inputTokens);
+      }
+      if (hasKnownOutput) {
+        bucket.failedOutputTokensEstimated = addNullable(bucket.failedOutputTokensEstimated, params.outputTokens);
+      }
+      if (typeof params.reasoningTokens === 'number' && params.reasoningTokens >= 0) {
+        bucket.reasoningTokensReported = addNullable(bucket.reasoningTokensReported, params.reasoningTokens);
       }
     }
   }
@@ -152,6 +283,10 @@ export class IntelligenceMetricsCollector {
       totalExecutions > 0
         ? Math.round((this.state.executionCounts.local / totalExecutions) * 1000) / 10
         : null;
+    const externalAiProcessingRatioPct =
+      totalExecutions > 0
+        ? Math.round((this.state.executionCounts.externalAi / totalExecutions) * 1000) / 10
+        : null;
     const extCount = this.state.tokenTotals.externalRefinementsCounted;
     const totalExtTokens =
       this.state.tokenTotals.externalInputActual +
@@ -161,17 +296,45 @@ export class IntelligenceMetricsCollector {
 
     return {
       sinceIso: this.state.sinceIso,
-      persistenceMode: 'in_memory_pending_migration' as const,
+      persistenceMode: 'session_only_pending_migration' as const,
       containsPromptContent: false as const,
+      totalSubmissions: this.state.totalSubmissions,
+      successfulRefinements: this.state.successfulRefinements,
+      localFallbackCount: this.state.localFallbackCount,
+      validationFailureCount: this.state.validationFailureCount,
+      constraintFailureCount: this.state.constraintFailureCount,
       routingDecisions: { ...this.state.routingDecisions },
       executionCounts: { ...this.state.executionCounts },
       localProcessingRatioPct,
+      externalAiProcessingRatioPct,
       providerAttempts: { ...this.state.providerAttempts },
+      providerDetails: {
+        cloudflare: { ...this.state.providerDetails.cloudflare },
+        groq: { ...this.state.providerDetails.groq },
+      },
       tokenTotals: { ...this.state.tokenTotals },
       avgTokensPerExternalRefinement:
         extCount > 0 ? Math.round(totalExtTokens / extCount) : null,
+      tokenOverheadComparison: {
+        baselineAvgSystemTokens: 846,
+        currentAvgSystemTokens: 231,
+        estimatedReductionPct: 72.7,
+        source: 'measured_stage2a6_instruction_benchmark' as const,
+      },
       estimatedOperatingCostInr:
         Math.round(this.state.estimatedOperatingCostInr * 100) / 100,
+      serverAuthoritativeUsage: {
+        totalSubmissions: this.state.totalSubmissions,
+        successfulRefinements: this.state.successfulRefinements,
+        localFallbackCount: this.state.localFallbackCount,
+        validationFailureCount: this.state.validationFailureCount,
+        constraintFailureCount: this.state.constraintFailureCount,
+        providerDetails: {
+          cloudflare: { ...this.state.providerDetails.cloudflare },
+          groq: { ...this.state.providerDetails.groq },
+        },
+      },
+      clientReportedEngagement: { ...this.state.engagement },
       engagement: { ...this.state.engagement },
       languageCounts: { ...this.state.languageCounts },
     };
@@ -185,9 +348,8 @@ export class IntelligenceMetricsCollector {
 export const defaultIntelligenceMetrics = new IntelligenceMetricsCollector();
 
 /**
- * Verifies whether an authenticated email is authorized to view admin-only
- * infrastructure and intelligence metrics. Uses process.env.ADMIN_EMAILS
- * (comma-separated) — never hardcoded secrets.
+ * Verifies whether an email address matches process.env.ADMIN_EMAILS
+ * (comma-separated, case-insensitive). Fails closed when unset or empty.
  */
 export function isAuthorizedAdminEmail(email?: string | null): boolean {
   const normalized = (email ?? '').trim().toLowerCase();
@@ -199,4 +361,17 @@ export function isAuthorizedAdminEmail(email?: string | null): boolean {
     .map((e) => e.trim().toLowerCase())
     .filter(Boolean);
   return allowlist.includes(normalized);
+}
+
+/**
+ * Strict administrator authorization gate (Stage 2A.6.1).
+ * Requires BOTH verified email ownership (email_verified === true from Firebase ID token)
+ * AND membership in the server-side ADMIN_EMAILS allowlist.
+ * Fails closed whenever email_verified is false/missing or ADMIN_EMAILS is unset.
+ */
+export function isVerifiedAdminUser(
+  user?: { email?: string | null; email_verified?: boolean | null } | null
+): boolean {
+  if (!user || user.email_verified !== true) return false;
+  return isAuthorizedAdminEmail(user.email);
 }

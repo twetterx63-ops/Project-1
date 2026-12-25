@@ -34,6 +34,7 @@ import type { TargetAiProfileId } from './utils/targetAi';
 import {
   EXTERNAL_REFINEMENT_SCOPE,
   isConsentGrantValid,
+  migrateLegacyProcessingPreference,
   type ConsentGrant,
   type ConsentScopeKey,
   type ProcessingPreference,
@@ -53,6 +54,7 @@ import { ActivityLogsPage } from './components/pages/ActivityLogsPage';
 import { IntegrationsPage } from './components/pages/IntegrationsPage';
 import { ReportsPage } from './components/pages/ReportsPage';
 import { SettingsPage } from './components/pages/SettingsPage';
+import { AdminConsolePage } from './components/pages/AdminConsolePage';
 import { ExplainPolicyGuardPage } from './components/pages/ExplainPolicyGuardPage';
 import { BusinessModelPage } from './components/pages/BusinessModelPage';
 
@@ -83,6 +85,7 @@ interface SessionContext {
   budget: {
     monthlyCapInr: number;
   };
+  isAdmin?: boolean;
 }
 
 const QUICK_PAGES: { id: PageId; label: string; description: string }[] = [
@@ -91,7 +94,8 @@ const QUICK_PAGES: { id: PageId; label: string; description: string }[] = [
   { id: 'prompt-history', label: 'Prompt History', description: 'Personal library of saved prompt refinements' },
   { id: 'usage', label: 'AI Intelligence', description: 'Prompt activity, model usage, and optional API records' },
   { id: 'policy', label: 'Policy Intelligence', description: 'Deterministic risk checks and consent-gated review' },
-  { id: 'settings', label: 'Settings', description: 'Account, AI preferences, privacy, retention, and system info' },
+  { id: 'settings', label: 'Settings', description: 'Account, prompt preferences, privacy, plan & usage, and tools' },
+  { id: 'admin', label: 'Admin Console', description: 'Administrator-only routing, quotas, quality, and account metrics' },
   { id: 'prompt-intelligence', label: 'Prompt Intelligence', description: 'Full prompt refinement studio and offline Manual Builder' },
   { id: 'knowledge', label: 'Knowledge Files', description: 'Document storage (not yet available)' },
   { id: 'important-prompts', label: 'Important Prompts', description: 'Pinned prompts (not yet available)' },
@@ -173,14 +177,16 @@ export default function App() {
     }
   };
 
-  // Non-sensitive UI processing preference ('auto' | 'local_only' | 'ai_only').
-  // Consent itself is NEVER enabled by default and stays bound to account/provider/model/scope.
+  // Privacy preference ('auto' | 'local_only'). Legacy 'ai_only' is migrated cleanly to 'auto'
+  // so customers are never trapped in a hidden mode while explicit 'local_only' opt-out is preserved.
   const [processingPreference, setProcessingPreference] = useState<ProcessingPreference>(() => {
     try {
       const saved = window.localStorage.getItem('p1_processing_preference');
-      if (saved === 'auto' || saved === 'local_only' || saved === 'ai_only') {
-        return saved;
+      const { preference, migrated } = migrateLegacyProcessingPreference(saved);
+      if (migrated) {
+        window.localStorage.setItem('p1_processing_preference', preference);
       }
+      return preference;
     } catch {
       // Ignore storage access errors
     }
@@ -188,13 +194,14 @@ export default function App() {
   });
 
   const handleSetProcessingPreference = (next: ProcessingPreference) => {
-    setProcessingPreference(next);
+    const { preference } = migrateLegacyProcessingPreference(next);
+    setProcessingPreference(preference);
     try {
-      window.localStorage.setItem('p1_processing_preference', next);
+      window.localStorage.setItem('p1_processing_preference', preference);
     } catch {
       // Ignore storage access errors
     }
-    if (next === 'local_only') {
+    if (preference === 'local_only') {
       // Immediately clear active in-memory external consent when user chooses Local only
       setConsentGrant(null);
     }
@@ -588,13 +595,16 @@ export default function App() {
     setConsentGrant(null);
   }, []);
 
+  const isVerifiedAdmin = isAuthenticated && Boolean(session?.isAdmin);
+
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const matchedPages = QUICK_PAGES.filter(
       (p) =>
-        !q ||
-        p.label.toLowerCase().includes(q) ||
-        p.description.toLowerCase().includes(q)
+        ((p.id !== 'admin' && p.id !== 'business') || isVerifiedAdmin) &&
+        (!q ||
+          p.label.toLowerCase().includes(q) ||
+          p.description.toLowerCase().includes(q))
     );
     const matchedLogs = q
       ? activityLogs
@@ -607,7 +617,7 @@ export default function App() {
           .slice(0, 4)
       : [];
     return { matchedPages, matchedLogs };
-  }, [searchQuery, activityLogs]);
+  }, [searchQuery, activityLogs, isVerifiedAdmin]);
 
   return (
     <div className="min-h-screen flex bg-[#101217] text-[#E8ECF3]">
@@ -625,6 +635,7 @@ export default function App() {
         onCloseMobile={() => setMobileMenuOpen(false)}
         pendingReviews={isAuthenticated ? 0 : pendingReviewsCount}
         authStatus={authStatus}
+        isAdmin={isVerifiedAdmin}
       />
 
       <div className="flex-1 min-w-0 flex flex-col">
@@ -643,6 +654,8 @@ export default function App() {
           }
           activeProviderState={resolvedTopBarProvider.state}
           activeProviderDetail={resolvedTopBarProvider.detail}
+          authorizedProviders={resolvedTopBarProvider.authorizedProviders}
+          applicationLimits={managedAiSummary?.multiProvider?.applicationLimits ?? null}
           sidebarCollapsed={sidebarCollapsed}
           onExpandSidebar={() => setSidebarCollapsed(false)}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
@@ -659,7 +672,7 @@ export default function App() {
           onSignOut={() => void handleSignOut()}
         />
 
-        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-4 sm:py-5 max-w-[1480px] w-full mx-auto">
+        <main className="flex-1 w-full min-w-0 px-4 sm:px-5 lg:px-8 py-4 sm:py-6">
           {activePage === 'overview' && (
             <HomePage
               authStatus={authStatus}
@@ -842,6 +855,9 @@ export default function App() {
               onChangeBudget={setMonthlyBudget}
               defaultTargetAi={defaultTargetAi}
               onChangeDefaultTargetAi={handleSetDefaultTargetAi}
+              processingPreference={processingPreference}
+              onChangeProcessingPreference={handleSetProcessingPreference}
+              applicationLimits={managedAiSummary?.multiProvider?.applicationLimits ?? null}
               onResetDemo={handleResetDemo}
               isAuthenticated={isAuthenticated}
               displayName={session?.user.displayName ?? ''}
@@ -861,9 +877,39 @@ export default function App() {
             />
           )}
 
+          {activePage === 'admin' && (
+            isVerifiedAdmin ? (
+              <AdminConsolePage
+                isAuthenticated={isAuthenticated}
+                onNavigate={handleSelectPage}
+                onNotify={pushToast}
+              />
+            ) : (
+              <div className="max-w-xl mx-auto mt-12 rounded-xl border border-red-500/40 bg-red-950/20 p-6 text-center space-y-2">
+                <h1 className="text-[18px] font-semibold text-red-200">Access restricted</h1>
+                <p className="text-[14px] text-red-100/90">
+                  Verified administrator access is required to view the Admin Console.
+                </p>
+              </div>
+            )
+          )}
+
           {activePage === 'explain' && <ExplainPolicyGuardPage />}
 
-          {activePage === 'business' && <BusinessModelPage />}
+          {activePage === 'business' && (
+            isVerifiedAdmin ? (
+              <div className="w-full max-w-[1600px] mx-auto">
+                <BusinessModelPage />
+              </div>
+            ) : (
+              <div className="max-w-xl mx-auto mt-12 rounded-xl border border-red-500/40 bg-red-950/20 p-6 text-center space-y-2">
+                <h1 className="text-[18px] font-semibold text-red-200">Access restricted</h1>
+                <p className="text-[14px] text-red-100/90">
+                  Business model planning tools are available only to verified administrators.
+                </p>
+              </div>
+            )
+          )}
         </main>
       </div>
 

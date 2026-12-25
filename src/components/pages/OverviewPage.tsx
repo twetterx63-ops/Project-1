@@ -385,7 +385,7 @@ export function OverviewPage({
   const isLoadingView = authStatus === 'loading' || (isLive && liveLoading && !live);
 
   return (
-    <div className="space-y-6">
+    <div className="w-full max-w-[1600px] mx-auto space-y-6">
       {/* Page Header */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div className="min-w-0">

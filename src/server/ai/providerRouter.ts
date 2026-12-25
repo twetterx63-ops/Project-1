@@ -15,7 +15,10 @@
 import { analyzePromptIntent } from '../../shared/intelligence/intentAnalyzer.ts';
 import { refinePromptLocally } from '../../shared/intelligence/localRefiner.ts';
 import { validateRefinedPromptLocally } from '../../shared/intelligence/resultValidator.ts';
-import { detectPromptInjectionSignals } from '../../shared/intelligence/routingDecision.ts';
+import {
+  evaluateRefinementRouting,
+  type RefinementRoutingDecisionId,
+} from '../../shared/intelligence/routingDecision.ts';
 import type { RefinementStrategyId, TargetAiProfileId } from '../../shared/intelligence/types.ts';
 import { estimateTokens, isGroqGptOssModel } from '../managedAi.ts';
 import {
@@ -57,6 +60,10 @@ function buildLocalFallbackSuccess(params: {
   fallbackUsed: boolean;
   fallbackReason?: string;
   attempts: ProviderAttemptAudit[];
+  routingDecision?: RefinementRoutingDecisionId;
+  routingReason?: string;
+  validationIssues?: string[];
+  validationIssueKinds?: string[];
 }): RouterRefinementResult {
   const local = refinePromptLocally(params.prompt, {
     targetProfileId: (params.targetProfileId as TargetAiProfileId | undefined) ?? 'auto',
@@ -90,6 +97,10 @@ function buildLocalFallbackSuccess(params: {
     },
     billingSource: 'local_deterministic',
     estimatedCostInr: 0,
+    routingDecision: params.routingDecision,
+    routingReason: params.routingReason,
+    validationIssues: params.validationIssues,
+    validationIssueKinds: params.validationIssueKinds,
   };
 }
 
@@ -163,12 +174,13 @@ export async function routeManagedRefinement(
     };
   }
 
-  // Step 1: Local deterministic analysis — contradictory or prompt-injection prompts NEVER consume external AI quota!
-  const analysis = analyzePromptIntent(input.prompt, {
+  // Step 1: Server-side deterministic local-first routing enforcement (Stage 2A.6.1).
+  // External AI is permitted ONLY when evaluateRefinementRouting returns AI_REFINEMENT_REQUIRED.
+  const routing = evaluateRefinementRouting(input.prompt, {
     strategyOverride: (input.strategyOverride as RefinementStrategyId | 'auto' | undefined) ?? 'auto',
   });
-  const injection = detectPromptInjectionSignals(input.prompt);
-  if (injection.detected) {
+
+  if (routing.signals.promptInjectionDetected) {
     return buildLocalFallbackSuccess({
       prompt: input.prompt,
       targetProfileId: input.targetProfileId,
@@ -176,16 +188,26 @@ export async function routeManagedRefinement(
       fallbackUsed: false,
       fallbackReason: 'Stopped locally before calling external AI due to instruction-override phrasing.',
       attempts,
+      routingDecision: routing.decision,
+      routingReason: routing.reason,
     });
   }
-  if ((analysis.contradictions?.length ?? 0) > 0) {
+  const analysis = analyzePromptIntent(input.prompt, {
+    strategyOverride: (input.strategyOverride as RefinementStrategyId | 'auto' | undefined) ?? 'auto',
+  });
+  if ((analysis.contradictions?.length ?? 0) > 0 || routing.decision === 'CLARIFICATION_REQUIRED') {
     return buildLocalFallbackSuccess({
       prompt: input.prompt,
       targetProfileId: input.targetProfileId,
       strategyOverride: input.strategyOverride,
       fallbackUsed: false,
-      fallbackReason: 'Stopped locally before calling external AI because instructions conflict.',
+      fallbackReason:
+        (analysis.contradictions?.length ?? 0) > 0
+          ? 'Stopped locally before calling external AI because instructions conflict.'
+          : 'Stopped locally before calling external AI because essential context is missing.',
       attempts,
+      routingDecision: 'CLARIFICATION_REQUIRED',
+      routingReason: routing.reason,
     });
   }
 
@@ -209,6 +231,26 @@ export async function routeManagedRefinement(
       strategyOverride: input.strategyOverride,
       fallbackUsed: false,
       attempts,
+      routingDecision: routing.decision,
+      routingReason: routing.reason,
+    });
+  }
+
+  // Enforce adaptive routing server-side: NO_CHANGE_REQUIRED and LOCAL_REFINEMENT
+  // NEVER consume external AI tokens (even if a legacy client requests ai_only).
+  if (routing.decision !== 'AI_REFINEMENT_REQUIRED' || !routing.shouldCallExternalAi) {
+    return buildLocalFallbackSuccess({
+      prompt: input.prompt,
+      targetProfileId: input.targetProfileId,
+      strategyOverride: input.strategyOverride,
+      fallbackUsed: false,
+      fallbackReason:
+        routing.decision === 'NO_CHANGE_REQUIRED'
+          ? 'Prompt is already clear — kept local with zero external AI tokens used.'
+          : 'Handled locally by Project 1 adaptive routing — external AI tokens not required.',
+      attempts,
+      routingDecision: routing.decision,
+      routingReason: routing.reason,
     });
   }
 
@@ -267,7 +309,11 @@ export async function routeManagedRefinement(
       if (!lastFailureReason) {
         lastFailureReason = `Explicit consent is required before sending your prompt to ${provider}.`;
       }
-      continue;
+      // Only allow advancing to Groq on explicit Groq-only consent when Cloudflare was never consented
+      if (provider === 'cloudflare' && !input.consent.cloudflare && input.consent.groq) {
+        continue;
+      }
+      break;
     }
 
     // Check health/config without sending any network call
@@ -299,7 +345,11 @@ export async function routeManagedRefinement(
       lastFailureKind = mappedKind;
       lastFailureReason = health.detail;
       lastFailureStatus = mappedKind === 'quota_exhausted' ? 429 : 503;
-      continue;
+      // Stage 2A.6.1: Switch providers ONLY on confirmed daily quota exhaustion.
+      if (mappedKind === 'quota_exhausted') {
+        continue;
+      }
+      break;
     }
 
     // Resolve model strictly from server configuration / discovery (never arbitrary frontend IDs)
@@ -320,7 +370,7 @@ export async function routeManagedRefinement(
       });
       lastFailureKind = 'not_configured';
       lastFailureReason = `No eligible model available for ${provider}.`;
-      continue;
+      break;
     }
 
     // Step 3: Enforce individual user allowance ONCE before first external call.
@@ -373,17 +423,22 @@ export async function routeManagedRefinement(
     });
 
     if (!quotaRes.ok) {
+      const mappedKind = quotaRes.reason === 'daily_quota_exhausted' ? 'quota_exhausted' : 'rate_limited';
       attempts.push({
         provider,
         model,
         status: 'skipped',
-        errorKind: quotaRes.reason === 'daily_quota_exhausted' ? 'quota_exhausted' : 'rate_limited',
+        errorKind: mappedKind,
         reason: quotaRes.message,
       });
-      lastFailureKind = quotaRes.reason === 'daily_quota_exhausted' ? 'quota_exhausted' : 'rate_limited';
+      lastFailureKind = mappedKind;
       lastFailureReason = quotaRes.message;
       lastFailureStatus = 429;
-      continue;
+      // Stage 2A.6.1: Temporary RPM/TPM rate limits MUST NOT switch providers.
+      if (mappedKind === 'quota_exhausted') {
+        continue;
+      }
+      break;
     }
 
     // Step 5: Execute SINGLE non-retrying call to this provider
@@ -502,6 +557,10 @@ export async function routeManagedRefinement(
           fallbackReason:
             'AI output did not pass local quality checks — refined safely with Project 1 local intelligence.',
           attempts,
+          routingDecision: routing.decision,
+          routingReason: routing.reason,
+          validationIssues: localCheck.issues.map((item) => item.message),
+          validationIssueKinds: localCheck.issues.map((item) => item.code),
         });
         if (localSafe.outcome === 'success') {
           return {
@@ -536,7 +595,7 @@ export async function routeManagedRefinement(
         targetedAspects: response.data.targetedAspects,
         fallbackUsed: isFallbackAttempt,
         fallbackReason: isFallbackAttempt
-          ? `Primary provider unavailable (${sanitizePublicReason(lastFailureReason, 'temporary provider error')}) — refined via ${provider === 'groq' ? 'Groq' : provider}.`
+          ? `Primary provider daily quota exhausted (${sanitizePublicReason(lastFailureReason, 'daily quota exhausted')}) — refined via ${provider === 'groq' ? 'Groq' : provider}.`
           : undefined,
         isNoChange: response.data.improvedPrompt.trim() === input.prompt.trim(),
         outcomeKind: response.data.improvedPrompt.trim() === input.prompt.trim() ? 'already_clear' : 'refined',
@@ -560,6 +619,12 @@ export async function routeManagedRefinement(
         rateLimit: response.rateLimit,
         billingSource: provider === 'cloudflare' ? 'free_tier_cloudflare' : 'free_tier_groq',
         estimatedCostInr: 0,
+        routingDecision: routing.decision,
+        routingReason: routing.reason,
+        validationIssues:
+          localCheck.issues.length > 0 ? localCheck.issues.map((item) => item.message) : undefined,
+        validationIssueKinds:
+          localCheck.issues.length > 0 ? localCheck.issues.map((item) => item.code) : undefined,
       };
     }
 
@@ -647,40 +712,54 @@ export async function routeManagedRefinement(
       cooldownUntilIso: postFailureHealth.cooldownUntilIso,
     });
 
-    // Non-eligible failures MUST stop immediately — NEVER fall back!
-    if (!isEligibleForFallback(response.errorKind)) {
-      if (userAllowanceReserved && input.releaseUserAllowance) {
-        await input.releaseUserAllowance(userAllowanceHandle, {
-          rateLimited: false,
-          rateLimit: response.rateLimit,
-        }).catch(() => {});
-        userAllowanceReserved = false;
-      }
+    lastFailureKind = response.errorKind as typeof lastFailureKind;
+    lastFailureReason = safeFailureReason;
+    lastFailureStatus = response.statusCode;
 
-      if (response.errorKind === 'cancelled') {
+    // Stage 2A.6.1: Non-quota errors MUST NOT switch to another external provider.
+    if (!isEligibleForFallback(response.errorKind)) {
+      const isHardStop =
+        response.errorKind === 'cancelled' ||
+        response.errorKind === 'policy_restricted' ||
+        response.errorKind === 'user_allowance_exhausted' ||
+        response.errorKind === 'safety_refusal' ||
+        response.errorKind === 'invalid_request';
+
+      if (isHardStop) {
+        if (userAllowanceReserved && input.releaseUserAllowance) {
+          await input.releaseUserAllowance(userAllowanceHandle, {
+            rateLimited: false,
+            rateLimit: response.rateLimit,
+          }).catch(() => {});
+          userAllowanceReserved = false;
+        }
+
+        if (response.errorKind === 'cancelled') {
+          return {
+            outcome: 'cancelled',
+            statusCode: 499,
+            errorKind: 'cancelled',
+            message: 'Request cancelled by user.',
+            stopped: true,
+            attempts,
+          };
+        }
+
         return {
-          outcome: 'cancelled',
-          statusCode: 499,
-          errorKind: 'cancelled',
-          message: 'Request cancelled by user.',
+          outcome: 'blocked',
+          statusCode: response.statusCode,
+          errorKind: response.errorKind,
+          message: safeFailureReason,
           stopped: true,
           attempts,
         };
       }
 
-      return {
-        outcome: 'blocked',
-        statusCode: response.statusCode,
-        errorKind: response.errorKind,
-        message: safeFailureReason,
-        stopped: true,
-        attempts,
-      };
+      // Operational/output failures (timeout, network, 5xx, rate_limited, invalid_output,
+      // output_truncated, auth_error, disabled, not_configured): stop provider loop WITHOUT
+      // switching to Groq; auto mode falls back cleanly to local deterministic refinement.
+      break;
     }
-
-    lastFailureKind = response.errorKind as typeof lastFailureKind;
-    lastFailureReason = safeFailureReason;
-    lastFailureStatus = response.statusCode;
   }
 
   // Release reserved user allowance because NO external provider succeeded.
@@ -719,5 +798,7 @@ export async function routeManagedRefinement(
       ? `AI temporarily unavailable — improved locally (${sanitizePublicReason(lastFailureReason, 'temporary provider error')})`
       : 'AI temporarily unavailable — improved locally.',
     attempts,
+    routingDecision: routing.decision,
+    routingReason: routing.reason,
   });
 }

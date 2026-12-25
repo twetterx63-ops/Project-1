@@ -98,6 +98,9 @@ function groqSuccess(improvedPrompt = 'Explain compound interest simply with one
   };
 }
 
+const COMPLEX_ROUTER_PROMPT =
+  'Design a multi-tenant webhook delivery architecture for a SaaS platform without data leaks, including idempotent retries, rate-limit handling, audit logging, and trade-offs for a small engineering team in a concise markdown table.';
+
 test('1. Cloudflare Workers AI primary success routes once and never calls Groq', async () => {
   const cfg = makeTestConfig();
   const qm = new MultiProviderQuotaManager();
@@ -107,9 +110,9 @@ test('1. Cloudflare Workers AI primary success routes once and never calls Groq'
 
   const res = await routeManagedRefinement(
     {
-      prompt: 'Explain compound interest clearly to a beginner.',
+      prompt: COMPLEX_ROUTER_PROMPT,
       systemInstruction: 'Refine the prompt.',
-      userInput: 'Explain compound interest clearly to a beginner.',
+      userInput: COMPLEX_ROUTER_PROMPT,
       preference: 'auto',
       consent: { cloudflare: true, groq: true },
       userId: 'u1',
@@ -152,9 +155,9 @@ test('2. Cloudflare daily quota exhaustion (error 3036) falls back to authorized
 
   const res = await routeManagedRefinement(
     {
-      prompt: 'Explain microservices trade-offs for a small team.',
+      prompt: COMPLEX_ROUTER_PROMPT,
       systemInstruction: 'Refine the prompt.',
-      userInput: 'Explain microservices trade-offs for a small team.',
+      userInput: COMPLEX_ROUTER_PROMPT,
       preference: 'auto',
       consent: { cloudflare: true, groq: true },
       userId: 'u1',
@@ -200,9 +203,9 @@ test('3. Both Cloudflare and Groq exhausted falls back cleanly to local refineme
 
   const res = await routeManagedRefinement(
     {
-      prompt: 'Help me design a simple task manager app.',
+      prompt: COMPLEX_ROUTER_PROMPT,
       systemInstruction: 'Refine.',
-      userInput: 'Help me design a simple task manager app.',
+      userInput: COMPLEX_ROUTER_PROMPT,
       preference: 'auto',
       consent: { cloudflare: true, groq: true },
       userId: 'u1',
@@ -218,18 +221,19 @@ test('3. Both Cloudflare and Groq exhausted falls back cleanly to local refineme
   }
 });
 
-test('4. Missing Cloudflare credentials skips to authorized Groq cleanly', async () => {
+test('4. Missing Cloudflare credentials stops locally without switching to Groq (Stage 2A.6.1 quota-only fallback)', async () => {
   const cfg = makeTestConfig({ cfConfigured: false });
   const qm = new MultiProviderQuotaManager();
   const ht = new MultiProviderHealthTracker();
+  let groqCalls = 0;
 
   assert.equal(ht.getProviderHealth('cloudflare', cfg, qm).state, 'Not configured');
 
   const res = await routeManagedRefinement(
     {
-      prompt: 'Summarize key benefits of unit testing.',
+      prompt: COMPLEX_ROUTER_PROMPT,
       systemInstruction: 'Refine.',
-      userInput: 'Summarize key benefits of unit testing.',
+      userInput: COMPLEX_ROUTER_PROMPT,
       preference: 'auto',
       consent: { cloudflare: true, groq: true },
       userId: 'u1',
@@ -238,13 +242,17 @@ test('4. Missing Cloudflare credentials skips to authorized Groq cleanly', async
       config: cfg,
       quotaManager: qm,
       healthTracker: ht,
-      groqCall: async () => groqSuccess(),
+      groqCall: async () => {
+        groqCalls += 1;
+        return groqSuccess();
+      },
     }
   );
 
+  assert.equal(groqCalls, 0);
   assert.equal(res.outcome, 'success');
   if (res.outcome === 'success') {
-    assert.equal(res.provider, 'groq');
+    assert.equal(res.provider, 'local');
     assert.equal(res.fallbackUsed, true);
   }
 });
@@ -258,9 +266,9 @@ test('5. Missing Groq credentials stops at local fallback when Cloudflare fails'
 
   const res = await routeManagedRefinement(
     {
-      prompt: 'Write a clear agenda for a 30-minute sprint planning meeting.',
+      prompt: COMPLEX_ROUTER_PROMPT,
       systemInstruction: 'Refine.',
-      userInput: 'Write a clear agenda for a 30-minute sprint planning meeting.',
+      userInput: COMPLEX_ROUTER_PROMPT,
       preference: 'auto',
       consent: { cloudflare: true, groq: true },
       userId: 'u1',
@@ -349,9 +357,9 @@ test('7. Legacy Groq-only consent NEVER authorizes Cloudflare', async () => {
   let groqCalls = 0;
   const res = await routeManagedRefinement(
     {
-      prompt: 'Explain indexing in PostgreSQL.',
+      prompt: COMPLEX_ROUTER_PROMPT,
       systemInstruction: 'Refine.',
-      userInput: 'Explain indexing in PostgreSQL.',
+      userInput: COMPLEX_ROUTER_PROMPT,
       preference: 'auto',
       consent: { cloudflare: false, groq: true },
       userId: 'u1',
@@ -426,16 +434,17 @@ test('8. Consent revoked mid-processing blocks fallback to secondary provider', 
   }
 });
 
-test('9. Cloudflare timeout triggers conservative neuron reconciliation and Groq fallback', async () => {
+test('9. Cloudflare timeout triggers conservative neuron reconciliation and stops locally (no Groq switch)', async () => {
   const cfg = makeTestConfig();
   const qm = new MultiProviderQuotaManager();
   const ht = new MultiProviderHealthTracker();
+  let groqCalls = 0;
 
   const res = await routeManagedRefinement(
     {
-      prompt: 'Draft a polite follow-up email after a project demo.',
+      prompt: COMPLEX_ROUTER_PROMPT,
       systemInstruction: 'Refine.',
-      userInput: 'Draft a polite follow-up email after a project demo.',
+      userInput: COMPLEX_ROUTER_PROMPT,
       preference: 'auto',
       consent: { cloudflare: true, groq: true },
       userId: 'u1',
@@ -453,14 +462,18 @@ test('9. Cloudflare timeout triggers conservative neuron reconciliation and Groq
         message: 'Timed out waiting for Cloudflare.',
         durationMs: 20_000,
       }),
-      groqCall: async () => groqSuccess(),
+      groqCall: async () => {
+        groqCalls += 1;
+        return groqSuccess();
+      },
     }
   );
 
   // Conservative accounting: failed upstream timeout still records reserved neurons!
   assert.ok(qm.getSnapshot('cloudflare').unitsUsed > 0);
+  assert.equal(groqCalls, 0);
   assert.equal(res.outcome, 'success');
-  if (res.outcome === 'success') assert.equal(res.provider, 'groq');
+  if (res.outcome === 'success') assert.equal(res.provider, 'local');
 });
 
 test('10. User cancellation during primary stops immediately without fallback', async () => {
@@ -470,9 +483,9 @@ test('10. User cancellation during primary stops immediately without fallback', 
 
   const res = await routeManagedRefinement(
     {
-      prompt: 'Outline a beginner study plan for TypeScript.',
+      prompt: COMPLEX_ROUTER_PROMPT,
       systemInstruction: 'Refine.',
-      userInput: 'Outline a beginner study plan for TypeScript.',
+      userInput: COMPLEX_ROUTER_PROMPT,
       preference: 'auto',
       consent: { cloudflare: true, groq: true },
       userId: 'u1',
@@ -540,9 +553,9 @@ test('12. Safety refusal from primary provider MUST NOT fall back to Groq or loc
 
   const res = await routeManagedRefinement(
     {
-      prompt: 'Potentially restricted test prompt.',
+      prompt: COMPLEX_ROUTER_PROMPT,
       systemInstruction: 'Refine.',
-      userInput: 'Potentially restricted test prompt.',
+      userInput: COMPLEX_ROUTER_PROMPT,
       preference: 'auto',
       consent: { cloudflare: true, groq: true },
       userId: 'u1',
@@ -579,9 +592,9 @@ test('13. Internal user allowance exhaustion stops immediately without fallback'
 
   const res = await routeManagedRefinement(
     {
-      prompt: 'Explain Docker containers simply.',
+      prompt: COMPLEX_ROUTER_PROMPT,
       systemInstruction: 'Refine.',
-      userInput: 'Explain Docker containers simply.',
+      userInput: COMPLEX_ROUTER_PROMPT,
       preference: 'auto',
       consent: { cloudflare: true, groq: true },
       userId: 'u1',
@@ -832,9 +845,9 @@ test('20. All 4 distinct local outcomes remain separate and AI-only mode never s
   const cfg = makeTestConfig();
   const res = await routeManagedRefinement(
     {
-      prompt: 'Explain event loops in Node.js.',
+      prompt: COMPLEX_ROUTER_PROMPT,
       systemInstruction: 'Refine.',
-      userInput: 'Explain event loops in Node.js.',
+      userInput: COMPLEX_ROUTER_PROMPT,
       preference: 'ai_only',
       consent: { cloudflare: true, groq: true },
       userId: 'u1',
@@ -847,9 +860,10 @@ test('20. All 4 distinct local outcomes remain separate and AI-only mode never s
         ok: false,
         provider: 'cloudflare',
         model: DEFAULT_CLOUDFLARE_MODEL,
-        errorKind: 'upstream_5xx',
-        statusCode: 503,
-        message: 'CF down.',
+        errorKind: 'quota_exhausted',
+        isDailyExhaustion: true,
+        statusCode: 429,
+        message: 'CF quota exhausted.',
         durationMs: 10,
       }),
       groqCall: async () => ({
@@ -893,9 +907,9 @@ test('21. Missing, false, or non-true CLOUDFLARE_FREE_PLAN_CONFIRMED blocks Clou
     let cfCalls = 0;
     const routed = await routeManagedRefinement(
       {
-        prompt: 'Explain photosynthesis to a 12-year-old.',
+        prompt: COMPLEX_ROUTER_PROMPT,
         systemInstruction: 'Refine.',
-        userInput: 'Explain photosynthesis to a 12-year-old.',
+        userInput: COMPLEX_ROUTER_PROMPT,
         preference: 'ai_only',
         consent: { cloudflare: true, groq: false },
         userId: 'u1',

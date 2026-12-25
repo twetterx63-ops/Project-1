@@ -267,7 +267,7 @@ export function ConnectedProvidersSection({
       await loadProviders();
       onNotify(
         'Provider disconnected',
-        `Deleted your encrypted ${provider} credential from PostgreSQL.`,
+        `Removed your saved ${provider} credential.`,
         'info'
       );
     } finally {
@@ -301,28 +301,28 @@ export function ConnectedProvidersSection({
       </div>
 
       {/* Consumer subscription & billing disclosure */}
-      <div className="flex items-start gap-2.5 rounded-lg border border-[#353B46] bg-[#171A21] px-4 py-3 text-xs text-slate-300 leading-relaxed">
-        <Info className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
-        <div className="space-y-1">
-          <p>
-            <strong className="font-medium text-white">API billing is separate from consumer subscriptions.</strong>{' '}
-            ChatGPT Plus/Pro, Claude Pro/Max, and consumer Gemini plans do <strong className="font-medium text-white">not</strong> grant API access. Project 1 never asks for consumer account logins or OAuth access to those plans.
-          </p>
-          <p className="text-slate-400">
-            Keys belong exclusively to your individual account, are encrypted server-side with
-            AES-256-GCM (never saved in browser storage or logged), and are masked after saving.
-          </p>
+      {byokEnabled && (
+        <div className="flex items-start gap-2.5 rounded-lg bg-[#171A21] px-4 py-3 text-[13px] text-[#A9B1C0] leading-relaxed">
+          <Info className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="space-y-1">
+            <p>
+              <strong className="font-medium text-[#E8ECF3]">API billing is separate from consumer subscriptions.</strong>{' '}
+              ChatGPT Plus/Pro, Claude Pro/Max, and consumer Gemini plans do <strong className="font-medium text-[#E8ECF3]">not</strong> grant API access. Project 1 never asks for consumer account logins or OAuth access to those plans.
+            </p>
+            <p className="text-[#8690A2]">
+              Keys belong exclusively to your account, are encrypted server-side (never saved in browser storage or logged), and are masked after saving.
+            </p>
+          </div>
         </div>
-      </div>
+      )}
 
       {!isAuthenticated ? (
         <div className="rounded-lg border border-[#353B46] bg-[#171A21] p-6 text-center space-y-3">
           <p className="text-sm font-medium text-slate-100">
             Sign in to connect your personal AI provider keys
           </p>
-          <p className="text-xs text-slate-400 max-w-md mx-auto">
-            API credentials are scoped to your authenticated account inside PostgreSQL and are never
-            accessible in Demo Environment.
+          <p className="text-[13px] text-[#A9B1C0] max-w-md mx-auto">
+            API credentials are scoped to your personal account and are never available in preview mode.
           </p>
           {onOpenAuth && (
             <button
@@ -336,41 +336,39 @@ export function ConnectedProvidersSection({
         </div>
       ) : (
         <>
-          {!byokEnabled && (
-            <div className="flex items-start gap-2.5 rounded-lg border border-[#353B46] bg-[#171A21] px-4 py-3 text-xs text-[#A9B1C0] leading-relaxed">
+          {!byokEnabled && connections.length === 0 ? (
+            <div className="flex items-start gap-2.5 rounded-lg bg-[#171A21] px-4 py-3 text-[13px] text-[#A9B1C0] leading-relaxed">
               <Info className="h-4 w-4 text-[#5687ED] shrink-0 mt-0.5" aria-hidden="true" />
               <span>
-                <strong className="font-semibold text-[#E8ECF3]">BYOK is currently disabled.</strong>{' '}
-                Connecting personal OpenAI, Anthropic, or Gemini API keys is optional and turned off
-                in the current configuration. See <strong className="text-[#E8ECF3]">Developer Information</strong>{' '}
-                above for technical details. Manual Mode remains available offline.
+                Personal API keys are not enabled in this workspace. Built-in local prompt
+                refinement works without connecting any key.
               </span>
             </div>
-          )}
-
-          {byokEnabled && !encryptionConfigured && (
-            <ErrorBanner
-              title="Server encryption secret not configured"
-              message="CREDENTIALS_ENCRYPTION_KEY (32-byte base64 or 64-char hex) must be configured in server environment secrets before BYOK API keys can be stored safely."
-            />
-          )}
-
-          {loadError && (
-            <ErrorBanner
-              title="Could not load connected providers"
-              message={loadError}
-              onRetry={() => void loadProviders()}
-            />
-          )}
-
-          {loading && connections.length === 0 ? (
-            <div className="space-y-3">
-              {[1, 2, 3].map((n) => (
-                <SkeletonBlock key={n} className="h-28 w-full" />
-              ))}
-            </div>
           ) : (
-            <div className="space-y-4">
+            <>
+              {byokEnabled && !encryptionConfigured && (
+                <ErrorBanner
+                  title="Key storage unavailable"
+                  message="Personal API keys cannot be saved right now. Please contact your workspace administrator."
+                />
+              )}
+
+              {loadError && (
+                <ErrorBanner
+                  title="Could not load connected providers"
+                  message={loadError}
+                  onRetry={() => void loadProviders()}
+                />
+              )}
+
+              {loading && connections.length === 0 ? (
+                <div className="space-y-3">
+                  {[1, 2].map((n) => (
+                    <SkeletonBlock key={n} className="h-24 w-full" />
+                  ))}
+                </div>
+              ) : (
+                <div className="space-y-4">
               {PROVIDER_CARDS.map((card) => {
                 const conn = connections.find((c) => c.provider === card.id);
                 const busyAction = busyProvider[card.id] ?? '';
@@ -577,7 +575,7 @@ export function ConnectedProvidersSection({
                         }
                         placeholder={
                           !byokEnabled
-                            ? 'Disabled in Groq-only free-tier mode'
+                            ? 'Personal API keys are currently disabled'
                             : conn
                               ? `Paste a new key to replace (${card.keyPlaceholder})`
                               : card.keyPlaceholder
@@ -598,7 +596,9 @@ export function ConnectedProvidersSection({
                   </div>
                 );
               })}
-            </div>
+                </div>
+              )}
+            </>
           )}
         </>
       )}

@@ -2,7 +2,7 @@ import express from 'express';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { createServer as createViteServer } from 'vite';
 
@@ -13,6 +13,8 @@ import {
   agentEvents,
   budgets,
   governanceRules,
+  managedAiDailyUsage,
+  managedAiMonthlyUsage,
   modelPricing,
   policyAssessments,
   policyFindings,
@@ -120,13 +122,14 @@ import { defaultHealthTracker } from './src/server/ai/providerHealth.ts';
 import { defaultQuotaManager } from './src/server/ai/quotaManager.ts';
 import {
   defaultIntelligenceMetrics,
-  isAuthorizedAdminEmail,
+  isVerifiedAdminUser,
 } from './src/server/intelligenceMetrics.ts';
 import {
   ALLOWED_ENGAGEMENT_EVENTS,
   ALLOWED_ROUTING_DECISIONS,
 } from './src/shared/analytics/events.ts';
 import { resolvePlanEntitlements } from './src/shared/entitlements.ts';
+import { detectScriptInfo } from './src/shared/intelligence/multilingual.ts';
 import { routeManagedRefinement } from './src/server/ai/providerRouter.ts';
 import { PLAN_ENTITLEMENTS } from './src/server/seedData.ts';
 
@@ -192,7 +195,10 @@ app.get('/api/me', generalLimiter, requireAuth, async (req: AuthRequest, res, ne
     const email = req.user!.email ?? '';
     const displayName = typeof req.user!.name === 'string' ? req.user!.name : undefined;
     const ctx = await getOrCreateSessionContext(uid, email, displayName);
-    res.json(ctx);
+    res.json({
+      ...ctx,
+      isAdmin: isVerifiedAdminUser(req.user),
+    });
   } catch (err) {
     next(err);
   }
@@ -484,8 +490,14 @@ app.post('/api/assessments', aiLimiter, requireAuth, async (req: AuthRequest, re
 
     const severityRank: Record<SeverityKey, number> = { Low: 1, Medium: 2, High: 3, Critical: 4 };
 
-    // Only invoke external Gemini when user explicitly consented
-    if (aiConsent === true) {
+    // Only invoke external Gemini when user explicitly consented AND zero-budget mode permits it
+    const allowPaidGeminiPolicy =
+      !getMultiProviderConfig().freeOnly ||
+      process.env.ALLOW_PAID_GEMINI_POLICY_ANALYSIS === 'true';
+    if (aiConsent === true && !allowPaidGeminiPolicy) {
+      geminiSummary =
+        'External contextual AI analysis is disabled in zero-budget mode. Deterministic policy rules were evaluated locally on the server with zero external AI calls.';
+    } else if (aiConsent === true) {
       try {
         const aiResult = await runGeminiContextualAnalysis(
           provider as ProviderKey,
@@ -692,12 +704,17 @@ app.post('/api/assessments/:id/safer-prompt', aiLimiter, requireAuth, async (req
       return;
     }
 
-    if (parsed.data.aiConsent !== true) {
+    const allowPaidGeminiPolicy =
+      !getMultiProviderConfig().freeOnly ||
+      process.env.ALLOW_PAID_GEMINI_POLICY_ANALYSIS === 'true';
+    if (parsed.data.aiConsent !== true || !allowPaidGeminiPolicy) {
       const det = evaluateDeterministicRules(existing.provider as ProviderKey, sourcePrompt);
       res.json({
         saferAlternative: det.saferAlternative || existing.saferAlternative,
         explanation:
-          'Deterministic rule-based rewrite suggestion. Enable explicit AI consent to refine further with Gemini.',
+          parsed.data.aiConsent === true && !allowPaidGeminiPolicy
+            ? 'Deterministic rule-based rewrite suggestion. External Gemini contextual rewriting is disabled while zero-budget mode is active.'
+            : 'Deterministic rule-based rewrite suggestion. Enable explicit AI consent to refine further with Gemini.',
         keyChanges: det.conceptualDiffs.map((d) => `${d.area}: ${d.saferApproach}`),
         engineUsed: 'deterministic',
       });
@@ -1959,20 +1976,193 @@ app.post('/api/analytics/event', generalLimiter, requireAuth, (req: AuthRequest,
   res.status(204).end();
 });
 
-// Admin-only background usage, routing ratio, provider health & entitlement summary (Stage 2A.6).
-// Strictly blocked (403) unless req.user.email is listed in process.env.ADMIN_EMAILS.
-app.get('/api/admin/intelligence-metrics', generalLimiter, requireAuth, (req: AuthRequest, res) => {
-  if (!isAuthorizedAdminEmail(req.user?.email)) {
-    res.status(403).json({ error: 'Administrator access required.' });
+// Admin-only background usage, routing ratio, provider health & entitlement summary (Stage 2A.6.1).
+// Strictly blocked (403) unless req.user.email_verified === true AND email is in ADMIN_EMAILS.
+app.get('/api/admin/intelligence-metrics', generalLimiter, requireAuth, async (req: AuthRequest, res) => {
+  if (!isVerifiedAdminUser(req.user)) {
+    res.status(403).json({ error: 'Verified administrator access required.' });
     return;
   }
   const multiCfg = getMultiProviderConfig();
+  const now = new Date();
+  const dayKey = currentUtcDayKey();
+  const periodKey = currentUtcPeriodKey();
+  const cfQuota = defaultQuotaManager.getSnapshot('cloudflare', now);
+  const groqQuota = defaultQuotaManager.getSnapshot('groq', now);
+
+  let customerDbStats: {
+    source: 'database';
+    registeredUsers: number | null;
+    activeUsers24h: number | null;
+    activeUsers7d: number | null;
+    freePlanUsers: number | null;
+    completedRefinementsDb: number | null;
+    dailyUsageDb: {
+      dayKey: string;
+      provider: string;
+      model: string;
+      requestsUsed: number;
+      inputTokensTotal: number;
+      outputTokensTotal: number;
+      rateLimitHits: number;
+      providerLimitRequests: number | null;
+      providerRemainingRequests: number | null;
+      providerLimitTokens: number | null;
+      providerRemainingTokens: number | null;
+      providerResetRequests: string | null;
+      providerResetTokens: string | null;
+    } | null;
+    monthlyUsageDb: {
+      periodKey: string;
+      totalRefinementsUsed: number;
+      totalInputTokens: number;
+      totalOutputTokens: number;
+      activeUsersInPeriod: number;
+    } | null;
+  } = {
+    source: 'database',
+    registeredUsers: null,
+    activeUsers24h: null,
+    activeUsers7d: null,
+    freePlanUsers: null,
+    completedRefinementsDb: null,
+    dailyUsageDb: null,
+    monthlyUsageDb: null,
+  };
+
+  try {
+    const oneDayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+
+    const [
+      userCountRows,
+      freeSubRows,
+      historyCountRows,
+      active24hRows,
+      active7dRows,
+      dailyRows,
+      monthlyRows,
+    ] = await Promise.all([
+      db.select({ count: sql<number>`count(*)::int` }).from(users),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(subscriptions)
+        .where(eq(subscriptions.planTier, 'free')),
+      db.select({ count: sql<number>`count(*)::int` }).from(promptStudioHistory),
+      db
+        .select({ count: sql<number>`count(distinct ${promptStudioHistory.userId})::int` })
+        .from(promptStudioHistory)
+        .where(gte(promptStudioHistory.createdAt, oneDayAgo)),
+      db
+        .select({ count: sql<number>`count(distinct ${promptStudioHistory.userId})::int` })
+        .from(promptStudioHistory)
+        .where(gte(promptStudioHistory.createdAt, sevenDaysAgo)),
+      db
+        .select()
+        .from(managedAiDailyUsage)
+        .where(eq(managedAiDailyUsage.dayKey, dayKey))
+        .limit(1),
+      db
+        .select({
+          totalRefinementsUsed: sql<number>`coalesce(sum(${managedAiMonthlyUsage.refinementsUsed}), 0)::int`,
+          totalInputTokens: sql<number>`coalesce(sum(${managedAiMonthlyUsage.inputTokensTotal}), 0)::int`,
+          totalOutputTokens: sql<number>`coalesce(sum(${managedAiMonthlyUsage.outputTokensTotal}), 0)::int`,
+          activeUsersInPeriod: sql<number>`count(*)::int`,
+        })
+        .from(managedAiMonthlyUsage)
+        .where(eq(managedAiMonthlyUsage.periodKey, periodKey)),
+    ]);
+
+    const daily = dailyRows[0];
+    const monthly = monthlyRows[0];
+    customerDbStats = {
+      source: 'database',
+      registeredUsers: userCountRows[0]?.count ?? null,
+      activeUsers24h: active24hRows[0]?.count ?? null,
+      activeUsers7d: active7dRows[0]?.count ?? null,
+      freePlanUsers: freeSubRows[0]?.count ?? null,
+      completedRefinementsDb: historyCountRows[0]?.count ?? null,
+      dailyUsageDb: daily
+        ? {
+            dayKey: daily.dayKey,
+            provider: daily.provider,
+            model: daily.model,
+            requestsUsed: daily.requestsUsed,
+            inputTokensTotal: daily.inputTokensTotal,
+            outputTokensTotal: daily.outputTokensTotal,
+            rateLimitHits: daily.rateLimitHits,
+            providerLimitRequests: daily.providerLimitRequests ?? null,
+            providerRemainingRequests: daily.providerRemainingRequests ?? null,
+            providerLimitTokens: daily.providerLimitTokens ?? null,
+            providerRemainingTokens: daily.providerRemainingTokens ?? null,
+            providerResetRequests: daily.providerResetRequests || null,
+            providerResetTokens: daily.providerResetTokens || null,
+          }
+        : null,
+      monthlyUsageDb: monthly
+        ? {
+            periodKey,
+            totalRefinementsUsed: monthly.totalRefinementsUsed,
+            totalInputTokens: monthly.totalInputTokens,
+            totalOutputTokens: monthly.totalOutputTokens,
+            activeUsersInPeriod: monthly.activeUsersInPeriod,
+          }
+        : null,
+    };
+  } catch (dbErr) {
+    logStructured('warn', 'admin_metrics_db_aggregate_unavailable', {
+      reason: dbErr instanceof Error ? dbErr.message : 'Database unavailable',
+    });
+  }
+
   res.json({
+    persistenceMode: 'session_only_pending_migration',
+    freeOnlyMode: multiCfg.freeOnly,
+    policyGeminiAllowed:
+      !multiCfg.freeOnly || process.env.ALLOW_PAID_GEMINI_POLICY_ANALYSIS === 'true',
     metrics: defaultIntelligenceMetrics.getSnapshot(),
     providers: getSafeMultiProviderSummary(multiCfg),
     providerHealth: {
-      cloudflare: defaultHealthTracker.getProviderHealth('cloudflare', multiCfg, defaultQuotaManager),
-      groq: defaultHealthTracker.getProviderHealth('groq', multiCfg, defaultQuotaManager),
+      cloudflare: defaultHealthTracker.getProviderHealth('cloudflare', multiCfg, defaultQuotaManager, { now }),
+      groq: defaultHealthTracker.getProviderHealth('groq', multiCfg, defaultQuotaManager, { now }),
+    },
+    providerQuotas: {
+      cloudflare: {
+        dayKey: cfQuota.dayKey,
+        requestsUsed: cfQuota.requestsUsed,
+        dailyRequestCap: multiCfg.cloudflare.dailyRequestCap,
+        remainingRequests: Math.max(0, multiCfg.cloudflare.dailyRequestCap - cfQuota.requestsUsed),
+        unitsUsed: cfQuota.unitsUsed,
+        unitsLabel: 'neurons (est.)',
+        dailyUnitCap: multiCfg.cloudflare.dailyNeuronCap,
+        remainingUnits: Math.max(0, multiCfg.cloudflare.dailyNeuronCap - cfQuota.unitsUsed),
+        officialDailyFreeNeurons: 10_000,
+        dailyExhausted: cfQuota.dailyExhausted,
+        resetAtIso: getNextUtcDayResetIso(),
+        usageSource: 'estimated_internal_counter',
+      },
+      groq: {
+        dayKey: groqQuota.dayKey,
+        requestsUsed: groqQuota.requestsUsed,
+        dailyRequestCap: multiCfg.groq.globalDailyRequestCap,
+        remainingRequests: Math.max(0, multiCfg.groq.globalDailyRequestCap - groqQuota.requestsUsed),
+        unitsUsed: groqQuota.unitsUsed,
+        unitsLabel: 'requests',
+        dailyUnitCap: multiCfg.groq.globalDailyRequestCap,
+        remainingUnits: Math.max(0, multiCfg.groq.globalDailyRequestCap - groqQuota.requestsUsed),
+        dailyExhausted: groqQuota.dailyExhausted,
+        resetAtIso: getNextUtcDayResetIso(),
+        usageSource: 'estimated_internal_counter',
+      },
+    },
+    customerIntelligence: {
+      ...customerDbStats,
+      returningUsers: null,
+      explicitCustomerFeedback: null,
+      advancedFeatureInterest: null,
+      conversionRatePct: null,
+      uncollectedReason:
+        'Dedicated engagement, returning-user, feedback, and conversion tables are pending database migration approval.',
     },
     entitlements: {
       free: resolvePlanEntitlements('free'),
@@ -2294,8 +2484,10 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
                 ok: event.errorKind === 'none',
                 inputTokens: event.inputTokens,
                 outputTokens: event.outputTokens,
+                reasoningTokens: event.reasoningTokens ?? null,
                 inputTokensSource: event.inputTokensSource,
                 outputTokensSource: event.outputTokensSource,
+                quotaUnits: event.quotaUnits,
                 estimatedCostInr: 0,
               });
             }
@@ -2403,6 +2595,10 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
       }
 
       if (routerRes.outcome !== 'success') {
+        defaultIntelligenceMetrics.recordServerSubmission({
+          succeeded: false,
+          language: detectScriptInfo(prompt).script,
+        });
         res.status(routerRes.statusCode).json({
           error: routerRes.message,
           stopped: routerRes.stopped,
@@ -2414,9 +2610,19 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
         return;
       }
 
+      const detectedScript = detectScriptInfo(prompt).script;
+
       // Only persist DB history rows & audit logs when an external AI model actually ran
       // (avoid polluting history with local fallback/contradiction stops).
       if (routerRes.provider === 'local') {
+        defaultIntelligenceMetrics.recordServerSubmission({
+          succeeded: true,
+          routingDecision: routerRes.routingDecision,
+          executionMode: 'local',
+          language: detectedScript,
+          fallbackUsed: routerRes.fallbackUsed,
+          validationIssueKinds: routerRes.validationIssueKinds,
+        });
         res.status(200).json({
           idempotentReplay: false,
           refinementMode: 'managed',
@@ -2438,6 +2644,9 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
           isNoChange: Boolean(routerRes.isNoChange),
           outcomeKind: routerRes.outcomeKind,
           clarificationQuestions: routerRes.clarificationQuestions,
+          routingDecision: routerRes.routingDecision,
+          routingReason: routerRes.routingReason,
+          validationIssues: routerRes.validationIssues,
           inputTokens: null,
           outputTokens: null,
           inputTokensSource: 'none',
@@ -2456,6 +2665,15 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
         });
         return;
       }
+
+      defaultIntelligenceMetrics.recordServerSubmission({
+        succeeded: true,
+        routingDecision: routerRes.routingDecision,
+        executionMode: 'external_ai',
+        language: detectedScript,
+        fallbackUsed: routerRes.fallbackUsed,
+        validationIssueKinds: routerRes.validationIssueKinds,
+      });
 
       const [inserted] = await db
         .insert(promptStudioHistory)
@@ -2526,6 +2744,9 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
         promptStored: storePrompt,
         rateLimit: routerRes.rateLimit,
         attempts: routerRes.attempts,
+        routingDecision: routerRes.routingDecision,
+        routingReason: routerRes.routingReason,
+        validationIssues: routerRes.validationIssues,
         detectedTasks: guided.detectedTasks,
         refinementDepth: guided.refinementDepth,
         knowledgeBaseVersion: guided.knowledgeBaseVersion,

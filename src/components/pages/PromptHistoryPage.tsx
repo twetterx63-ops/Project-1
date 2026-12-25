@@ -232,7 +232,7 @@ export function PromptHistoryPage({
   };
 
   return (
-    <div className="max-w-6xl space-y-6 py-2">
+    <div className="w-full max-w-[1400px] mx-auto space-y-6 py-2">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="text-[28px] font-semibold tracking-tight text-[#E8ECF3]">

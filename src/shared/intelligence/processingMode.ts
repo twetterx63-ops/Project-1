@@ -3,6 +3,31 @@
 // Reusable across the Project 1 web workspace and future browser extension.
 
 export type ProcessingPreference = 'auto' | 'local_only' | 'ai_only';
+export type ActiveProcessingPreference = 'auto' | 'local_only';
+
+/**
+ * Safely migrates legacy stored processing preference values.
+ * - 'local_only' is preserved as an explicit privacy preference disabling external AI.
+ * - Legacy 'ai_only' is migrated to 'auto' so customers are never trapped in a hidden mode.
+ * - Missing or invalid values default to 'auto'.
+ */
+export function migrateLegacyProcessingPreference(
+  raw: string | null | undefined
+): { preference: ActiveProcessingPreference; migrated: boolean } {
+  if (raw === 'local_only') {
+    return { preference: 'local_only', migrated: false };
+  }
+  if (raw === 'auto') {
+    return { preference: 'auto', migrated: false };
+  }
+  if (raw === 'ai_only') {
+    return { preference: 'auto', migrated: true };
+  }
+  return {
+    preference: 'auto',
+    migrated: typeof raw === 'string' && raw.length > 0,
+  };
+}
 
 export const EXTERNAL_REFINEMENT_SCOPE = 'prompt_refinement' as const;
 

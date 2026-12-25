@@ -125,6 +125,7 @@ export function HomePage({
   managedAi,
   defaultTargetAi,
   processingPreference,
+  onChangeProcessingPreference,
   consentGrant,
   currentConsentScope,
   onGrantConsent,
@@ -659,7 +660,7 @@ export function HomePage({
   const activeScopeModel = currentConsentScope?.model || 'auto';
 
   const composerElement = (
-    <div className="w-full max-w-[760px] mx-auto space-y-2.5">
+    <div className="w-full max-w-[960px] mx-auto space-y-2.5">
       {/* Optional simplified Preferences panel — unified customer experience */}
       {preferencesOpen && (
         <div className="rounded-xl border border-[#353B46] bg-[#20242D] p-4 space-y-3 text-[13px]">
@@ -689,7 +690,22 @@ export function HomePage({
             </p>
           </div>
 
-          {providerStatus.canCallExternal && (
+          <label className="flex items-start gap-2.5 pt-2 border-t border-[#2E3440] text-[12.5px] text-[#A9B1C0] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={processingPreference === 'local_only'}
+              onChange={(e) =>
+                onChangeProcessingPreference(e.target.checked ? 'local_only' : 'auto')
+              }
+              className="mt-0.5 h-4 w-4 rounded border-[#353B46] bg-[#101217] accent-[#5687ED]"
+            />
+            <span className="leading-relaxed">
+              <strong className="text-[#E8ECF3] font-medium">Keep prompts local only</strong> —
+              disable all external AI processing and refine strictly inside your browser.
+            </span>
+          </label>
+
+          {processingPreference !== 'local_only' && providerStatus.canCallExternal && (
             <label className="flex items-start gap-2.5 pt-2 border-t border-[#2E3440] text-[12.5px] text-[#A9B1C0] cursor-pointer select-none">
               <input
                 type="checkbox"
@@ -798,7 +814,7 @@ export function HomePage({
       </div>
 
       {/* Transparent informed consent line when external AI is available */}
-      {providerStatus.canCallExternal && !preferencesOpen && (
+      {processingPreference !== 'local_only' && providerStatus.canCallExternal && !preferencesOpen && (
         <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[12px] text-[#8690A2]">
           <label className="inline-flex items-center gap-2 cursor-pointer select-none">
             <input
@@ -829,7 +845,7 @@ export function HomePage({
   return (
     <div className="flex flex-col min-h-[calc(100vh-5.5rem)] w-full">
       {authStatus === 'error' && (
-        <div className="max-w-[760px] w-full mx-auto pb-4">
+        <div className="max-w-[960px] w-full mx-auto pb-4">
           <ErrorBanner
             title="Account check failed"
             message={authError || 'Could not verify your session. Retry to access saved features.'}
@@ -840,9 +856,9 @@ export function HomePage({
       )}
 
       {isEmpty ? (
-        <div className="flex-1 flex flex-col items-center justify-center py-8 sm:py-12 px-2">
-          <div className="w-full max-w-[760px] space-y-6">
-            <div className="text-center space-y-2">
+        <div className="flex-1 flex flex-col items-center justify-center py-8 sm:py-12">
+          <div className="w-full max-w-[960px] mx-auto space-y-6">
+            <div className="text-center space-y-2 max-w-2xl mx-auto">
               <h1 className="text-[28px] sm:text-[32px] font-semibold tracking-tight text-[#E8ECF3] [text-wrap:balance]">
                 What are we working on today?
               </h1>
@@ -872,11 +888,11 @@ export function HomePage({
         </div>
       ) : (
         <>
-          <div className="flex-1 w-full max-w-[760px] mx-auto py-4 space-y-6 pb-8">
+          <div className="flex-1 w-full max-w-[960px] mx-auto py-4 space-y-6 pb-8">
             {messages.map((turn) =>
               turn.role === 'user' ? (
                 <div key={turn.id} className="flex justify-end">
-                  <div className="max-w-[85%] rounded-2xl bg-[#282D38] px-4 py-3 text-[15px] text-[#E8ECF3] whitespace-pre-wrap leading-relaxed">
+                  <div className="max-w-[85%] lg:max-w-[75ch] rounded-2xl bg-[#282D38] px-4 py-3 text-[15px] text-[#E8ECF3] whitespace-pre-wrap leading-relaxed">
                     {turn.text}
                   </div>
                 </div>

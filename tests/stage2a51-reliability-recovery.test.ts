@@ -249,9 +249,9 @@ test('1. Two consecutive Cloudflare successes stay healthy and never invoke Groq
   for (const now of [now1, now2]) {
     const res = await routeManagedRefinement(
       {
-        prompt: 'Explain photosynthesis to a 12-year-old using one simple everyday example.',
+        prompt: 'Design a multi-tenant webhook delivery architecture for a SaaS platform without data leaks, including idempotent retries, rate-limit handling, audit logging, and trade-offs for a small engineering team in a concise markdown table.',
         systemInstruction: 'Refine the prompt.',
-        userInput: 'Explain photosynthesis to a 12-year-old using one simple everyday example.',
+        userInput: 'Design a multi-tenant webhook delivery architecture for a SaaS platform without data leaks, including idempotent retries, rate-limit handling, audit logging, and trade-offs for a small engineering team in a concise markdown table.',
         preference: 'auto',
         consent: { cloudflare: true, groq: true },
         userId: 'u1',
@@ -301,9 +301,9 @@ test('2. Cloudflare failure triggers cooldown and automatically recovers after e
   // Subsequent Cloudflare call succeeds once cooldown expires
   const res = await routeManagedRefinement(
     {
-      prompt: 'Summarize solar panel maintenance steps for homeowners.',
+      prompt: 'Design a multi-tenant webhook delivery architecture for a SaaS platform without data leaks, including idempotent retries, rate-limit handling, audit logging, and trade-offs for a small engineering team in a concise markdown table.',
       systemInstruction: 'Refine the prompt.',
-      userInput: 'Summarize solar panel maintenance steps for homeowners.',
+      userInput: 'Design a multi-tenant webhook delivery architecture for a SaaS platform without data leaks, including idempotent retries, rate-limit handling, audit logging, and trade-offs for a small engineering team in a concise markdown table.',
       preference: 'auto',
       consent: { cloudflare: true, groq: false },
       userId: 'u1',
@@ -647,9 +647,9 @@ test('11. Provider rate-limit isolation: releaseUserAllowance never sets global 
 
   const res = await routeManagedRefinement(
     {
-      prompt: 'Draft a checklist for migrating a static blog to a new domain.',
+      prompt: 'Design a multi-tenant webhook delivery architecture for a SaaS platform without data leaks, including idempotent retries, rate-limit handling, audit logging, and trade-offs for a small engineering team in a concise markdown table.',
       systemInstruction: 'Refine the prompt.',
-      userInput: 'Draft a checklist for migrating a static blog to a new domain.',
+      userInput: 'Design a multi-tenant webhook delivery architecture for a SaaS platform without data leaks, including idempotent retries, rate-limit handling, audit logging, and trade-offs for a small engineering team in a concise markdown table.',
       preference: 'auto',
       consent: { cloudflare: true, groq: true },
       userId: 'u1',
@@ -705,9 +705,9 @@ test('12. Genuine user allowance exhaustion stops immediately without calling ei
 
   const res = await routeManagedRefinement(
     {
-      prompt: 'Write a study schedule for finals week.',
+      prompt: 'Design a multi-tenant webhook delivery architecture for a SaaS platform without data leaks, including idempotent retries, rate-limit handling, audit logging, and trade-offs for a small engineering team in a concise markdown table.',
       systemInstruction: 'Refine the prompt.',
-      userInput: 'Write a study schedule for finals week.',
+      userInput: 'Design a multi-tenant webhook delivery architecture for a SaaS platform without data leaks, including idempotent retries, rate-limit handling, audit logging, and trade-offs for a small engineering team in a concise markdown table.',
       preference: 'auto',
       consent: { cloudflare: true, groq: true },
       userId: 'u-limit',
@@ -749,9 +749,9 @@ test('13. Authorised fallback runs Groq once; disabled consent sends zero extern
 
   const fallbackRes = await routeManagedRefinement(
     {
-      prompt: 'Outline a workshop agenda for beginner photographers.',
+      prompt: 'Design a multi-tenant webhook delivery architecture for a SaaS platform without data leaks, including idempotent retries, rate-limit handling, audit logging, and trade-offs for a small engineering team in a concise markdown table.',
       systemInstruction: 'Refine the prompt.',
-      userInput: 'Outline a workshop agenda for beginner photographers.',
+      userInput: 'Design a multi-tenant webhook delivery architecture for a SaaS platform without data leaks, including idempotent retries, rate-limit handling, audit logging, and trade-offs for a small engineering team in a concise markdown table.',
       preference: 'auto',
       consent: { cloudflare: true, groq: true },
       userId: 'u1',
@@ -766,11 +766,11 @@ test('13. Authorised fallback runs Groq once; disabled consent sends zero extern
           ok: false,
           provider: 'cloudflare',
           model: DEFAULT_CLOUDFLARE_MODEL,
-          errorKind: 'output_truncated',
-          errorCode: 'finish_reason_length',
-          finishReason: 'length',
-          statusCode: 502,
-          message: 'Truncated.',
+          errorKind: 'quota_exhausted',
+          isDailyExhaustion: true,
+          errorCode: 3036,
+          statusCode: 429,
+          message: 'Daily neuron cap exhausted.',
           durationMs: 80,
         };
       },
@@ -829,9 +829,9 @@ test('14. Cancelled request releases user allowance exactly once without duplica
 
   const res = await routeManagedRefinement(
     {
-      prompt: 'Plan a 3-day weekend trip to Ooty on a budget.',
+      prompt: 'Design a multi-tenant webhook delivery architecture for a SaaS platform without data leaks, including idempotent retries, rate-limit handling, audit logging, and trade-offs for a small engineering team in a concise markdown table.',
       systemInstruction: 'Refine the prompt.',
-      userInput: 'Plan a 3-day weekend trip to Ooty on a budget.',
+      userInput: 'Design a multi-tenant webhook delivery architecture for a SaaS platform without data leaks, including idempotent retries, rate-limit handling, audit logging, and trade-offs for a small engineering team in a concise markdown table.',
       preference: 'auto',
       consent: { cloudflare: true, groq: true },
       userId: 'u1',
@@ -873,7 +873,7 @@ test('15. Safe telemetry excludes credentials, Account IDs, prompts, refined tex
   const qm = new MultiProviderQuotaManager();
   const ht = new MultiProviderHealthTracker();
   const events: SafeProviderTelemetryEvent[] = [];
-  const privatePrompt = 'PRIVATE_USER_PROMPT_DO_NOT_LEAK_9988';
+  const privatePrompt = 'Design a multi-tenant webhook architecture with PRIVATE_USER_PROMPT_DO_NOT_LEAK_9988, idempotent retries, audit logging, and trade-offs without data leaks in a concise markdown table.';
   const refinedText = 'REFINED_OUTPUT_DO_NOT_LEAK_7766';
 
   await routeManagedRefinement(
@@ -895,10 +895,10 @@ test('15. Safe telemetry excludes credentials, Account IDs, prompts, refined tex
         ok: false,
         provider: 'cloudflare',
         model: DEFAULT_CLOUDFLARE_MODEL,
-        errorKind: 'output_truncated',
-        errorCode: 'finish_reason_length',
-        finishReason: 'length',
-        statusCode: 502,
+        errorKind: 'quota_exhausted',
+        isDailyExhaustion: true,
+        errorCode: '3036',
+        statusCode: 429,
         message: `raw secret ${FAKE_CF_TOKEN} ${VALID_ACCOUNT_ID}`,
         durationMs: 55,
       }),
@@ -913,8 +913,8 @@ test('15. Safe telemetry excludes credentials, Account IDs, prompts, refined tex
   assert.equal(serialized.includes(VALID_ACCOUNT_ID), false);
   assert.equal(serialized.includes(privatePrompt), false);
   assert.equal(serialized.includes(refinedText), false);
-  assert.equal(events[0].errorKind, 'output_truncated');
-  assert.equal(events[0].errorCode, 'finish_reason_length');
+  assert.equal(events[0].errorKind, 'quota_exhausted');
+  assert.equal(events[0].errorCode, '3036');
   assert.equal(events[0].fallbackStatus, 'attempted');
   assert.equal(events[0].cooldownReason, null);
   assert.equal(events[1].fallbackStatus, 'succeeded');

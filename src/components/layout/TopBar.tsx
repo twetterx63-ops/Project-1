@@ -15,7 +15,10 @@ import {
   HelpCircle,
 } from 'lucide-react';
 import { PageId } from '../../types';
-import { type CanonicalProviderState, getCompactProviderLabel } from '../../utils/providerStatus';
+import {
+  type CanonicalProviderState,
+  type MultiProviderStatusPayload,
+} from '../../utils/providerStatus';
 import { getShortcutHint } from '../../utils/platform';
 import { AuthViewStatus } from '../ui/FeatureStatus';
 
@@ -35,6 +38,7 @@ const PAGE_LABELS: Record<PageId, string> = {
   usage: 'AI Intelligence',
   policy: 'Policy Intelligence',
   settings: 'Settings',
+  admin: 'Admin Console',
   analytics: 'Analytics Overview',
   library: 'Policy Library',
   agents: 'Agent Governance',
@@ -54,6 +58,8 @@ interface TopBarProps {
   activeProviderLabel: string;
   activeProviderState?: CanonicalProviderState;
   activeProviderDetail?: string;
+  authorizedProviders?: ('cloudflare' | 'groq')[];
+  applicationLimits?: MultiProviderStatusPayload['applicationLimits'] | null;
   sidebarCollapsed: boolean;
   onExpandSidebar: () => void;
   onOpenMobileMenu: () => void;
@@ -86,9 +92,9 @@ export function TopBar({
   projects,
   activeProjectId,
   onSelectProject,
-  activeProviderLabel,
   activeProviderState,
-  activeProviderDetail,
+  authorizedProviders = [],
+  applicationLimits = null,
   sidebarCollapsed,
   onExpandSidebar,
   onOpenMobileMenu,
@@ -152,34 +158,47 @@ export function TopBar({
   const initials = getInitials(userName, userEmail);
 
   const resolvedState: CanonicalProviderState = activeProviderState ?? 'Manual Mode';
-  const compactProviderLabel = getCompactProviderLabel(resolvedState);
   const searchShortcut = getShortcutHint('K');
 
-  const providerDotClass =
-    resolvedState === 'Provider available'
-      ? 'bg-emerald-400'
-      : resolvedState === 'Limit reached'
-        ? 'bg-rose-400'
-        : resolvedState === 'Temporarily unavailable' ||
-            resolvedState === 'Provider configured, availability unverified'
-          ? 'bg-amber-400'
-          : 'bg-[#8690A2]';
+  const hasValidAllowance =
+    isLive &&
+    applicationLimits !== null &&
+    typeof applicationLimits.monthlyUserLimit === 'number' &&
+    applicationLimits.monthlyUserLimit > 0 &&
+    typeof applicationLimits.monthlyUserRemaining === 'number' &&
+    Number.isFinite(applicationLimits.monthlyUserRemaining);
 
-  const providerBadgeToneClass =
-    resolvedState === 'Provider available'
-      ? 'text-emerald-300 border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/15'
+  const monthlyRemaining = hasValidAllowance
+    ? Math.max(0, Math.min(applicationLimits.monthlyUserLimit, applicationLimits.monthlyUserRemaining))
+    : 0;
+  const monthlyLimit = hasValidAllowance ? applicationLimits.monthlyUserLimit : 0;
+  const monthlyUsed = hasValidAllowance ? Math.max(0, monthlyLimit - monthlyRemaining) : 0;
+  const monthlyResetFormatted =
+    hasValidAllowance && applicationLimits.monthlyResetAt
+      ? (() => {
+          const d = new Date(applicationLimits.monthlyResetAt);
+          if (Number.isNaN(d.getTime())) return null;
+          return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+        })()
+      : null;
+
+  const allowanceLabel = !isLive
+    ? 'Local mode'
+    : hasValidAllowance
+      ? `${monthlyRemaining} of ${monthlyLimit} left`
       : resolvedState === 'Limit reached'
-        ? 'text-rose-200 border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/15'
-        : resolvedState === 'Temporarily unavailable' ||
-            resolvedState === 'Provider configured, availability unverified'
-          ? 'text-amber-200 border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/15'
-          : 'text-[#A9B1C0] border-[#353B46] bg-[#171A21] hover:bg-[#20242D] hover:text-[#E8ECF3]';
+        ? 'Allowance reached'
+        : 'AI allowance';
+
+  const providerDisclosureNames = authorizedProviders.map((p) =>
+    p === 'cloudflare' ? 'Cloudflare Workers AI' : 'Groq'
+  );
 
   return (
     <>
       <header
         ref={containerRef}
-        className="sticky top-0 z-30 h-14 border-b border-[#282D37] bg-[#101217]/95 backdrop-blur-sm px-3 sm:px-5 flex items-center justify-between gap-3"
+        className="sticky top-0 z-30 h-14 border-b border-[#282D37] bg-[#101217]/95 backdrop-blur-sm px-4 sm:px-5 lg:px-8 flex items-center justify-between gap-3"
       >
         {/* Left zone: Menu / Expand sidebar + Project selector + Provider status */}
         <div className="flex items-center gap-2 min-w-0">
@@ -315,8 +334,8 @@ export function TopBar({
             )}
           </div>
 
-          {/* Compact provider status indicator + details dropdown */}
-          <div className="relative">
+          {/* Customer-friendly allowance & privacy disclosure popover */}
+          <div className="relative hidden sm:block">
             <button
               type="button"
               onClick={() => {
@@ -326,57 +345,74 @@ export function TopBar({
               }}
               aria-expanded={providerOpen}
               aria-haspopup="dialog"
-              aria-label={`Provider status: ${resolvedState}. Open details`}
-              title={activeProviderDetail || resolvedState}
-              className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5687ED] ${providerBadgeToneClass}`}
+              aria-label={`Monthly refinement allowance: ${allowanceLabel}. Open details`}
+              className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-[12.5px] font-medium transition-colors whitespace-nowrap shrink-0 tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5687ED] ${
+                hasValidAllowance && monthlyRemaining === 0
+                  ? 'text-amber-200 hover:bg-[#20242D]'
+                  : 'text-[#A9B1C0] hover:bg-[#20242D] hover:text-[#E8ECF3]'
+              }`}
             >
-              <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${providerDotClass}`} aria-hidden="true" />
-              <span className="truncate max-w-[92px] sm:max-w-none">{compactProviderLabel}</span>
+              <span className="truncate max-w-[140px]">{allowanceLabel}</span>
             </button>
 
             {providerOpen && (
               <div
                 role="dialog"
-                aria-label="Provider connection details"
-                className="fixed sm:absolute left-3 right-3 sm:left-0 sm:right-auto top-14 sm:top-auto sm:mt-1.5 sm:w-80 rounded-xl border border-[#353B46] bg-[#20242D] shadow-xl shadow-black/60 p-4 z-50 space-y-3"
+                aria-label="Allowance and privacy disclosure"
+                className="fixed sm:absolute left-4 right-4 sm:left-0 sm:right-auto top-14 sm:top-auto sm:mt-1.5 sm:w-80 rounded-xl border border-[#353B46] bg-[#20242D] shadow-xl shadow-black/60 p-4 z-50 space-y-3"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <p className="text-[11.5px] font-medium text-[#8690A2]">Refinement engine</p>
-                    <p className="text-[13.5px] font-semibold text-[#E8ECF3] mt-0.5 flex items-center gap-2">
-                      <span className={`h-2 w-2 rounded-full shrink-0 ${providerDotClass}`} aria-hidden="true" />
-                      <span>{activeProviderLabel}</span>
+                    <p className="text-[12px] font-medium text-[#8690A2]">Refinement allowance</p>
+                    <p className="text-[15px] font-semibold text-[#E8ECF3] mt-0.5 tabular-nums">
+                      {!isLive
+                        ? 'Local checks available'
+                        : hasValidAllowance
+                          ? `${monthlyRemaining} of ${monthlyLimit} left this month`
+                          : 'Allowance status unavailable'}
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => setProviderOpen(false)}
                     className="rounded-md p-1 text-[#A9B1C0] hover:bg-[#282D38] hover:text-[#E8ECF3]"
-                    aria-label="Close provider details"
+                    aria-label="Close allowance details"
                   >
                     <X className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 </div>
 
-                <p className="text-[12.5px] text-[#A9B1C0] leading-relaxed">
-                  {activeProviderDetail || 'No external provider is active. Local analysis and Manual Mode remain available.'}
+                {hasValidAllowance && (
+                  <div className="space-y-1.5">
+                    <div className="h-1.5 w-full rounded-full bg-[#101217] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-transform origin-left ${
+                          monthlyRemaining === 0 ? 'bg-amber-400' : 'bg-[#5687ED]'
+                        }`}
+                        style={{ width: `${Math.min(100, Math.round((monthlyUsed / monthlyLimit) * 100))}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[12px] text-[#8690A2] tabular-nums">
+                      <span>{monthlyUsed} used</span>
+                      <span>{monthlyResetFormatted ? `Resets ${monthlyResetFormatted}` : 'Monthly limit'}</span>
+                    </div>
+                  </div>
+                )}
+
+                <p className="text-[13px] text-[#A9B1C0] leading-relaxed">
+                  {isLive
+                    ? 'Simple prompt refinements run locally in your browser without counting toward your monthly allowance.'
+                    : 'Sign in to see your monthly AI refinement allowance. Local prompt improvements work immediately without an account.'}
                 </p>
 
-                <div className="rounded-lg border border-[#2E3440] bg-[#171A21] px-3 py-2 text-[11.5px] text-[#A9B1C0] space-y-1">
-                  <p className="font-medium text-[#E8ECF3]">Status legend</p>
-                  <ul className="grid grid-cols-2 gap-x-2 gap-y-1 text-[#A9B1C0]">
-                    <li className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />Available</li>
-                    <li className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-amber-400" />Configured</li>
-                    <li className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-rose-400" />Limit reached</li>
-                    <li className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-amber-400" />Unavailable</li>
-                    <li className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-[#8690A2]" />Not connected</li>
-                    <li className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-[#8690A2]" />Manual Mode</li>
-                  </ul>
+                <div className="rounded-lg bg-[#171A21] px-3 py-2.5 text-[12px] text-[#A9B1C0] leading-relaxed">
+                  <p className="font-medium text-[#E8ECF3] mb-0.5">Privacy &amp; providers</p>
+                  <p>
+                    {providerDisclosureNames.length > 0
+                      ? `Complex prompts are only sent to ${providerDisclosureNames.join(' or ')} when you grant consent. You can revoke consent or stay local-only anytime.`
+                      : 'No prompt is sent to an external AI provider without your explicit consent.'}
+                  </p>
                 </div>
-
-                <p className="text-[11.5px] text-[#8690A2] leading-snug">
-                  Status reflects server configuration only — opening this panel makes no external API calls.
-                </p>
 
                 <div className="pt-1 border-t border-[#2E3440] flex items-center justify-end">
                   <button
@@ -387,7 +423,7 @@ export function TopBar({
                     }}
                     className="text-[12.5px] font-medium text-[#5687ED] hover:text-[#7BA3F2] transition-colors"
                   >
-                    Open Settings
+                    Manage plan &amp; privacy
                   </button>
                 </div>
               </div>

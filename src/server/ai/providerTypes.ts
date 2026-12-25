@@ -38,31 +38,15 @@ export type ProviderErrorKind =
   | 'not_configured';
 
 /**
- * Only operational/availability errors are eligible for provider fallback.
- * Safety refusals, invalid requests, revoked consent, policy restrictions,
- * user-level allowance exhaustion, and user cancellations MUST NEVER fall back.
+ * Stage 2A.6.1: External provider fallback is permitted ONLY after confirmed
+ * daily quota exhaustion or an approved safe usage cap being exhausted.
+ * Temporary rate limits, timeouts, network errors, 5xx errors, invalid JSON,
+ * output truncation, authentication errors, configuration gaps, safety refusals,
+ * invalid requests, policy restrictions, user-level allowance exhaustion, and
+ * cancellations MUST NEVER switch external providers.
  */
 export function isEligibleForFallback(kind: ProviderErrorKind): boolean {
-  switch (kind) {
-    case 'quota_exhausted':
-    case 'rate_limited':
-    case 'timeout':
-    case 'network':
-    case 'upstream_5xx':
-    case 'invalid_output':
-    case 'output_truncated':
-    case 'auth_error':
-    case 'disabled':
-    case 'not_configured':
-      return true;
-    case 'safety_refusal':
-    case 'invalid_request':
-    case 'cancelled':
-    case 'policy_restricted':
-    case 'user_allowance_exhausted':
-    default:
-      return false;
-  }
+  return kind === 'quota_exhausted';
 }
 
 export interface ProviderConsentSnapshot {
@@ -223,6 +207,14 @@ export type RouterRefinementResult =
       rateLimit?: GroqRateLimitSnapshot;
       billingSource: 'free_tier_cloudflare' | 'free_tier_groq' | 'local_deterministic';
       estimatedCostInr: 0;
+      routingDecision?:
+        | 'NO_CHANGE_REQUIRED'
+        | 'LOCAL_REFINEMENT'
+        | 'CLARIFICATION_REQUIRED'
+        | 'AI_REFINEMENT_REQUIRED';
+      routingReason?: string;
+      validationIssues?: string[];
+      validationIssueKinds?: string[];
     }
   | {
       outcome: 'blocked' | 'error' | 'cancelled';

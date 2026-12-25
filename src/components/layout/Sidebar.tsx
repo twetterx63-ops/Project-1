@@ -6,6 +6,7 @@ import {
   Settings,
   History,
   PanelLeftClose,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import { PageId } from '../../types';
@@ -24,6 +25,7 @@ interface SidebarProps {
   onCloseMobile: () => void;
   pendingReviews: number;
   authStatus: AuthViewStatus;
+  isAdmin?: boolean;
 }
 
 interface NavItem {
@@ -63,6 +65,7 @@ export function Sidebar({
   onCloseMobile,
   pendingReviews,
   authStatus,
+  isAdmin = false,
 }: SidebarProps) {
   const isAdvancedToolActive = ADVANCED_TOOL_PAGES.includes(activePage);
 
@@ -190,8 +193,11 @@ export function Sidebar({
         </div>
       </nav>
 
-      {/* Bottom Settings entry (includes Advanced Tools) */}
+      {/* Bottom Settings entry (includes Advanced Tools) + Admin Console (verified admins only) */}
       <div className="border-t border-[#282D37] px-3 py-2.5 space-y-1.5 shrink-0">
+        {authStatus === 'authenticated' && isAdmin && (
+          renderItem({ id: 'admin', label: 'Admin Console', icon: ShieldCheck })
+        )}
         {renderItem({ id: 'settings', label: 'Settings', icon: Settings }, isAdvancedToolActive)}
         <div className="px-3 pt-0.5 flex items-center justify-between text-[11.5px] text-[#8690A2]">
           <span>Your Intelligence Layer</span>

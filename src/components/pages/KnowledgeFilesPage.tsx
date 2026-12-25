@@ -7,7 +7,7 @@ interface KnowledgeFilesPageProps {
 
 export function KnowledgeFilesPage({ onNavigate }: KnowledgeFilesPageProps) {
   return (
-    <div className="max-w-3xl space-y-6 py-2">
+    <div className="w-full max-w-[960px] mx-auto space-y-6 py-2">
       <div className="space-y-1.5">
         <h1 className="text-[28px] font-semibold tracking-tight text-[#E8ECF3]">Knowledge Files</h1>
         <p className="text-[15px] text-[#A9B1C0] leading-relaxed max-w-2xl">

@@ -150,7 +150,7 @@ export function ProjectsPage({
 
   if (!isAuthenticated) {
     return (
-      <div className="max-w-4xl space-y-6 py-2">
+      <div className="w-full max-w-[1400px] mx-auto space-y-6 py-2">
         <div>
           <h1 className="text-[28px] font-semibold tracking-tight text-[#E8ECF3]">Projects</h1>
           <p className="text-[15px] text-[#A9B1C0] mt-1">
@@ -178,7 +178,7 @@ export function ProjectsPage({
   }
 
   return (
-    <div className="max-w-5xl space-y-6 py-2">
+    <div className="w-full max-w-[1400px] mx-auto space-y-6 py-2">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="text-[28px] font-semibold tracking-tight text-[#E8ECF3]">Projects</h1>

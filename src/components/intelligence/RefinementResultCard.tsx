@@ -210,12 +210,18 @@ export function RefinementResultCard({
         </span>
       </div>
 
-      {/* Honest provenance reason when auto-local ran */}
-      {result.provenanceReason && (
-        <div className="px-4 py-2 border-b border-[#2E3440] bg-[#171A21]/40 text-[12px] text-[#A9B1C0]">
-          {result.provenanceReason}
-        </div>
-      )}
+      {/* Show banner above result ONLY for meaningful failure/fallback/override notices.
+          Nonessential routing/provenance details live inside View details. */}
+      {result.provenanceReason &&
+        (result.fallbackUsed ||
+          result.isContradictory ||
+          /unavailable|limit|blocked|failed|conflict|override|could not/i.test(
+            result.provenanceReason
+          )) && (
+          <div className="px-4 py-2 border-b border-[#2E3440] bg-[#171A21]/40 text-[12px] text-[#A9B1C0]">
+            {result.provenanceReason}
+          </div>
+        )}
 
       {/* Distinct contradictory instructions banner (never labeled "already clear") */}
       {result.isContradictory && (
@@ -568,7 +574,10 @@ export function RefinementResultCard({
                 <span className="text-amber-300">Fallback used</span>
               )}
             </div>
-            {result.fallbackReason && (
+            {result.provenanceReason && (
+              <p className="text-[11.5px] text-[#8690A2]">{result.provenanceReason}</p>
+            )}
+            {result.fallbackReason && result.fallbackReason !== result.provenanceReason && (
               <p className="text-[11.5px] text-[#8690A2]">{result.fallbackReason}</p>
             )}
             {result.validationIssues && result.validationIssues.length > 0 && (

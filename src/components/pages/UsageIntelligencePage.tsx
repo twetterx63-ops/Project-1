@@ -543,7 +543,7 @@ export function UsageIntelligencePage({
   }
 
   return (
-    <div className="max-w-6xl space-y-6 py-2">
+    <div className="w-full max-w-[1600px] mx-auto space-y-6 py-2">
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>

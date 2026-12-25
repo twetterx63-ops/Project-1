@@ -90,6 +90,11 @@ export const FEATURE_STATUS_MAP: Record<
     label: 'Available',
     detail: 'Privacy, retention, budget cap, and account controls.',
   },
+  admin: {
+    status: 'available',
+    label: 'Available',
+    detail: 'Administrator-only routing, provider quota, quality, and account console.',
+  },
   explain: {
     status: 'available',
     label: 'Available',

@@ -236,9 +236,9 @@ test('5. Router sanitizes raw provider errors across attempts and fallbackReason
   const rawLeak = `{"error":{"code":"json_validate_failed","failed_generation":"secret_payload"}}`;
   const res = await routeManagedRefinement(
     {
-      prompt: 'Explain solar eclipses simply.',
+      prompt: 'Design a multi-tenant webhook delivery architecture for a SaaS platform without data leaks, including idempotent retries, rate-limit handling, audit logging, and trade-offs for a small engineering team in a concise markdown table.',
       systemInstruction: 'Refine.',
-      userInput: 'Explain solar eclipses simply.',
+      userInput: 'Design a multi-tenant webhook delivery architecture for a SaaS platform without data leaks, including idempotent retries, rate-limit handling, audit logging, and trade-offs for a small engineering team in a concise markdown table.',
       preference: 'auto',
       consent: { cloudflare: true, groq: true },
       userId: 'u1',
@@ -251,9 +251,10 @@ test('5. Router sanitizes raw provider errors across attempts and fallbackReason
         ok: false,
         provider: 'cloudflare',
         model: DEFAULT_CLOUDFLARE_MODEL,
-        errorKind: 'timeout',
-        statusCode: 504,
-        message: 'Cloudflare timed out.',
+        errorKind: 'quota_exhausted',
+        isDailyExhaustion: true,
+        statusCode: 429,
+        message: 'Cloudflare daily quota exhausted.',
         durationMs: 120,
       }),
       groqCall: async () => ({

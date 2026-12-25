@@ -14,6 +14,7 @@ export type PageId =
   | 'integrations'
   | 'reports'
   | 'settings'
+  | 'admin'
   | 'explain'
   | 'business';
 

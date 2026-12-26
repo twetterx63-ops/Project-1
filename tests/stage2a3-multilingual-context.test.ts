@@ -153,12 +153,15 @@ test('Stage 2A.3: Mocked AI refinement receives language-matched instructions an
       targetMode: 'profile',
     });
 
-    assert.match(guided.systemInstruction, /Do NOT answer or perform the user's actual task/i);
-    assert.match(guided.systemInstruction, /unrequested controversies/i);
+    assert.match(guided.systemInstruction, /NEVER answer[/]perform the task/i);
+    assert.match(guided.systemInstruction, /Preserve intent, explicit constraints/i);
+    const language = analyzePromptIntent(prompt).language.script;
+    const languageLabel = language === 'ta' ? 'Tamil' : language === 'mixed_ta_en' ? 'Mixed Ta+En' : 'English';
+    assert.ok(guided.systemInstruction.includes('Lang:' + languageLabel));
 
     const outcome = await executePromptSubmission({
       promptText: prompt,
-      preference: 'auto',
+      preference: 'ai_only',
       externalAvailable: true,
       externalStateLabel: 'Available',
       consentGrantedForScope: true,
@@ -186,6 +189,8 @@ test('Stage 2A.3: Mocked AI refinement receives language-matched instructions an
 
     assert.equal(outcome.outcome, 'result');
     if (outcome.outcome === 'result') {
+      assert.equal(outcome.result.provenance, 'ai_refined');
+      assert.equal(outcome.result.knowledgeBaseVersion, guided.knowledgeBaseVersion);
       assert.ok(outcome.result.recommendedAi?.label);
       assert.ok(outcome.result.recommendedAi?.alternativeLabel);
       assert.ok((outcome.result.recommendedAi?.approxPromptTokens ?? 0) > 0);

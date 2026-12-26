@@ -1,9 +1,6 @@
 import test from 'node:test';
+import type pg from 'pg';
 import assert from 'node:assert/strict';
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
-import pg from 'pg';
 
 import {
   InMemoryDurableAccountingStore,
@@ -21,182 +18,12 @@ import { MultiProviderHealthTracker } from '../src/server/ai/providerHealth.ts';
 import { MultiProviderQuotaManager } from '../src/server/ai/quotaManager.ts';
 import type { MultiProviderRegistryConfig } from '../src/server/ai/providerRegistry.ts';
 
-const { Client } = pg;
-
-const TEST_DB_URL = (process.env.TEST_DATABASE_URL ?? '').trim();
-const PROD_DB_URL = (process.env.DATABASE_URL ?? '').trim();
-
-function validateTestDatabaseUrl(urlStr: string): { ok: true } | { ok: false; reason: string } {
-  if (!urlStr) {
-    return {
-      ok: false,
-      reason: 'NOT EXECUTED: TEST_DATABASE_URL is not set (refusing to fall back to DATABASE_URL).',
-    };
-  }
-  if (PROD_DB_URL && urlStr === PROD_DB_URL) {
-    return {
-      ok: false,
-      reason: 'REFUSED: TEST_DATABASE_URL matches DATABASE_URL. Provide a separate disposable database.',
-    };
-  }
-  try {
-    const parsed = new URL(urlStr);
-    const target = `${parsed.hostname}${parsed.pathname}`.toLowerCase();
-    if (/(^|[^a-z])(prod|production|live)([^a-z]|$)/.test(target)) {
-      return {
-        ok: false,
-        reason: `REFUSED: TEST_DATABASE_URL appears to point to a production database (${parsed.hostname}${parsed.pathname}).`,
-      };
-    }
-  } catch {
-    return {
-      ok: false,
-      reason: 'REFUSED: TEST_DATABASE_URL is not a valid PostgreSQL connection URI.',
-    };
-  }
-  return { ok: true };
-}
-
-const DB_CHECK = validateTestDatabaseUrl(TEST_DB_URL);
-const SKIP_REASON = DB_CHECK.ok ? false : DB_CHECK.reason;
-
-function quoteIdent(ident: string): string {
-  if (!/^[a-z0-9_]+$/.test(ident)) {
-    throw new Error(`Unsafe schema identifier: ${ident}`);
-  }
-  return `"${ident}"`;
-}
-
-async function openClient(schema?: string): Promise<pg.Client> {
-  const client = new Client({ connectionString: TEST_DB_URL });
-  await client.connect();
-  if (schema) {
-    await client.query(`SET search_path TO ${quoteIdent(schema)}`);
-  }
-  return client;
-}
-
-async function createPrerequisiteTables(client: pg.Client): Promise<{ userId: number; workspaceId: number }> {
-  await client.query(`
-    CREATE TABLE "users" (
-      "id" serial PRIMARY KEY NOT NULL,
-      "email" text NOT NULL UNIQUE
-    );
-    CREATE TABLE "workspaces" (
-      "id" serial PRIMARY KEY NOT NULL,
-      "name" text NOT NULL
-    );
-    CREATE TABLE "managed_ai_monthly_usage" (
-      "id" serial PRIMARY KEY NOT NULL,
-      "user_id" integer NOT NULL REFERENCES "users"("id") ON DELETE cascade,
-      "period_key" text NOT NULL,
-      "refinements_used" integer DEFAULT 0 NOT NULL,
-      "refinements_reserved" integer DEFAULT 0 NOT NULL,
-      "input_tokens_total" integer DEFAULT 0 NOT NULL,
-      "output_tokens_total" integer DEFAULT 0 NOT NULL,
-      "updated_at" timestamp DEFAULT now() NOT NULL
-    );
-    CREATE UNIQUE INDEX "managed_ai_monthly_usage_user_period_idx"
-      ON "managed_ai_monthly_usage" USING btree ("user_id", "period_key");
-    CREATE TABLE "managed_ai_daily_usage" (
-      "id" serial PRIMARY KEY NOT NULL,
-      "day_key" text NOT NULL UNIQUE,
-      "provider" text DEFAULT 'groq' NOT NULL,
-      "model" text DEFAULT '' NOT NULL,
-      "requests_used" integer DEFAULT 0 NOT NULL,
-      "requests_reserved" integer DEFAULT 0 NOT NULL,
-      "input_tokens_total" integer DEFAULT 0 NOT NULL,
-      "output_tokens_total" integer DEFAULT 0 NOT NULL,
-      "rate_limit_hits" integer DEFAULT 0 NOT NULL,
-      "provider_limit_requests" integer,
-      "provider_remaining_requests" integer,
-      "provider_limit_tokens" integer,
-      "provider_remaining_tokens" integer,
-      "provider_reset_requests" text DEFAULT '' NOT NULL,
-      "provider_reset_tokens" text DEFAULT '' NOT NULL,
-      "rate_limited_until" timestamp,
-      "updated_at" timestamp DEFAULT now() NOT NULL
-    );
-  `);
-  const u = await client.query(`INSERT INTO "users" ("email") VALUES ('stage2a7h-test@example.invalid') RETURNING "id"`);
-  const w = await client.query(`INSERT INTO "workspaces" ("name") VALUES ('Project 1') RETURNING "id"`);
-  return { userId: Number(u.rows[0].id), workspaceId: Number(w.rows[0].id) };
-}
-
-function loadMigration(name: string): string {
-  return fs.readFileSync(path.resolve('drizzle', name), 'utf8');
-}
-
-async function runWithIsolatedSchemas<T>(
-  fn: (ctx: {
-    upgradeSchema: string;
-    freshSchema: string;
-    upgradeClient: pg.Client;
-    freshClient: pg.Client;
-    userId: number;
-    workspaceId: number;
-  }) => Promise<T>
-): Promise<T> {
-  const suffix = crypto.randomBytes(6).toString('hex');
-  const upgradeSchema = `stage2a7h_upg_${suffix}`;
-  const freshSchema = `stage2a7h_fresh_${suffix}`;
-
-  const admin = await openClient();
-  let upgradeClient: pg.Client | null = null;
-  let freshClient: pg.Client | null = null;
-
-  try {
-    await admin.query(`CREATE SCHEMA ${quoteIdent(upgradeSchema)}`);
-    await admin.query(`CREATE SCHEMA ${quoteIdent(freshSchema)}`);
-
-    upgradeClient = await openClient(upgradeSchema);
-    freshClient = await openClient(freshSchema);
-
-    const { userId, workspaceId } = await createPrerequisiteTables(upgradeClient);
-    await createPrerequisiteTables(freshClient);
-
-    // Seed historical rows BEFORE migrations to prove preservation (Scenario 2)
-    await upgradeClient.query(
-      `INSERT INTO managed_ai_monthly_usage (user_id, period_key, refinements_used, refinements_reserved, input_tokens_total, output_tokens_total)
-       VALUES ($1, '2026-11', 7, 0, 1400, 900)`,
-      [userId]
-    );
-    await upgradeClient.query(
-      `INSERT INTO managed_ai_daily_usage (day_key, requests_used, requests_reserved, input_tokens_total, output_tokens_total)
-       VALUES ('2026-11-15', 7, 0, 1400, 900)`
-    );
-
-    // 1. Sequential upgrade path: 0001 -> 0002 -> 0003 (and re-run 0003 for idempotency)
-    await upgradeClient.query(loadMigration('0001_stage2a7c_durable_accounting.sql'));
-    await upgradeClient.query(loadMigration('0002_stage2a7d_production_accounting.sql'));
-    await upgradeClient.query(loadMigration('0003_stage2a7f_constraints_and_holds.sql'));
-    await upgradeClient.query(loadMigration('0003_stage2a7f_constraints_and_holds.sql'));
-
-    // 2. Fresh path: 0002 -> 0003
-    await freshClient.query(loadMigration('0002_stage2a7d_production_accounting.sql'));
-    await freshClient.query(loadMigration('0003_stage2a7f_constraints_and_holds.sql'));
-
-    return await fn({
-      upgradeSchema,
-      freshSchema,
-      upgradeClient,
-      freshClient,
-      userId,
-      workspaceId,
-    });
-  } finally {
-    await upgradeClient?.end().catch(() => {});
-    await freshClient?.end().catch(() => {});
-    await admin.query(`DROP SCHEMA IF EXISTS ${quoteIdent(upgradeSchema)} CASCADE`).catch(() => {});
-    await admin.query(`DROP SCHEMA IF EXISTS ${quoteIdent(freshSchema)} CASCADE`).catch(() => {});
-    await admin.end().catch(() => {});
-  }
-}
+import { TEST_DB_URL, SKIP_REASON, openClient, runWithIsolatedSchemas } from './disposablePostgres.ts';
 
 test(
   'Stage 2A.7H PG: Full 17-scenario real PostgreSQL acceptance suite (TEST_DATABASE_URL only)',
   { skip: SKIP_REASON },
-  async () => {
+  async (t) => {
     assert.ok(TEST_DB_URL, 'TEST_DATABASE_URL must be configured');
 
     // Scenario 17 guard: block ANY unexpected real outbound HTTP calls during the entire suite
@@ -208,7 +35,7 @@ test(
     }) as typeof fetch;
 
     try {
-      await runWithIsolatedSchemas(async ({ upgradeSchema, upgradeClient, freshClient, userId, workspaceId }) => {
+      await t.test('01 migration parity', () => runWithIsolatedSchemas(async ({ upgradeSchema, upgradeClient, freshClient, userId, workspaceId }) => {
         // Scenario 1: Sequential 0001 -> 0002 -> 0003 parity against fresh install (tables, columns+types, constraints+convalidated, indexes+valid, sequences)
         for (const [label, client] of [
           ['upgraded', upgradeClient],
@@ -323,6 +150,9 @@ test(
           assert.equal(verRes.rowCount, 1, `${label}: version marker missing`);
         }
 
+      }));
+
+      await t.test('02 historical data', () => runWithIsolatedSchemas(async ({ upgradeSchema, upgradeClient, freshClient, userId, workspaceId }) => {
         // Scenario 2: Historical rows preserved intact across 0001 -> 0002 -> 0003 upgrade
         const histM = await upgradeClient.query(
           `SELECT refinements_used, input_tokens_total, output_tokens_total FROM managed_ai_monthly_usage WHERE user_id = $1 AND period_key = '2026-11'`,
@@ -338,6 +168,9 @@ test(
         assert.equal(Number(histD.rows[0].requests_used), 7);
         assert.equal(Number(histD.rows[0].output_tokens_total), 900);
 
+      }));
+
+      await t.test('03 negative counters', () => runWithIsolatedSchemas(async ({ upgradeSchema, upgradeClient, freshClient, userId, workspaceId }) => {
         // Scenario 3: CHECK constraints actively reject invalid rows
         await assert.rejects(
           upgradeClient.query(
@@ -352,6 +185,9 @@ test(
           )
         );
 
+      }));
+
+      await t.test('04–10 SQL contention, ownership, provenance and lock order', () => runWithIsolatedSchemas(async ({ upgradeSchema, upgradeClient, freshClient, userId, workspaceId }) => {
         // Scenario 4: Independent connections racing on provider_quota_locks cap=1 across two models
         const cA = await openClient(upgradeSchema);
         const cB = await openClient(upgradeSchema);
@@ -401,16 +237,30 @@ test(
           const winnerReq = rA ? 'pg_conc_1:cloudflare' : 'pg_conc_2:cloudflare';
           const settleOnce = async (client: pg.Client): Promise<boolean> => {
             const upd = await client.query(
-              `UPDATE provider_call_reservations
-               SET status = 'settled_success', reported_input_source = 'provider_reported', reported_output_source = 'provider_reported'
-               WHERE request_id = $1 AND status = 'reserved'
-               RETURNING id`,
+              `WITH transitioned AS (
+                 UPDATE provider_call_reservations
+                 SET status = 'settled_success', reported_input_source = 'provider_reported',
+                     reported_output_source = 'provider_reported', settled_units = reserved_units
+                 WHERE request_id = $1 AND status = 'reserved'
+                 RETURNING day_key, provider, reserved_units
+               )
+               UPDATE provider_quota_locks AS quota
+               SET reserved_requests = quota.reserved_requests - 1,
+                   reserved_units = quota.reserved_units - transitioned.reserved_units,
+                   attempted_requests = quota.attempted_requests + 1,
+                   consumed_units = quota.consumed_units + transitioned.reserved_units
+               FROM transitioned
+               WHERE quota.day_key = transitioned.day_key AND quota.provider = transitioned.provider
+               RETURNING quota.id`,
               [winnerReq]
             );
             return (upd.rowCount ?? 0) === 1;
           };
           const [sA, sB] = await Promise.all([settleOnce(cA), settleOnce(cB)]);
           assert.equal([sA, sB].filter(Boolean).length, 1, 'Duplicate settlements must update once');
+          const reconciled = await upgradeClient.query(`SELECT reserved_requests, reserved_units, attempted_requests, consumed_units
+            FROM provider_quota_locks WHERE day_key = '2026-12-25' AND provider = 'cloudflare'`);
+          assert.deepEqual(reconciled.rows[0], { reserved_requests: 0, reserved_units: 0, attempted_requests: 1, consumed_units: 50 });
 
           // Scenario 6: Logical request idempotency conflict
           await upgradeClient.query(
@@ -565,17 +415,26 @@ test(
             await Promise.all([reserveTx(cA), settleTx(cB)]);
           }
 
+        } finally {
+          await cA.end().catch(() => {});
+          await cB.end().catch(() => {});
+        }
+      }));
+
+      await t.test('11 isolated cancellation counters (SQL)', () => runWithIsolatedSchemas(async ({ upgradeSchema, upgradeClient, freshClient, userId, workspaceId }) => {
+          // Scenario 11 uses its own quota window.
+          await upgradeClient.query(`INSERT INTO provider_quota_locks (day_key, provider) VALUES ('2026-12-26', 'cloudflare')`);
           // Scenario 11: Pre-dispatch cancellation releases reservation as released_before_send without incrementing attempts
           await upgradeClient.query(
             `INSERT INTO provider_call_reservations (request_id, logical_request_id, provider, model, day_key, status, reserved_units, reserved_input_tokens, allocation_key, expires_at)
-             VALUES ('pg_pre_cancel', 'pg_log_1', 'cloudflare', '@cf/google/gemma-4-26b-a4b-it', '2026-12-25', 'reserved', 25, 80, '', now() + interval '60 seconds')`
+             VALUES ('pg_pre_cancel', 'pg_pre_cancel', 'cloudflare', '@cf/google/gemma-4-26b-a4b-it', '2026-12-26', 'reserved', 25, 80, '', now() + interval '60 seconds')`
           );
           await upgradeClient.query(
             `UPDATE provider_quota_locks SET reserved_requests = reserved_requests + 1, reserved_units = reserved_units + 25
-             WHERE day_key = '2026-12-25' AND provider = 'cloudflare'`
+             WHERE day_key = '2026-12-26' AND provider = 'cloudflare'`
           );
           const beforeRel = await upgradeClient.query(
-            `SELECT attempted_requests FROM provider_quota_locks WHERE day_key = '2026-12-25' AND provider = 'cloudflare'`
+            `SELECT attempted_requests FROM provider_quota_locks WHERE day_key = '2026-12-26' AND provider = 'cloudflare'`
           );
           await upgradeClient.query(
             `UPDATE provider_call_reservations SET status = 'released_before_send', settled_at = now(), outcome_kind = 'cancelled'
@@ -583,14 +442,17 @@ test(
           );
           await upgradeClient.query(
             `UPDATE provider_quota_locks SET reserved_requests = GREATEST(0, reserved_requests - 1), reserved_units = GREATEST(0, reserved_units - 25)
-             WHERE day_key = '2026-12-25' AND provider = 'cloudflare'`
+             WHERE day_key = '2026-12-26' AND provider = 'cloudflare'`
           );
           const afterRel = await upgradeClient.query(
-            `SELECT attempted_requests, reserved_requests FROM provider_quota_locks WHERE day_key = '2026-12-25' AND provider = 'cloudflare'`
+            `SELECT attempted_requests, reserved_requests FROM provider_quota_locks WHERE day_key = '2026-12-26' AND provider = 'cloudflare'`
           );
           assert.equal(Number(afterRel.rows[0].attempted_requests), Number(beforeRel.rows[0].attempted_requests));
           assert.equal(Number(afterRel.rows[0].reserved_requests), 0);
 
+      }));
+
+      await t.test('12 unvalidated constraint', () => runWithIsolatedSchemas(async ({ upgradeSchema, upgradeClient, freshClient, userId, workspaceId }) => {
           // Scenario 12: NOT VALID (convalidated = false) constraint is detectable
           await upgradeClient.query(`CREATE TABLE tmp_not_valid_chk (id serial PRIMARY KEY, val integer NOT NULL)`);
           await upgradeClient.query(`ALTER TABLE tmp_not_valid_chk ADD CONSTRAINT tmp_val_chk CHECK (val >= 0) NOT VALID`);
@@ -600,12 +462,23 @@ test(
           );
           assert.equal(nvRes.rows[0].convalidated, false, 'NOT VALID constraint must report convalidated = false');
 
-          // Scenario 13: Sequence privilege check works accurately
-          const seqMissing = await upgradeClient.query(
-            `SELECT pg_get_serial_sequence(format('%I.%I', current_schema(), 'accounting_schema_versions'), 'id') AS seq_name`
-          );
-          assert.equal(seqMissing.rows[0].seq_name, null, 'non-serial table returns null sequence name');
+      }));
 
+      await t.test('13 sequence privilege', () => runWithIsolatedSchemas(async ({ upgradeSchema, upgradeClient, freshClient, userId, workspaceId }) => {
+          // Scenario 13: Sequence privilege check works accurately
+          const privileges = await upgradeClient.query(
+            `SELECT name, has_sequence_privilege(current_user,
+              pg_get_serial_sequence(format('%I.%I', current_schema(), name), 'id'), 'USAGE') AS can_use
+              FROM unnest($1::text[]) AS tables(name)`,
+            [[...REQUIRED_SERIAL_TABLES]],
+          );
+          assert.equal(privileges.rowCount, REQUIRED_SERIAL_TABLES.length);
+          assert.ok(privileges.rows.every(row => row.can_use === true), JSON.stringify(privileges.rows));
+
+
+      }));
+
+      await t.test('14 column drift', () => runWithIsolatedSchemas(async ({ upgradeSchema, upgradeClient, freshClient, userId, workspaceId }) => {
           // Scenario 14: Column nullability/type drift detectable via information_schema
           await upgradeClient.query(`CREATE TABLE tmp_drift_col (id serial PRIMARY KEY, status integer)`);
           const driftRes = await upgradeClient.query(
@@ -615,6 +488,9 @@ test(
           assert.equal(driftRes.rows[0].data_type, 'integer');
           assert.equal(driftRes.rows[0].is_nullable, 'YES');
 
+      }));
+
+      await t.test('15 disabled accounting', () => runWithIsolatedSchemas(async ({ upgradeSchema, upgradeClient, freshClient, userId, workspaceId }) => {
           // Scenario 15: DURABLE_ACCOUNTING_ENABLED=false blocks managed dispatch even with migrated PG tables
           const flagOffStore = new InMemoryDurableAccountingStore();
           flagOffStore.simulateReady = true;
@@ -695,25 +571,24 @@ test(
           assert.equal(gateRes.outcome, 'success');
           assert.equal(gateRes.provider, 'local');
 
+      }));
+
+      await t.test('16 BIVIA ledger checks', () => runWithIsolatedSchemas(async ({ upgradeSchema, upgradeClient, freshClient, userId, workspaceId }) => {
           // Scenario 16: BIVIA allocation ledger non-negative CHECK enforcement
           await assert.rejects(
             upgradeClient.query(
-              `INSERT INTO bivia_allocation_ledger (allocation_key, total_allocation_tokens, consumed_tokens_effective, reserved_tokens, request_count, abstention_count, input_tokens_reported, billable_tokens_reported)
-               VALUES ('alloc_neg', 5000, -1, 0, 0, 0, 0, 0)`
+              `INSERT INTO bivia_allocation_ledger (allocation_key, configured_total_tokens, consumed_tokens_effective, reserved_tokens)
+               VALUES ('alloc_neg', 5000, -1, 0)`
             )
           );
           await upgradeClient.query(
-            `INSERT INTO bivia_allocation_ledger (allocation_key, total_allocation_tokens, consumed_tokens_effective, reserved_tokens, request_count, abstention_count, input_tokens_reported, billable_tokens_reported)
-             VALUES ('alloc_valid', 5000, 1000, 0, 1, 0, 120, 1000)`
+            `INSERT INTO bivia_allocation_ledger (allocation_key, configured_total_tokens, consumed_tokens_effective, reserved_tokens)
+             VALUES ('alloc_valid', 5000, 1000, 0)`
           );
-        } finally {
-          await cA.end().catch(() => {});
-          await cB.end().catch(() => {});
-        }
-      });
+      }));
 
       // Scenario 17: Zero live outbound HTTP calls across entire PostgreSQL suite
-      assert.equal(liveFetchAttempts, 0, 'Zero real outbound HTTP calls may occur during PG acceptance suite');
+      await t.test('17 zero live fetches', () => assert.equal(liveFetchAttempts, 0));
     } finally {
       globalThis.fetch = originalFetch;
     }

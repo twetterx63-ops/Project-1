@@ -46,6 +46,7 @@ import {
 import {
   getUtcDayKey,
   getUtcPeriodKey,
+  isPostgresDurableAccountingFlagEnabled,
   type DurableAccountingStore,
 } from './durableAccounting.ts';
 
@@ -56,9 +57,11 @@ export interface ProviderRouterDependencies {
   cloudflareCall?: typeof refineWithCloudflare;
   groqCall?: typeof refineWithGroqAdapter;
   resolveGroqModel?: (cfg: MultiProviderRegistryConfig) => Promise<string>;
-  /** Optional durable accounting store integrated directly into every external provider attempt. */
+  /** Durable accounting store integrated into every external provider attempt. */
   durableStore?: DurableAccountingStore;
-  /** When true, blocks external dispatch fail-closed unless durableStore.checkReadiness().ready is true. */
+  /** Optional explicit flag override for unit tests; defaults strictly to DURABLE_ACCOUNTING_ENABLED === 'true'. */
+  durableAccountingEnabled?: boolean;
+  /** Legacy alias kept for compatibility; dispatch gate is now ALWAYS enforced. */
   requireDurableAccounting?: boolean;
 }
 
@@ -315,69 +318,104 @@ export async function routeManagedRefinement(
   let userAllowanceReserved = false;
 
   const durableStore = deps.durableStore;
-  const requireDurableAccounting = Boolean(deps.requireDurableAccounting);
+  const durableFlagEnabled =
+    deps.durableAccountingEnabled !== undefined
+      ? deps.durableAccountingEnabled
+      : isPostgresDurableAccountingFlagEnabled();
   const originalDayKey = getUtcDayKey(now);
   const originalPeriodKey = input.periodKey ?? getUtcPeriodKey(now);
   const logicalRequestId = input.logicalRequestId ?? requestId;
 
-  // Stage 2A.7D: Verify real durable accounting readiness (DB connectivity + schema version),
-  // NEVER trusting an env flag alone! Fail closed to local refinement when unavailable.
-  if (requireDurableAccounting) {
-    if (!durableStore) {
-      input.onAccountingError?.({
-        stage: 'readiness',
-        message: 'Durable accounting store is required but not attached.',
-      });
-      if (input.preference === 'ai_only') {
-        return {
-          outcome: 'error',
-          statusCode: 503,
-          errorKind: 'accounting_failure',
-          message: 'Durable accounting is unavailable — external AI dispatch blocked safely.',
-          stopped: true,
-          attempts,
-        };
-      }
-      return buildLocalFallbackSuccess({
-        prompt: input.prompt,
-        targetProfileId: input.targetProfileId,
-        strategyOverride: input.strategyOverride,
-        fallbackUsed: true,
-        fallbackReason:
-          'Durable accounting is not ready — refined safely with Project 1 local intelligence (zero external tokens used).',
+  // Stage 2A.7F UNCONDITIONAL EXTERNAL DISPATCH GATE:
+  // Every managed external inference attempt requires:
+  //   1. DURABLE_ACCOUNTING_ENABLED=true (explicitly enabled)
+  //   2. Attached durable accounting store
+  //   3. Verified database connectivity & schema readiness (flagEnabled && ready)
+  //   4. Committed provider reservation inside the loop before HTTP send
+  // Caller flags can NEVER bypass this gate!
+  if (!durableFlagEnabled) {
+    input.onAccountingError?.({
+      stage: 'readiness',
+      message: 'DURABLE_ACCOUNTING_ENABLED is not true — external dispatch blocked.',
+    });
+    if (input.preference === 'ai_only') {
+      return {
+        outcome: 'error',
+        statusCode: 503,
+        errorKind: 'accounting_failure',
+        message: 'Durable accounting is disabled — external AI dispatch blocked safely.',
+        stopped: true,
         attempts,
-        routingDecision: routing.decision,
-        routingReason: routing.reason,
-      });
+      };
     }
-    const readiness = await durableStore.checkReadiness();
-    if (!readiness.ready) {
-      input.onAccountingError?.({
-        stage: 'readiness',
-        message: readiness.reason,
-      });
-      if (input.preference === 'ai_only') {
-        return {
-          outcome: 'error',
-          statusCode: 503,
-          errorKind: 'accounting_failure',
-          message: 'Durable accounting is unavailable or unmigrated — external AI dispatch blocked safely.',
-          stopped: true,
-          attempts,
-        };
-      }
-      return buildLocalFallbackSuccess({
-        prompt: input.prompt,
-        targetProfileId: input.targetProfileId,
-        strategyOverride: input.strategyOverride,
-        fallbackUsed: true,
-        fallbackReason:
-          'Durable accounting is unavailable or pending migration — refined safely with Project 1 local intelligence.',
+    return buildLocalFallbackSuccess({
+      prompt: input.prompt,
+      targetProfileId: input.targetProfileId,
+      strategyOverride: input.strategyOverride,
+      fallbackUsed: true,
+      fallbackReason:
+        'Durable accounting is disabled — refined safely with Project 1 local intelligence (zero external tokens used).',
+      attempts,
+      routingDecision: routing.decision,
+      routingReason: routing.reason,
+    });
+  }
+
+  if (!durableStore) {
+    input.onAccountingError?.({
+      stage: 'readiness',
+      message: 'Durable accounting store is required but not attached.',
+    });
+    if (input.preference === 'ai_only') {
+      return {
+        outcome: 'error',
+        statusCode: 503,
+        errorKind: 'accounting_failure',
+        message: 'Durable accounting is unavailable — external AI dispatch blocked safely.',
+        stopped: true,
         attempts,
-        routingDecision: routing.decision,
-        routingReason: routing.reason,
-      });
+      };
     }
+    return buildLocalFallbackSuccess({
+      prompt: input.prompt,
+      targetProfileId: input.targetProfileId,
+      strategyOverride: input.strategyOverride,
+      fallbackUsed: true,
+      fallbackReason:
+        'Durable accounting is not ready — refined safely with Project 1 local intelligence (zero external tokens used).',
+      attempts,
+      routingDecision: routing.decision,
+      routingReason: routing.reason,
+    });
+  }
+
+  const readiness = await durableStore.checkReadiness();
+  if (!readiness.ready || !readiness.flagEnabled) {
+    input.onAccountingError?.({
+      stage: 'readiness',
+      message: readiness.reason,
+    });
+    if (input.preference === 'ai_only') {
+      return {
+        outcome: 'error',
+        statusCode: 503,
+        errorKind: 'accounting_failure',
+        message: 'Durable accounting is unavailable or unmigrated — external AI dispatch blocked safely.',
+        stopped: true,
+        attempts,
+      };
+    }
+    return buildLocalFallbackSuccess({
+      prompt: input.prompt,
+      targetProfileId: input.targetProfileId,
+      strategyOverride: input.strategyOverride,
+      fallbackUsed: true,
+      fallbackReason:
+        'Durable accounting is unavailable or pending migration — refined safely with Project 1 local intelligence.',
+      attempts,
+      routingDecision: routing.decision,
+      routingReason: routing.reason,
+    });
   }
 
   for (let i = 0; i < providerOrder.length; i++) {
@@ -398,6 +436,8 @@ export async function routeManagedRefinement(
     }
 
     // Recheck explicit consent IMMEDIATELY before each provider (including before switching!)
+    // Stage 2A.7F STRICT FALLBACK FIX: Removed Groq-only consent shortcut.
+    // Groq is NEVER reachable without confirmed Cloudflare upstream daily quota exhaustion.
     if (!isProviderConsented(input.consent, provider)) {
       attempts.push({
         provider,
@@ -409,10 +449,6 @@ export async function routeManagedRefinement(
       });
       if (!lastFailureReason) {
         lastFailureReason = `Explicit consent is required before sending your prompt to ${provider}.`;
-      }
-      // Only allow advancing to Groq on explicit Groq-only consent when Cloudflare was never consented
-      if (provider === 'cloudflare' && !input.consent.cloudflare && input.consent.groq) {
-        continue;
       }
       break;
     }
@@ -550,11 +586,11 @@ export async function routeManagedRefinement(
       break;
     }
 
-    // Step 4b: Stage 2A.7D committed durable reservation BEFORE outbound HTTP call.
+    // Step 4b: Stage 2A.7F UNCONDITIONAL committed durable reservation BEFORE outbound HTTP call.
     // Releases DB lock before HTTP call begins!
     let durableReserved = false;
     const numericUserId = /^\d+$/.test(input.userId) ? Number.parseInt(input.userId, 10) : null;
-    if (durableStore) {
+    {
       const reservedUnits =
         provider === 'cloudflare' ? Math.max(1, quotaRes.reservation.reservedUnits) : 1;
       const durRes = await durableStore.reserveCall({
@@ -742,6 +778,8 @@ export async function routeManagedRefinement(
           reportedInputTokens: response.inputTokens,
           reportedOutputTokens: response.outputTokens,
           reportedReasoningTokens: response.reasoningTokens ?? null,
+          reportedInputSource: response.inputTokensSource,
+          reportedOutputSource: response.outputTokensSource,
           settledUnits: provider === 'cloudflare' ? reconciledUnits : 1,
           outcomeKind: validationRejected ? 'validation_rejected' : 'delivered',
           failureCategory: validationRejected ? 'local_validation_rejected' : 'none',
@@ -927,9 +965,11 @@ export async function routeManagedRefinement(
       const settleFailRes = await durableStore.settleCall({
         requestId: attemptId,
         outcome: 'settled_failed',
-        reportedInputTokens: null,
-        reportedOutputTokens: null,
+        reportedInputTokens: response.inputTokensHint ?? null,
+        reportedOutputTokens: response.outputTokensHint ?? null,
         reportedReasoningTokens: null,
+        reportedInputSource: response.inputTokensHint != null ? 'estimated' : 'none',
+        reportedOutputSource: response.outputTokensHint != null ? 'estimated' : 'none',
         settledUnits: provider === 'cloudflare' ? quotaUnits : 1,
         outcomeKind: response.errorKind,
         failureCategory: response.errorKind,

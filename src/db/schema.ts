@@ -522,6 +522,8 @@ export const providerCallReservations = pgTable(
     reportedOutputTokens: integer('reported_output_tokens'),
     reportedReasoningTokens: integer('reported_reasoning_tokens'),
     reportedBillableTokens: integer('reported_billable_tokens'),
+    reportedInputSource: text('reported_input_source').notNull().default('none'), // provider_reported | estimated | none
+    reportedOutputSource: text('reported_output_source').notNull().default('none'), // provider_reported | estimated | none
     effectiveBillableTokens: integer('effective_billable_tokens'),
     outcomeKind: text('outcome_kind').notNull().default('pending'),
     failureCategory: text('failure_category').notNull().default('none'),
@@ -536,5 +538,45 @@ export const providerCallReservations = pgTable(
   },
   (table) => [
     uniqueIndex('provider_call_reservations_request_id_idx').on(table.requestId),
+  ]
+);
+
+// =========================================================================
+// PROPOSED STAGE 2A.7F — ATOMIC CUSTOMER ALLOWANCE HOLD OWNERSHIP
+// NOT YET MIGRATED. Matches drizzle/0003_stage2a7f_constraints_and_holds.sql.
+// Every allowance hold belongs 1:1 to a single logical_request_id and transitions
+// atomically with managed_ai_monthly_usage / managed_ai_daily_usage / admin_dev_allowance_usage.
+// =========================================================================
+export const customerAllowanceHolds = pgTable(
+  'customer_allowance_holds',
+  {
+    id: serial('id').primaryKey(),
+    logicalRequestId: text('logical_request_id')
+      .notNull()
+      .unique()
+      .references(() => refinementRequests.logicalRequestId, { onDelete: 'cascade' }),
+    workspaceId: integer('workspace_id')
+      .references(() => workspaces.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    periodKey: text('period_key').notNull(), // Original UTC YYYY-MM
+    dayKey: text('day_key').notNull(), // Original UTC YYYY-MM-DD
+    isAdminDev: boolean('is_admin_dev').notNull().default(false),
+    monthlyLimit: integer('monthly_limit').notNull(),
+    dailyLimit: integer('daily_limit').notNull(),
+    status: text('status').notNull().default('held'), // held | committed | released | expired_released
+    provider: text('provider').notNull().default(''),
+    model: text('model').notNull().default(''),
+    inputTokens: integer('input_tokens'),
+    outputTokens: integer('output_tokens'),
+    expiresAt: timestamp('expires_at').notNull(),
+    settledAt: timestamp('settled_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('customer_allowance_holds_logical_id_idx').on(table.logicalRequestId),
   ]
 );

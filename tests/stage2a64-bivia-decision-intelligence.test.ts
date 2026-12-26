@@ -13,6 +13,7 @@ import {
   BiviaAdapter,
   sanitizeBiviaError,
 } from '../src/server/ai/biviaAdapter.ts';
+import { InMemoryDurableAccountingStore } from '../src/server/ai/durableAccounting.ts';
 import { BiviaMetricsCollector } from '../src/server/ai/biviaMetrics.ts';
 import {
   evaluatePromptWithBiviaAdvisory,
@@ -41,7 +42,7 @@ function makeActiveAdminConfig(overrides: Partial<BiviaConfig> = {}): BiviaConfi
     timeoutMs: 5000,
     maxRequestsPerDay: 10,
     maxBillableTokensPerDay: 20_000,
-    totalAllocationTokens: null,
+    totalAllocationTokens: 100_000,
     allocationExpiresAtIso: FUTURE_ISO,
     allocationExpiresAtValid: true,
     allowedScope: 'admin_test',
@@ -223,6 +224,8 @@ test('Adapter validates responses strictly, handles abstention & low confidence,
   const abstainAdapter = new BiviaAdapter({
     config: makeActiveAdminConfig(),
     metrics,
+    durableStore: new InMemoryDurableAccountingStore(),
+    durableAccountingEnabled: true,
     fetchImpl: async () => {
       calls += 1;
       return jsonResponse({
@@ -249,6 +252,8 @@ test('Adapter validates responses strictly, handles abstention & low confidence,
   const lowConfAdapter = new BiviaAdapter({
     config: makeActiveAdminConfig({ minConfidence: 0.75 }),
     metrics,
+    durableStore: new InMemoryDurableAccountingStore(),
+    durableAccountingEnabled: true,
     fetchImpl: async () =>
       jsonResponse({
         type: 'choice',
@@ -269,6 +274,8 @@ test('Adapter validates responses strictly, handles abstention & low confidence,
   const badChoiceAdapter = new BiviaAdapter({
     config: makeActiveAdminConfig(),
     metrics,
+    durableStore: new InMemoryDurableAccountingStore(),
+    durableAccountingEnabled: true,
     fetchImpl: async () =>
       jsonResponse({
         type: 'choice',
@@ -289,6 +296,8 @@ test('Adapter validates responses strictly, handles abstention & low confidence,
   const httpErrAdapter = new BiviaAdapter({
     config: makeActiveAdminConfig(),
     metrics,
+    durableStore: new InMemoryDurableAccountingStore(),
+    durableAccountingEnabled: true,
     fetchImpl: async () => {
       errorCalls += 1;
       return new Response(`Internal error exposing Bearer ${TEST_SECRET}`, { status: 500 });
@@ -320,6 +329,8 @@ test('Shared-context batch sends 1 request, enforces 1,000-token floor, and pres
   const adapter = new BiviaAdapter({
     config: makeActiveAdminConfig(),
     metrics: biviaMetrics,
+    durableStore: new InMemoryDurableAccountingStore(),
+    durableAccountingEnabled: true,
     fetchImpl: async (url) => {
       fetchCount += 1;
       capturedUrl = String(url);
@@ -401,6 +412,8 @@ test('English and pure Tamil complex prompts classify accurately in shared-conte
     new BiviaAdapter({
       config: makeActiveAdminConfig(),
       metrics: new BiviaMetricsCollector(),
+      durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       fetchImpl: async () =>
         jsonResponse({
           model: 'dec-1',

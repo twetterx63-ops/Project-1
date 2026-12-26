@@ -330,6 +330,7 @@ test('Stage 2A.7D: Multi-instance simulation shares provider-wide quota across m
     healthTracker: new MultiProviderHealthTracker(),
     quotaManager: new MultiProviderQuotaManager(),
     durableStore: sharedStore,
+    durableAccountingEnabled: true,
     requireDurableAccounting: true,
     cloudflareCall: async () => {
       cfCalls += 1;
@@ -342,6 +343,7 @@ test('Stage 2A.7D: Multi-instance simulation shares provider-wide quota across m
     healthTracker: new MultiProviderHealthTracker(),
     quotaManager: new MultiProviderQuotaManager(),
     durableStore: sharedStore,
+    durableAccountingEnabled: true,
     requireDurableAccounting: true,
     cloudflareCall: async () => {
       cfCalls += 1;
@@ -396,6 +398,7 @@ test('Stage 2A.7D: BIVIA total allocation ceiling, custom allocationKey persiste
   let httpCalls = 0;
   const adapter = new BiviaAdapter({
     durableStore: store,
+    durableAccountingEnabled: true,
     metrics: new BiviaMetricsCollector(),
     config: makeBiviaConfig(),
     fetchImpl: async () => {
@@ -484,6 +487,7 @@ test('Stage 2A.7D: Rejected AI output releases customer allowance on BOTH auto a
         healthTracker: new MultiProviderHealthTracker(),
         quotaManager: new MultiProviderQuotaManager(),
         durableStore: store,
+        durableAccountingEnabled: true,
         requireDurableAccounting: true,
         cloudflareCall: async () =>
           makeSuccessProviderResult('cloudflare', 'Sure! Here is the solution: step 1 install packages...'),
@@ -527,6 +531,7 @@ test('Stage 2A.7D: Unavailable durable accounting blocks external dispatch compl
       healthTracker: new MultiProviderHealthTracker(),
       quotaManager: new MultiProviderQuotaManager(),
       durableStore: store,
+      durableAccountingEnabled: true,
       requireDurableAccounting: true,
       cloudflareCall: async () => {
         cfCalls += 1;
@@ -560,6 +565,7 @@ test('Stage 2A.7D: Unavailable durable accounting blocks external dispatch compl
       healthTracker: new MultiProviderHealthTracker(),
       quotaManager: new MultiProviderQuotaManager(),
       durableStore: store,
+      durableAccountingEnabled: true,
       requireDurableAccounting: true,
       cloudflareCall: async () => {
         cfCalls += 1;
@@ -603,6 +609,7 @@ test('Stage 2A.7D: Strict Cloudflare-to-Groq fallback allows only confirmed upst
         healthTracker: new MultiProviderHealthTracker(),
         quotaManager: new MultiProviderQuotaManager(),
         durableStore: new InMemoryDurableAccountingStore(),
+        durableAccountingEnabled: true,
         requireDurableAccounting: true,
         cloudflareCall: async () => ({
           ok: false as const,
@@ -643,6 +650,7 @@ test('Stage 2A.7D: Strict Cloudflare-to-Groq fallback allows only confirmed upst
       healthTracker: new MultiProviderHealthTracker(),
       quotaManager: new MultiProviderQuotaManager(),
       durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       requireDurableAccounting: true,
       cloudflareCall: async () => ({
         ok: false as const,
@@ -765,16 +773,3 @@ test('Stage 2A.7D: English, Tamil, and mixed Tamil-English refinement remain bro
   assert.ok(/[\u0B80-\u0BFF]/.test(tamilLocal.improvedPrompt), 'Tamil script must be preserved');
 });
 
-test(
-  'Stage 2A.7D: Live multi-connection PostgreSQL concurrency, FOR UPDATE SKIP LOCKED, and CHECK constraints',
-  {
-    skip:
-      !process.env.TEST_DATABASE_URL && !process.env.DATABASE_URL
-        ? 'PENDING: No disposable PostgreSQL instance (DATABASE_URL / TEST_DATABASE_URL unset in this shell).'
-        : false,
-  },
-  async () => {
-    // Executed only when an isolated disposable PostgreSQL test database is configured.
-    assert.ok(process.env.TEST_DATABASE_URL || process.env.DATABASE_URL);
-  }
-);

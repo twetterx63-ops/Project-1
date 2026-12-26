@@ -141,6 +141,7 @@ export function HomePage({
   const abortRef = useRef<AbortController | null>(null);
   const activeRequestIdRef = useRef(0);
   const inFlightPromptRef = useRef<string | null>(null);
+  const pendingIdemRef = useRef<{ sig: string; key: string } | null>(null);
   const isComposingRef = useRef(false);
 
   const [messages, setMessages] = useState<ChatTurn[]>([]);
@@ -437,6 +438,19 @@ export function HomePage({
             consentValid && (currentConsentScope?.authorizedProviders?.includes('cloudflare') ?? false);
           const groqAllowed =
             consentValid && (currentConsentScope?.authorizedProviders?.includes('groq') ?? false);
+          const reqSig = JSON.stringify([
+            promptText,
+            targetProfile.backendTargetProvider,
+            targetProfile.backendTargetModel,
+            mapStrategyToBackendAction(strategy),
+            selectedStyle,
+            processingPreference,
+          ]);
+          const stableKey =
+            pendingIdemRef.current && pendingIdemRef.current.sig === reqSig
+              ? pendingIdemRef.current.key
+              : `improve-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+          pendingIdemRef.current = { sig: reqSig, key: stableKey };
           const refineRes = await authFetch('/api/prompt-studio/refine', {
             method: 'POST',
             signal,
@@ -456,9 +470,12 @@ export function HomePage({
                 cloudflare: cfAllowed,
                 groq: groqAllowed,
               },
-              idempotencyKey: `improve-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+              idempotencyKey: stableKey,
             }),
           });
+          if (refineRes.ok) {
+            pendingIdemRef.current = null;
+          }
           const body = (await refineRes.json().catch(() => ({}))) as {
             improvedPrompt?: string;
             explanation?: string;

@@ -14,6 +14,7 @@ import {
   DEFAULT_CLOUDFLARE_MODEL,
   getMultiProviderConfig,
 } from '../src/server/ai/providerRegistry.ts';
+import { InMemoryDurableAccountingStore } from '../src/server/ai/durableAccounting.ts';
 import { routeManagedRefinement } from '../src/server/ai/providerRouter.ts';
 import {
   IntelligenceMetricsCollector,
@@ -371,6 +372,8 @@ describe('Stage 2A.6.1 — Quota-only external provider fallback', () => {
         config: makeTestConfig(),
         healthTracker: new MultiProviderHealthTracker(),
         quotaManager: new MultiProviderQuotaManager(),
+        durableStore: new InMemoryDurableAccountingStore(),
+        durableAccountingEnabled: true,
         cloudflareCall: async () => ({
           ok: false,
           provider: 'cloudflare',

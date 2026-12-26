@@ -484,6 +484,8 @@ test('Stage 2A.7C: Customer allowance fairness — rejected AI output releases a
       config: cfg,
       quotaManager: qm,
       healthTracker: ht,
+      durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       cloudflareCall: async () => ({
         ok: true,
         provider: 'cloudflare' as ExternalManagedProviderId,
@@ -587,7 +589,7 @@ test('Stage 2A.7C: Router blocks Cloudflare internal safety-cap fallback to Groq
       userId: 'u1',
       now,
     },
-    { config: cfg, quotaManager: qm, healthTracker: new MultiProviderHealthTracker(), groqCall: mockGroq }
+    { config: cfg, quotaManager: qm, healthTracker: new MultiProviderHealthTracker(), durableStore: new InMemoryDurableAccountingStore(), durableAccountingEnabled: true, groqCall: mockGroq }
   );
   assert.equal(groqCalls, 0);
   assert.equal(defaultRes.outcome, 'success');
@@ -607,7 +609,7 @@ test('Stage 2A.7C: Router blocks Cloudflare internal safety-cap fallback to Groq
       userId: 'u2',
       now,
     },
-    { config: cfg, quotaManager: qm, healthTracker: new MultiProviderHealthTracker(), groqCall: mockGroq }
+    { config: cfg, quotaManager: qm, healthTracker: new MultiProviderHealthTracker(), durableStore: new InMemoryDurableAccountingStore(), durableAccountingEnabled: true, groqCall: mockGroq }
   );
   assert.equal(groqCalls, 1);
   assert.equal(optInRes.outcome, 'success');

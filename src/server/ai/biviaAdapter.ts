@@ -28,6 +28,7 @@ import {
 import {
   getUtcDayKey,
   getUtcPeriodKey,
+  isPostgresDurableAccountingFlagEnabled,
   resolveBiviaAllocationKey,
   type DurableAccountingStore,
 } from './durableAccounting.ts';
@@ -209,6 +210,8 @@ export interface BiviaAdapterOptions {
   metrics?: BiviaMetricsCollector;
   fetchImpl?: BiviaFetchLike;
   durableStore?: DurableAccountingStore;
+  /** Optional explicit override for unit tests; defaults strictly to DURABLE_ACCOUNTING_ENABLED === 'true'. */
+  durableAccountingEnabled?: boolean;
 }
 
 export class BiviaAdapter {
@@ -216,12 +219,14 @@ export class BiviaAdapter {
   private readonly metrics: BiviaMetricsCollector;
   private readonly fetchImpl: BiviaFetchLike;
   private readonly durableStore?: DurableAccountingStore;
+  private readonly durableAccountingEnabled?: boolean;
 
   constructor(options: BiviaAdapterOptions = {}) {
     this.getConfig = options.config ? () => options.config! : () => getBiviaConfig();
     this.metrics = options.metrics ?? defaultBiviaMetrics;
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
     this.durableStore = options.durableStore;
+    this.durableAccountingEnabled = options.durableAccountingEnabled;
   }
 
   private async executePost<T>(params: {
@@ -293,9 +298,13 @@ export class BiviaAdapter {
       };
     }
 
-    // Stage 2A.7D: Verify real durable accounting readiness & reserve atomically BEFORE HTTP dispatch.
+    // Stage 2A.7F UNCONDITIONAL BIVIA DISPATCH GATE:
+    // Requires explicit flag enabled + durable store + verified readiness + committed reservation.
+    const durableFlagEnabled =
+      this.durableAccountingEnabled !== undefined
+        ? this.durableAccountingEnabled
+        : isPostgresDurableAccountingFlagEnabled();
     const effectiveStore = this.durableStore;
-    const mustUseDurable = Boolean(params.context.requireDurablePostgres || effectiveStore);
     const allocKey = resolveBiviaAllocationKey(
       params.context.allocationKey,
       config.allocationExpiresAtIso
@@ -311,42 +320,62 @@ export class BiviaAdapter {
     );
     let durableReserved = false;
 
-    if (mustUseDurable) {
-      if (!effectiveStore) {
-        return {
-          ok: false,
-          status: 'blocked_guardrail',
-          data: null,
-          model: null,
-          confidence: null,
-          durationMs: Date.now() - startedAt,
-          inputTokensReported: null,
-          billableTokensReported: null,
-          billableTokensEffective: 0,
-          outputTokensGenerated: 0,
-          guardrailReason: 'durable_accounting_unavailable',
-          failureCategory: 'guardrail_blocked',
-          errorMessage: 'Durable PostgreSQL accounting store is required before BIVIA dispatch.',
-        };
-      }
-      const readiness = await effectiveStore.checkReadiness();
-      if (!readiness.ready) {
-        return {
-          ok: false,
-          status: 'blocked_guardrail',
-          data: null,
-          model: null,
-          confidence: null,
-          durationMs: Date.now() - startedAt,
-          inputTokensReported: null,
-          billableTokensReported: null,
-          billableTokensEffective: 0,
-          outputTokensGenerated: 0,
-          guardrailReason: 'durable_accounting_unavailable',
-          failureCategory: 'guardrail_blocked',
-          errorMessage: readiness.reason,
-        };
-      }
+    if (!durableFlagEnabled) {
+      return {
+        ok: false,
+        status: 'blocked_guardrail',
+        data: null,
+        model: null,
+        confidence: null,
+        durationMs: Date.now() - startedAt,
+        inputTokensReported: null,
+        billableTokensReported: null,
+        billableTokensEffective: 0,
+        outputTokensGenerated: 0,
+        guardrailReason: 'durable_accounting_unavailable',
+        failureCategory: 'guardrail_blocked',
+        errorMessage: 'DURABLE_ACCOUNTING_ENABLED is not true — BIVIA dispatch blocked.',
+      };
+    }
+
+    if (!effectiveStore) {
+      return {
+        ok: false,
+        status: 'blocked_guardrail',
+        data: null,
+        model: null,
+        confidence: null,
+        durationMs: Date.now() - startedAt,
+        inputTokensReported: null,
+        billableTokensReported: null,
+        billableTokensEffective: 0,
+        outputTokensGenerated: 0,
+        guardrailReason: 'durable_accounting_unavailable',
+        failureCategory: 'guardrail_blocked',
+        errorMessage: 'Durable PostgreSQL accounting store is required before BIVIA dispatch.',
+      };
+    }
+
+    const readiness = await effectiveStore.checkReadiness();
+    if (!readiness.ready || !readiness.flagEnabled) {
+      return {
+        ok: false,
+        status: 'blocked_guardrail',
+        data: null,
+        model: null,
+        confidence: null,
+        durationMs: Date.now() - startedAt,
+        inputTokensReported: null,
+        billableTokensReported: null,
+        billableTokensEffective: 0,
+        outputTokensGenerated: 0,
+        guardrailReason: 'durable_accounting_unavailable',
+        failureCategory: 'guardrail_blocked',
+        errorMessage: readiness.reason,
+      };
+    }
+
+    {
       const durRes = await effectiveStore.reserveCall({
         requestId: attemptId,
         provider: 'bivia',

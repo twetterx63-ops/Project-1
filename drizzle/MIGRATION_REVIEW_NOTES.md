@@ -69,3 +69,28 @@
    DROP TABLE IF EXISTS "accounting_schema_versions";
    COMMIT;
    ```
+
+---
+
+# Stage 2A.7F Correction Migration Notes (`0003_stage2a7f_constraints_and_holds.sql`)
+
+**Status:** PREPARED FOR HUMAN REVIEW — NOT APPLIED TO LIVE DATABASE.  
+**Version Marker:** `20261225_0003_stage2a7f_constraints_and_holds`  
+**Apply Order:** `0001_stage2a7c_durable_accounting.sql` → `0002_stage2a7d_production_accounting.sql` → `0003_stage2a7f_constraints_and_holds.sql` (strictly additive and idempotent on upgraded or fresh databases).
+
+## What `0003` Fixes
+1. **Schema-scoped Constraint Parity Repair**: Installs all 17 required `CHECK` constraints via `DO $$ ... IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE connamespace = v_schema_oid AND conname = ...) $$`, fixing the Stage 2A.7E blocker where `CREATE TABLE IF NOT EXISTS` skipped constraints on previously created `0001`/`0002` tables and ensuring non-`public` schemas remain isolated.
+2. **Atomic 1:1 `customer_allowance_holds`**: Creates `customer_allowance_holds` keyed 1:1 (`UNIQUE` + FK `ON DELETE CASCADE`) by `refinement_requests.logical_request_id`, recording the hold's original `period_key` and `day_key`, limits, `is_admin_dev`, status (`held` / `committed` / `released` / `expired_released`), and recovery/lookup indexes. Eliminates the split-write crash window between legacy allowance counters and durable request markers.
+3. **Failed-Attempt Token Provenance**: Adds `reported_input_source` and `reported_output_source` (`'provider_reported' | 'estimated' | 'none'`) on `provider_call_reservations` with `CHECK` constraints.
+4. **Full Index Guarantee**: Re-asserts all required unique and recovery indexes using `CREATE [UNIQUE] INDEX IF NOT EXISTS`.
+5. **Version Marker**: Inserts `20261225_0003_stage2a7f_constraints_and_holds` into `accounting_schema_versions` with `ON CONFLICT DO NOTHING`.
+
+## Readiness & Acceptance Test Procedure
+- `PostgresDurableAccountingStore.checkReadiness()` fails immediately when `DURABLE_ACCOUNTING_ENABLED !== 'true'` (never serves cached `ready: true`) and verifies real PostgreSQL catalogs scoped to `current_schema()`: tables, columns, `pg_constraint` CHECK constraints, `pg_indexes`, `has_table_privilege(..., 'SELECT,INSERT,UPDATE')`, and the `20261225_0003_stage2a7f_constraints_and_holds` marker.
+- Before approving production migration, execute the real PostgreSQL integration suite against an isolated disposable database (never `DATABASE_URL`):
+  ```bash
+  TEST_DATABASE_URL="postgres://user:pass@localhost:5432/disposable_test_db" \
+    npx tsx --test tests/stage2a7f-postgres-integration.test.ts
+  ```
+- **Rollback**: Flip `DURABLE_ACCOUNTING_ENABLED=false` and restart — external dispatch fails closed immediately while local refinement remains active. Non-production full teardown adds `DROP TABLE IF EXISTS "customer_allowance_holds";` before `refinement_requests`.
+

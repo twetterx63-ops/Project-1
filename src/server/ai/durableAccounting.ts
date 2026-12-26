@@ -16,7 +16,9 @@ import crypto from 'node:crypto';
 import { and, eq, inArray, lt, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
+  adminDevAllowanceUsage,
   biviaAllocationLedger,
+  customerAllowanceHolds,
   managedAiDailyUsage,
   managedAiMonthlyUsage,
   providerCallReservations,
@@ -53,6 +55,7 @@ export type AllowanceHoldStatus =
   | 'pending_recovery';
 
 export const STAGE2A7D_SCHEMA_VERSION = '20261225_0002_stage2a7d_production_accounting';
+export const STAGE2A7F_SCHEMA_VERSION = '20261225_0003_stage2a7f_constraints_and_holds';
 export const REQUIRED_ACCOUNTING_TABLES = [
   'accounting_schema_versions',
   'refinement_requests',
@@ -62,6 +65,58 @@ export const REQUIRED_ACCOUNTING_TABLES = [
   'admin_dev_allowance_usage',
   'refinement_efficiency_daily',
   'provider_call_reservations',
+  'customer_allowance_holds',
+] as const;
+
+export const REQUIRED_ACCOUNTING_COLUMNS: ReadonlyArray<{ table: string; column: string }> = [
+  { table: 'refinement_requests', column: 'request_fingerprint' },
+  { table: 'refinement_requests', column: 'allowance_hold_status' },
+  { table: 'provider_quota_locks', column: 'upstream_daily_exhausted' },
+  { table: 'provider_call_reservations', column: 'allocation_key' },
+  { table: 'provider_call_reservations', column: 'reported_input_source' },
+  { table: 'provider_call_reservations', column: 'reported_output_source' },
+  { table: 'provider_call_reservations', column: 'reported_reasoning_tokens' },
+  { table: 'provider_call_reservations', column: 'validation_rejected' },
+  { table: 'refinement_efficiency_daily', column: 'rejected_ai_output_count' },
+  { table: 'refinement_efficiency_daily', column: 'admin_diagnostic_count' },
+  { table: 'customer_allowance_holds', column: 'logical_request_id' },
+  { table: 'customer_allowance_holds', column: 'period_key' },
+  { table: 'customer_allowance_holds', column: 'day_key' },
+  { table: 'customer_allowance_holds', column: 'status' },
+];
+
+export const REQUIRED_ACCOUNTING_CONSTRAINTS = [
+  'refinement_requests_status_chk',
+  'refinement_requests_allowance_hold_chk',
+  'provider_quota_locks_provider_chk',
+  'provider_quota_locks_nonneg_chk',
+  'provider_daily_usage_provider_chk',
+  'provider_daily_usage_nonneg_chk',
+  'bivia_allocation_nonneg_chk',
+  'admin_dev_allowance_nonneg_chk',
+  'refinement_efficiency_nonneg_chk',
+  'provider_call_res_provider_chk',
+  'provider_call_res_status_chk',
+  'provider_call_res_allowance_hold_chk',
+  'provider_call_res_nonneg_chk',
+  'provider_call_res_input_source_chk',
+  'provider_call_res_output_source_chk',
+  'customer_allowance_holds_status_chk',
+  'customer_allowance_holds_nonneg_chk',
+] as const;
+
+export const REQUIRED_ACCOUNTING_INDEXES = [
+  'refinement_requests_ws_user_idem_idx',
+  'refinement_requests_logical_id_idx',
+  'refinement_requests_recovery_idx',
+  'provider_quota_locks_day_provider_idx',
+  'provider_daily_usage_day_provider_model_idx',
+  'admin_dev_allowance_user_period_idx',
+  'provider_call_reservations_request_id_idx',
+  'provider_call_reservations_status_expires_idx',
+  'provider_call_reservations_alloc_status_idx',
+  'customer_allowance_holds_logical_id_idx',
+  'customer_allowance_holds_recovery_idx',
 ] as const;
 
 export interface DurableAccountingReadiness {
@@ -71,6 +126,10 @@ export interface DurableAccountingReadiness {
   schemaVerified: boolean;
   schemaVersion: string | null;
   missingTables: string[];
+  missingColumns?: string[];
+  missingConstraints?: string[];
+  missingIndexes?: string[];
+  missingPrivileges?: string[];
   reason: string;
   checkedAtIso: string;
 }
@@ -140,6 +199,7 @@ export interface ReserveCallInput {
 }
 
 export type ReserveCallFailureReason =
+  | 'accounting_disabled'
   | 'duplicate_request'
   | 'internal_safety_cap_exhausted'
   | 'upstream_daily_exhausted'
@@ -165,6 +225,56 @@ export type ReserveCallResult =
       detail: string;
     };
 
+export interface ReserveCustomerAllowanceInput {
+  logicalRequestId: string;
+  workspaceId: number;
+  userId: number;
+  periodKey: string;
+  dayKey: string;
+  isAdminDev: boolean;
+  monthlyLimit: number;
+  dailyLimit: number;
+  provider?: string;
+  model?: string;
+  staleTtlMs?: number;
+  now?: Date;
+}
+
+export type ReserveCustomerAllowanceResult =
+  | {
+      ok: true;
+      logicalRequestId: string;
+      periodKey: string;
+      dayKey: string;
+      isAdminDev: boolean;
+    }
+  | {
+      ok: false;
+      reason: 'monthly_quota_reached' | 'daily_cap_reached' | 'provider_rate_limited' | 'duplicate_hold' | 'accounting_failure';
+      retryAfterSeconds?: number;
+      detail: string;
+    };
+
+export interface SettleCustomerAllowanceInput {
+  logicalRequestId: string;
+  action: 'commit' | 'release';
+  provider?: string;
+  model?: string;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  rateLimited?: boolean;
+  rateLimitUntilIso?: string | null;
+  now?: Date;
+}
+
+export interface SettleCustomerAllowanceResult {
+  ok: boolean;
+  alreadySettled: boolean;
+  notFound?: boolean;
+  status?: 'held' | 'committed' | 'released' | 'expired_released';
+  error?: string;
+}
+
 export interface SettleCallInput {
   requestId: string;
   outcome: 'settled_success' | 'settled_failed' | 'released_before_send';
@@ -172,6 +282,8 @@ export interface SettleCallInput {
   reportedOutputTokens?: number | null;
   reportedReasoningTokens?: number | null;
   reportedBillableTokens?: number | null;
+  reportedInputSource?: 'provider_reported' | 'estimated' | 'none';
+  reportedOutputSource?: 'provider_reported' | 'estimated' | 'none';
   settledUnits?: number | null;
   outcomeKind?: string;
   failureCategory?: string;
@@ -220,6 +332,8 @@ export interface DurableAccountingStore {
   checkReadiness(options?: { force?: boolean }): Promise<DurableAccountingReadiness>;
   claimLogicalRequest(input: ClaimLogicalRequestInput): Promise<ClaimLogicalRequestResult>;
   updateLogicalRequest(input: UpdateLogicalRequestInput): Promise<boolean>;
+  reserveCustomerAllowanceHold(input: ReserveCustomerAllowanceInput): Promise<ReserveCustomerAllowanceResult>;
+  settleCustomerAllowanceHold(input: SettleCustomerAllowanceInput): Promise<SettleCustomerAllowanceResult>;
   reserveCall(input: ReserveCallInput): Promise<ReserveCallResult>;
   settleCall(input: SettleCallInput): Promise<SettleCallResult>;
   reclaimStaleReservations(now?: Date): Promise<number>;
@@ -250,6 +364,8 @@ export function buildRequestFingerprint(parts: {
   style?: string;
   targetProvider?: string;
   targetModel?: string;
+  refinementProvider?: string;
+  refinementModel?: string;
   prompt: string;
 }): string {
   const canonical = JSON.stringify([
@@ -259,6 +375,8 @@ export function buildRequestFingerprint(parts: {
     parts.style ?? '',
     parts.targetProvider ?? '',
     parts.targetModel ?? '',
+    parts.refinementProvider ?? '',
+    parts.refinementModel ?? '',
     parts.prompt,
   ]);
   return crypto.createHash('sha256').update(canonical).digest('hex');
@@ -334,10 +452,7 @@ export class PostgresDurableAccountingStore implements DurableAccountingStore {
     const nowMs = now.getTime();
     const flagEnabled = isPostgresDurableAccountingFlagEnabled();
 
-    if (!options?.force && this.cachedReadiness && nowMs - this.cachedAtMs < READINESS_CACHE_TTL_MS) {
-      return { ...this.cachedReadiness, flagEnabled };
-    }
-
+    // ALWAYS fail immediately when DURABLE_ACCOUNTING_ENABLED is not true — never serve stale ready=true!
     if (!flagEnabled) {
       const result: DurableAccountingReadiness = {
         ready: false,
@@ -352,6 +467,15 @@ export class PostgresDurableAccountingStore implements DurableAccountingStore {
       this.cachedReadiness = result;
       this.cachedAtMs = nowMs;
       return result;
+    }
+
+    if (
+      !options?.force &&
+      this.cachedReadiness &&
+      this.cachedReadiness.flagEnabled === flagEnabled &&
+      nowMs - this.cachedAtMs < READINESS_CACHE_TTL_MS
+    ) {
+      return { ...this.cachedReadiness };
     }
 
     try {
@@ -373,21 +497,22 @@ export class PostgresDurableAccountingStore implements DurableAccountingStore {
     }
 
     try {
+      // 1. Verify required tables
       const tableRes = await db.execute(sql`
         SELECT table_name
         FROM information_schema.tables
-        WHERE table_schema = 'public'
+        WHERE table_schema = current_schema()
           AND table_name IN (${sql.join(
             REQUIRED_ACCOUNTING_TABLES.map((t) => sql`${t}`),
             sql`, `
           )})
       `);
-      const present = new Set<string>(
+      const presentTables = new Set<string>(
         ((tableRes as { rows?: Array<{ table_name?: string }> }).rows ?? [])
           .map((r) => String(r.table_name ?? ''))
           .filter(Boolean)
       );
-      const missingTables = REQUIRED_ACCOUNTING_TABLES.filter((t) => !present.has(t));
+      const missingTables = REQUIRED_ACCOUNTING_TABLES.filter((t) => !presentTables.has(t));
       if (missingTables.length > 0) {
         const result: DurableAccountingReadiness = {
           ready: false,
@@ -396,7 +521,7 @@ export class PostgresDurableAccountingStore implements DurableAccountingStore {
           schemaVerified: false,
           schemaVersion: null,
           missingTables,
-          reason: `Required accounting tables missing (${missingTables.length}). Apply drizzle/0002_stage2a7d_production_accounting.sql after review.`,
+          reason: `Required accounting tables missing (${missingTables.length}). Review and apply drizzle/0003_stage2a7f_constraints_and_holds.sql.`,
           checkedAtIso: now.toISOString(),
         };
         this.cachedReadiness = result;
@@ -404,14 +529,96 @@ export class PostgresDurableAccountingStore implements DurableAccountingStore {
         return result;
       }
 
+      // 2. Verify required columns
+      const colTables = [...new Set(REQUIRED_ACCOUNTING_COLUMNS.map((c) => c.table))];
+      const colRes = await db.execute(sql`
+        SELECT table_name, column_name
+        FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name IN (${sql.join(colTables.map((t) => sql`${t}`), sql`, `)})
+      `);
+      const presentCols = new Set<string>(
+        ((colRes as { rows?: Array<{ table_name?: string; column_name?: string }> }).rows ?? [])
+          .map((r) => `${String(r.table_name ?? '')}.${String(r.column_name ?? '')}`)
+      );
+      const missingColumns = REQUIRED_ACCOUNTING_COLUMNS.filter(
+        (c) => !presentCols.has(`${c.table}.${c.column}`)
+      ).map((c) => `${c.table}.${c.column}`);
+
+      // 3. Verify required CHECK constraints installed on actual tables
+      const chkRes = await db.execute(sql`
+        SELECT c.conname
+        FROM pg_constraint c
+        JOIN pg_namespace n ON n.oid = c.connamespace
+        WHERE n.nspname = current_schema()
+          AND c.conname IN (${sql.join(
+            REQUIRED_ACCOUNTING_CONSTRAINTS.map((name) => sql`${name}`),
+            sql`, `
+          )})
+      `);
+      const presentConstraints = new Set<string>(
+        ((chkRes as { rows?: Array<{ conname?: string }> }).rows ?? []).map((r) =>
+          String(r.conname ?? '')
+        )
+      );
+      const missingConstraints = REQUIRED_ACCOUNTING_CONSTRAINTS.filter(
+        (name) => !presentConstraints.has(name)
+      );
+
+      // 4. Verify required unique & recovery indexes
+      const idxRes = await db.execute(sql`
+        SELECT indexname
+        FROM pg_indexes
+        WHERE schemaname = current_schema()
+          AND indexname IN (${sql.join(
+            REQUIRED_ACCOUNTING_INDEXES.map((name) => sql`${name}`),
+            sql`, `
+          )})
+      `);
+      const presentIndexes = new Set<string>(
+        ((idxRes as { rows?: Array<{ indexname?: string }> }).rows ?? []).map((r) =>
+          String(r.indexname ?? '')
+        )
+      );
+      const missingIndexes = REQUIRED_ACCOUNTING_INDEXES.filter(
+        (name) => !presentIndexes.has(name)
+      );
+
+      // 5. Verify runtime DML privileges (SELECT, INSERT, UPDATE)
+      const privRes = await db.execute(sql`
+        SELECT t.table_name,
+               has_table_privilege(current_user, format('%I.%I', current_schema(), t.table_name), 'SELECT,INSERT,UPDATE') AS has_priv
+        FROM (VALUES ${sql.join(
+          REQUIRED_ACCOUNTING_TABLES.map((name) => sql`(${name})`),
+          sql`, `
+        )}) AS t(table_name)
+      `);
+      const missingPrivileges = ((privRes as { rows?: Array<{ table_name?: string; has_priv?: boolean }> }).rows ?? [])
+        .filter((r) => r.has_priv !== true)
+        .map((r) => String(r.table_name ?? ''));
+
+      // 6. Verify Stage 2A.7F version marker
       const verRes = await db.execute(sql`
         SELECT version FROM accounting_schema_versions
-        WHERE version = ${STAGE2A7D_SCHEMA_VERSION}
+        WHERE version = ${STAGE2A7F_SCHEMA_VERSION}
         LIMIT 1
       `);
       const verRows = (verRes as { rows?: Array<{ version?: string }> }).rows ?? [];
       const version = verRows[0]?.version ? String(verRows[0].version) : null;
-      const schemaVerified = version === STAGE2A7D_SCHEMA_VERSION;
+
+      const schemaVerified =
+        version === STAGE2A7F_SCHEMA_VERSION &&
+        missingColumns.length === 0 &&
+        missingConstraints.length === 0 &&
+        missingIndexes.length === 0 &&
+        missingPrivileges.length === 0;
+
+      const issues: string[] = [];
+      if (version !== STAGE2A7F_SCHEMA_VERSION) issues.push(`version ${STAGE2A7F_SCHEMA_VERSION} missing`);
+      if (missingColumns.length > 0) issues.push(`missing columns: ${missingColumns.length}`);
+      if (missingConstraints.length > 0) issues.push(`missing constraints: ${missingConstraints.length}`);
+      if (missingIndexes.length > 0) issues.push(`missing indexes: ${missingIndexes.length}`);
+      if (missingPrivileges.length > 0) issues.push(`missing privileges: ${missingPrivileges.length}`);
 
       const result: DurableAccountingReadiness = {
         ready: schemaVerified,
@@ -420,9 +627,13 @@ export class PostgresDurableAccountingStore implements DurableAccountingStore {
         schemaVerified,
         schemaVersion: version,
         missingTables: [],
+        missingColumns,
+        missingConstraints,
+        missingIndexes,
+        missingPrivileges,
         reason: schemaVerified
-          ? 'PostgreSQL durable accounting verified and ready.'
-          : `Schema version ${STAGE2A7D_SCHEMA_VERSION} not recorded in accounting_schema_versions.`,
+          ? 'PostgreSQL durable accounting schema, constraints, indexes, and grants verified.'
+          : `Schema verification failed (${issues.join('; ')}). Apply drizzle/0003_stage2a7f_constraints_and_holds.sql.`,
         checkedAtIso: now.toISOString(),
       };
       this.cachedReadiness = result;
@@ -436,7 +647,7 @@ export class PostgresDurableAccountingStore implements DurableAccountingStore {
         schemaVerified: false,
         schemaVersion: null,
         missingTables: [...REQUIRED_ACCOUNTING_TABLES],
-        reason: 'Schema compatibility check failed.',
+        reason: 'Schema compatibility catalog check failed.',
         checkedAtIso: now.toISOString(),
       };
       this.cachedReadiness = result;
@@ -563,7 +774,336 @@ export class PostgresDurableAccountingStore implements DurableAccountingStore {
     }
   }
 
+  async reserveCustomerAllowanceHold(
+    input: ReserveCustomerAllowanceInput
+  ): Promise<ReserveCustomerAllowanceResult> {
+    if (!isPostgresDurableAccountingFlagEnabled()) {
+      return {
+        ok: false,
+        reason: 'accounting_failure',
+        detail: 'DURABLE_ACCOUNTING_ENABLED is not true — allowance hold blocked.',
+      };
+    }
+    const now = input.now ?? new Date();
+    const expiresAt = new Date(now.getTime() + (input.staleTtlMs ?? DEFAULT_STALE_RESERVATION_TTL_MS));
+    try {
+      return await db.transaction(async (tx) => {
+        // Enforce 1:1 ownership per logicalRequestId
+        const existingHold = await tx
+          .select({ id: customerAllowanceHolds.id })
+          .from(customerAllowanceHolds)
+          .where(eq(customerAllowanceHolds.logicalRequestId, input.logicalRequestId))
+          .limit(1);
+        if (existingHold.length > 0) {
+          return {
+            ok: false as const,
+            reason: 'duplicate_hold' as const,
+            detail: 'An allowance hold already exists for this logical request.',
+          };
+        }
+
+        // Check daily shared row and lock
+        await tx
+          .insert(managedAiDailyUsage)
+          .values({
+            dayKey: input.dayKey,
+            provider: input.provider ?? 'cloudflare',
+            model: input.model ?? '',
+          })
+          .onConflictDoNothing({ target: managedAiDailyUsage.dayKey });
+        const dailyRows = await tx
+          .select()
+          .from(managedAiDailyUsage)
+          .where(eq(managedAiDailyUsage.dayKey, input.dayKey))
+          .for('update');
+        const daily = dailyRows[0];
+        if (!daily) {
+          return { ok: false as const, reason: 'accounting_failure' as const, detail: 'Daily allowance row missing.' };
+        }
+        if (daily.rateLimitedUntil && daily.rateLimitedUntil > now) {
+          const retryAfterSeconds = Math.max(1, Math.ceil((daily.rateLimitedUntil.getTime() - now.getTime()) / 1000));
+          return {
+            ok: false as const,
+            reason: 'provider_rate_limited' as const,
+            retryAfterSeconds,
+            detail: `Usage paused (${retryAfterSeconds}s cooldown remaining).`,
+          };
+        }
+        if (daily.requestsUsed + daily.requestsReserved >= input.dailyLimit) {
+          return {
+            ok: false as const,
+            reason: 'daily_cap_reached' as const,
+            detail: `Shared daily free-tier limit reached (${input.dailyLimit}/day).`,
+          };
+        }
+
+        // Check monthly user row (or admin dev allowance row) and lock
+        if (input.isAdminDev) {
+          await tx
+            .insert(adminDevAllowanceUsage)
+            .values({ userId: input.userId, periodKey: input.periodKey })
+            .onConflictDoNothing({ target: [adminDevAllowanceUsage.userId, adminDevAllowanceUsage.periodKey] });
+          const adminRows = await tx
+            .select()
+            .from(adminDevAllowanceUsage)
+            .where(
+              and(
+                eq(adminDevAllowanceUsage.userId, input.userId),
+                eq(adminDevAllowanceUsage.periodKey, input.periodKey)
+              )
+            )
+            .for('update');
+          const adminRow = adminRows[0];
+          if (!adminRow || adminRow.devRefinementsUsed + adminRow.devRefinementsReserved >= input.monthlyLimit) {
+            return {
+              ok: false as const,
+              reason: 'monthly_quota_reached' as const,
+              detail: `Admin development allowance exhausted (${input.monthlyLimit}/month).`,
+            };
+          }
+          await tx
+            .update(adminDevAllowanceUsage)
+            .set({ devRefinementsReserved: sql`${adminDevAllowanceUsage.devRefinementsReserved} + 1`, updatedAt: now })
+            .where(eq(adminDevAllowanceUsage.id, adminRow.id));
+        } else {
+          await tx
+            .insert(managedAiMonthlyUsage)
+            .values({ userId: input.userId, periodKey: input.periodKey })
+            .onConflictDoNothing({ target: [managedAiMonthlyUsage.userId, managedAiMonthlyUsage.periodKey] });
+          const monthlyRows = await tx
+            .select()
+            .from(managedAiMonthlyUsage)
+            .where(
+              and(
+                eq(managedAiMonthlyUsage.userId, input.userId),
+                eq(managedAiMonthlyUsage.periodKey, input.periodKey)
+              )
+            )
+            .for('update');
+          const monthly = monthlyRows[0];
+          if (!monthly || monthly.refinementsUsed + monthly.refinementsReserved >= input.monthlyLimit) {
+            return {
+              ok: false as const,
+              reason: 'monthly_quota_reached' as const,
+              detail: `Monthly development allowance exhausted (${input.monthlyLimit}/month).`,
+            };
+          }
+          await tx
+            .update(managedAiMonthlyUsage)
+            .set({ refinementsReserved: sql`${managedAiMonthlyUsage.refinementsReserved} + 1`, updatedAt: now })
+            .where(eq(managedAiMonthlyUsage.id, monthly.id));
+        }
+
+        await tx
+          .update(managedAiDailyUsage)
+          .set({ requestsReserved: sql`${managedAiDailyUsage.requestsReserved} + 1`, updatedAt: now })
+          .where(eq(managedAiDailyUsage.id, daily.id));
+
+        await tx.insert(customerAllowanceHolds).values({
+          logicalRequestId: input.logicalRequestId,
+          workspaceId: input.workspaceId,
+          userId: input.userId,
+          periodKey: input.periodKey,
+          dayKey: input.dayKey,
+          isAdminDev: input.isAdminDev,
+          monthlyLimit: input.monthlyLimit,
+          dailyLimit: input.dailyLimit,
+          status: 'held',
+          provider: input.provider ?? '',
+          model: input.model ?? '',
+          expiresAt,
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        await tx
+          .update(refinementRequests)
+          .set({
+            allowanceHoldStatus: 'held',
+            allowancePeriodKey: input.periodKey,
+            allowanceDayKey: input.dayKey,
+            allowanceIsAdminDev: input.isAdminDev,
+            updatedAt: now,
+          })
+          .where(eq(refinementRequests.logicalRequestId, input.logicalRequestId));
+
+        return {
+          ok: true as const,
+          logicalRequestId: input.logicalRequestId,
+          periodKey: input.periodKey,
+          dayKey: input.dayKey,
+          isAdminDev: input.isAdminDev,
+        };
+      });
+    } catch {
+      return {
+        ok: false,
+        reason: 'accounting_failure',
+        detail: 'Atomic customer allowance hold creation failed.',
+      };
+    }
+  }
+
+  async settleCustomerAllowanceHold(
+    input: SettleCustomerAllowanceInput
+  ): Promise<SettleCustomerAllowanceResult> {
+    const now = input.now ?? new Date();
+    const targetStatus = input.action === 'commit' ? 'committed' : 'released';
+    try {
+      return await db.transaction(async (tx) => {
+        const existingRows = await tx
+          .select()
+          .from(customerAllowanceHolds)
+          .where(eq(customerAllowanceHolds.logicalRequestId, input.logicalRequestId))
+          .limit(1);
+        const existing = existingRows[0];
+        if (!existing) {
+          return { ok: false, alreadySettled: false, notFound: true, error: 'Allowance hold not found.' };
+        }
+        if (existing.status !== 'held') {
+          return {
+            ok: true,
+            alreadySettled: true,
+            status: existing.status as 'committed' | 'released' | 'expired_released',
+          };
+        }
+
+        // Atomic conditional transition — ONLY ONE caller (commit/release/recovery) can win!
+        const claimed = await tx
+          .update(customerAllowanceHolds)
+          .set({
+            status: targetStatus,
+            provider: input.provider ?? existing.provider,
+            model: input.model ?? existing.model,
+            inputTokens: input.inputTokens ?? null,
+            outputTokens: input.outputTokens ?? null,
+            settledAt: now,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(customerAllowanceHolds.id, existing.id),
+              eq(customerAllowanceHolds.status, 'held')
+            )
+          )
+          .returning({ id: customerAllowanceHolds.id });
+        if (claimed.length === 0) {
+          return { ok: true, alreadySettled: true };
+        }
+
+        const inTok = Math.max(0, input.inputTokens ?? 0);
+        const outTok = Math.max(0, input.outputTokens ?? 0);
+
+        // Always settle on the hold's ORIGINAL period_key / day_key!
+        if (input.action === 'commit') {
+          if (existing.isAdminDev) {
+            await tx
+              .update(adminDevAllowanceUsage)
+              .set({
+                devRefinementsReserved: sql`GREATEST(0, ${adminDevAllowanceUsage.devRefinementsReserved} - 1)`,
+                devRefinementsUsed: sql`${adminDevAllowanceUsage.devRefinementsUsed} + 1`,
+                updatedAt: now,
+              })
+              .where(
+                and(
+                  eq(adminDevAllowanceUsage.userId, existing.userId),
+                  eq(adminDevAllowanceUsage.periodKey, existing.periodKey)
+                )
+              );
+          } else {
+            await tx
+              .update(managedAiMonthlyUsage)
+              .set({
+                refinementsReserved: sql`GREATEST(0, ${managedAiMonthlyUsage.refinementsReserved} - 1)`,
+                refinementsUsed: sql`${managedAiMonthlyUsage.refinementsUsed} + 1`,
+                inputTokensTotal: sql`${managedAiMonthlyUsage.inputTokensTotal} + ${inTok}`,
+                outputTokensTotal: sql`${managedAiMonthlyUsage.outputTokensTotal} + ${outTok}`,
+                updatedAt: now,
+              })
+              .where(
+                and(
+                  eq(managedAiMonthlyUsage.userId, existing.userId),
+                  eq(managedAiMonthlyUsage.periodKey, existing.periodKey)
+                )
+              );
+          }
+          await tx
+            .update(managedAiDailyUsage)
+            .set({
+              requestsReserved: sql`GREATEST(0, ${managedAiDailyUsage.requestsReserved} - 1)`,
+              requestsUsed: sql`${managedAiDailyUsage.requestsUsed} + 1`,
+              inputTokensTotal: sql`${managedAiDailyUsage.inputTokensTotal} + ${inTok}`,
+              outputTokensTotal: sql`${managedAiDailyUsage.outputTokensTotal} + ${outTok}`,
+              provider: input.provider ?? existing.provider,
+              model: input.model ?? existing.model,
+              updatedAt: now,
+            })
+            .where(eq(managedAiDailyUsage.dayKey, existing.dayKey));
+        } else {
+          if (existing.isAdminDev) {
+            await tx
+              .update(adminDevAllowanceUsage)
+              .set({
+                devRefinementsReserved: sql`GREATEST(0, ${adminDevAllowanceUsage.devRefinementsReserved} - 1)`,
+                updatedAt: now,
+              })
+              .where(
+                and(
+                  eq(adminDevAllowanceUsage.userId, existing.userId),
+                  eq(adminDevAllowanceUsage.periodKey, existing.periodKey)
+                )
+              );
+          } else {
+            await tx
+              .update(managedAiMonthlyUsage)
+              .set({
+                refinementsReserved: sql`GREATEST(0, ${managedAiMonthlyUsage.refinementsReserved} - 1)`,
+                updatedAt: now,
+              })
+              .where(
+                and(
+                  eq(managedAiMonthlyUsage.userId, existing.userId),
+                  eq(managedAiMonthlyUsage.periodKey, existing.periodKey)
+                )
+              );
+          }
+          await tx
+            .update(managedAiDailyUsage)
+            .set({
+              requestsReserved: sql`GREATEST(0, ${managedAiDailyUsage.requestsReserved} - 1)`,
+              ...(input.rateLimited ? { rateLimitHits: sql`${managedAiDailyUsage.rateLimitHits} + 1` } : {}),
+              ...(input.rateLimitUntilIso ? { rateLimitedUntil: new Date(input.rateLimitUntilIso) } : {}),
+              updatedAt: now,
+            })
+            .where(eq(managedAiDailyUsage.dayKey, existing.dayKey));
+        }
+
+        await tx
+          .update(refinementRequests)
+          .set({ allowanceHoldStatus: targetStatus, updatedAt: now })
+          .where(eq(refinementRequests.logicalRequestId, input.logicalRequestId));
+
+        return { ok: true, alreadySettled: false, status: targetStatus };
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        alreadySettled: false,
+        error: err instanceof Error ? err.message : 'Atomic allowance settlement failed.',
+      };
+    }
+  }
+
   async reserveCall(input: ReserveCallInput): Promise<ReserveCallResult> {
+    // Stage 2A.7F unconditional boundary check: never reserve/dispatch when flag is off!
+    if (!isPostgresDurableAccountingFlagEnabled()) {
+      return {
+        ok: false,
+        reason: 'accounting_disabled',
+        detail: 'DURABLE_ACCOUNTING_ENABLED is not true — external dispatch blocked.',
+      };
+    }
+
     const now = input.now ?? new Date();
     const expiresAt = new Date(now.getTime() + (input.staleTtlMs ?? DEFAULT_STALE_RESERVATION_TTL_MS));
     const periodKey = input.periodKey ?? input.dayKey.slice(0, 7);
@@ -844,6 +1384,8 @@ export class PostgresDurableAccountingStore implements DurableAccountingStore {
             reportedOutputTokens: input.reportedOutputTokens ?? null,
             reportedReasoningTokens: input.reportedReasoningTokens ?? null,
             reportedBillableTokens: input.reportedBillableTokens ?? null,
+            reportedInputSource: input.reportedInputSource ?? (input.reportedInputTokens != null ? 'provider_reported' : 'none'),
+            reportedOutputSource: input.reportedOutputSource ?? (input.reportedOutputTokens != null ? 'provider_reported' : 'none'),
             effectiveBillableTokens: effectiveBillable,
             outcomeKind: input.outcomeKind ?? input.outcome,
             failureCategory: input.failureCategory ?? 'none',
@@ -1108,40 +1650,43 @@ export class PostgresDurableAccountingStore implements DurableAccountingStore {
           result.reclaimedAttempts += 1;
         }
 
-        // Recover abandoned customer allowance holds atomically on their ORIGINAL period/day keys.
-        const abandonedReqs = await tx
+        // Recover abandoned 1:1 customer_allowance_holds atomically on their ORIGINAL period/day keys.
+        // Only the exact owning hold transitions status='held' -> 'expired_released', guaranteeing
+        // recovery can NEVER release another request's allowance!
+        const staleHolds = await tx
           .select()
-          .from(refinementRequests)
+          .from(customerAllowanceHolds)
           .where(
             and(
-              inArray(refinementRequests.allowanceHoldStatus, ['held', 'pending_recovery']),
-              lt(refinementRequests.expiresAt, now)
+              eq(customerAllowanceHolds.status, 'held'),
+              lt(customerAllowanceHolds.expiresAt, now)
             )
           )
           .limit(RECOVERY_BATCH_LIMIT)
           .for('update', { skipLocked: true });
 
-        for (const reqRow of abandonedReqs) {
-          const claimedReq = await tx
-            .update(refinementRequests)
-            .set({
-              allowanceHoldStatus: 'released',
-              status:
-                reqRow.status === 'claimed' || reqRow.status === 'in_progress'
-                  ? 'expired_reclaimed'
-                  : reqRow.status,
-              updatedAt: now,
-            })
-            .where(
-              and(
-                eq(refinementRequests.id, reqRow.id),
-                inArray(refinementRequests.allowanceHoldStatus, ['held', 'pending_recovery'])
-              )
-            )
-            .returning({ id: refinementRequests.id });
-          if (claimedReq.length === 0) continue;
+        for (const hold of staleHolds) {
+          const claimedHold = await tx
+            .update(customerAllowanceHolds)
+            .set({ status: 'expired_released', settledAt: now, updatedAt: now })
+            .where(and(eq(customerAllowanceHolds.id, hold.id), eq(customerAllowanceHolds.status, 'held')))
+            .returning({ id: customerAllowanceHolds.id });
+          if (claimedHold.length === 0) continue;
 
-          if (reqRow.allowancePeriodKey) {
+          if (hold.isAdminDev) {
+            await tx
+              .update(adminDevAllowanceUsage)
+              .set({
+                devRefinementsReserved: sql`GREATEST(0, ${adminDevAllowanceUsage.devRefinementsReserved} - 1)`,
+                updatedAt: now,
+              })
+              .where(
+                and(
+                  eq(adminDevAllowanceUsage.userId, hold.userId),
+                  eq(adminDevAllowanceUsage.periodKey, hold.periodKey)
+                )
+              );
+          } else {
             await tx
               .update(managedAiMonthlyUsage)
               .set({
@@ -1150,20 +1695,28 @@ export class PostgresDurableAccountingStore implements DurableAccountingStore {
               })
               .where(
                 and(
-                  eq(managedAiMonthlyUsage.userId, reqRow.userId),
-                  eq(managedAiMonthlyUsage.periodKey, reqRow.allowancePeriodKey)
+                  eq(managedAiMonthlyUsage.userId, hold.userId),
+                  eq(managedAiMonthlyUsage.periodKey, hold.periodKey)
                 )
               );
           }
-          if (reqRow.allowanceDayKey) {
-            await tx
-              .update(managedAiDailyUsage)
-              .set({
-                requestsReserved: sql`GREATEST(0, ${managedAiDailyUsage.requestsReserved} - 1)`,
-                updatedAt: now,
-              })
-              .where(eq(managedAiDailyUsage.dayKey, reqRow.allowanceDayKey));
-          }
+          await tx
+            .update(managedAiDailyUsage)
+            .set({
+              requestsReserved: sql`GREATEST(0, ${managedAiDailyUsage.requestsReserved} - 1)`,
+              updatedAt: now,
+            })
+            .where(eq(managedAiDailyUsage.dayKey, hold.dayKey));
+
+          await tx
+            .update(refinementRequests)
+            .set({
+              allowanceHoldStatus: 'released',
+              status: sql`CASE WHEN ${refinementRequests.status} IN ('claimed', 'in_progress') THEN 'expired_reclaimed' ELSE ${refinementRequests.status} END`,
+              updatedAt: now,
+            })
+            .where(eq(refinementRequests.logicalRequestId, hold.logicalRequestId));
+
           result.reclaimedAllowanceHolds += 1;
         }
       });
@@ -1242,6 +1795,10 @@ interface MemReservation {
   allocationKey: string;
   validationRejected: boolean;
   allowanceHoldStatus: AllowanceHoldStatus;
+  reportedInputTokens?: number | null;
+  reportedOutputTokens?: number | null;
+  reportedInputSource?: 'provider_reported' | 'estimated' | 'none';
+  reportedOutputSource?: 'provider_reported' | 'estimated' | 'none';
 }
 
 interface MemProviderLock {
@@ -1277,9 +1834,25 @@ export class InMemoryDurableAccountingStore implements DurableAccountingStore {
   private locks = new Map<string, MemProviderLock>();
   private daily = new Map<string, MemDayBucket>();
   private allocations = new Map<string, { consumed: number; reserved: number; expiresAtIso: string }>();
+  private allowanceHolds = new Map<
+    string,
+    {
+      logicalRequestId: string;
+      workspaceId: number;
+      userId: number;
+      periodKey: string;
+      dayKey: string;
+      isAdminDev: boolean;
+      status: 'held' | 'committed' | 'released' | 'expired_released';
+      expiresAtMs: number;
+    }
+  >();
+  private monthlyCounters = new Map<string, { used: number; reserved: number; inTok: number; outTok: number }>();
+  private dailyCounters = new Map<string, { used: number; reserved: number; inTok: number; outTok: number }>();
   public simulateFailure = false;
   public simulateSettlementFailure = false;
   public simulateReady = true;
+  public simulateFlagDisabled = false;
 
   private getOrCreateLock(dayKey: string, provider: DurableProviderId): MemProviderLock {
     const k = `${dayKey}:${provider}`;
@@ -1320,17 +1893,24 @@ export class InMemoryDurableAccountingStore implements DurableAccountingStore {
   }
 
   async checkReadiness(): Promise<DurableAccountingReadiness> {
-    const ready = !this.simulateFailure && this.simulateReady;
+    const flagEnabled = this.simulateReady && !this.simulateFlagDisabled;
+    const ready = !this.simulateFailure && flagEnabled;
     return {
       ready,
-      flagEnabled: this.simulateReady,
+      flagEnabled,
       dbConnected: !this.simulateFailure,
       schemaVerified: ready,
-      schemaVersion: ready ? STAGE2A7D_SCHEMA_VERSION : null,
-      missingTables: ready ? [] : [...REQUIRED_ACCOUNTING_TABLES],
-      reason: ready
-        ? 'In-memory test double ready (NOT real PostgreSQL).'
-        : 'In-memory test double simulating unavailable accounting.',
+      schemaVersion: ready ? STAGE2A7F_SCHEMA_VERSION : null,
+      missingTables: ready ? [] : this.simulateFlagDisabled ? [] : [...REQUIRED_ACCOUNTING_TABLES],
+      missingColumns: [],
+      missingConstraints: [],
+      missingIndexes: [],
+      missingPrivileges: [],
+      reason: this.simulateFlagDisabled
+        ? 'DURABLE_ACCOUNTING_ENABLED is not true (safe default).'
+        : ready
+          ? 'In-memory test double ready (NOT real PostgreSQL).'
+          : 'In-memory test double simulating unavailable accounting.',
       checkedAtIso: new Date().toISOString(),
     };
   }
@@ -1406,7 +1986,92 @@ export class InMemoryDurableAccountingStore implements DurableAccountingStore {
     return true;
   }
 
+  async reserveCustomerAllowanceHold(
+    input: ReserveCustomerAllowanceInput
+  ): Promise<ReserveCustomerAllowanceResult> {
+    if (this.simulateFlagDisabled || this.simulateFailure) {
+      return { ok: false, reason: 'accounting_failure', detail: 'Simulated allowance failure.' };
+    }
+    if (this.allowanceHolds.has(input.logicalRequestId)) {
+      return { ok: false, reason: 'duplicate_hold', detail: 'Hold already exists for logical request.' };
+    }
+    const now = input.now ?? new Date();
+    const dKey = input.dayKey;
+    const mKey = `${input.isAdminDev ? 'admin' : 'cust'}:${input.userId}:${input.periodKey}`;
+    const daily = this.dailyCounters.get(dKey) ?? { used: 0, reserved: 0, inTok: 0, outTok: 0 };
+    if (daily.used + daily.reserved >= input.dailyLimit) {
+      return { ok: false, reason: 'daily_cap_reached', detail: 'Daily limit reached.' };
+    }
+    const monthly = this.monthlyCounters.get(mKey) ?? { used: 0, reserved: 0, inTok: 0, outTok: 0 };
+    if (monthly.used + monthly.reserved >= input.monthlyLimit) {
+      return { ok: false, reason: 'monthly_quota_reached', detail: 'Monthly limit reached.' };
+    }
+    daily.reserved += 1;
+    monthly.reserved += 1;
+    this.dailyCounters.set(dKey, daily);
+    this.monthlyCounters.set(mKey, monthly);
+    this.allowanceHolds.set(input.logicalRequestId, {
+      logicalRequestId: input.logicalRequestId,
+      workspaceId: input.workspaceId,
+      userId: input.userId,
+      periodKey: input.periodKey,
+      dayKey: input.dayKey,
+      isAdminDev: input.isAdminDev,
+      status: 'held',
+      expiresAtMs: now.getTime() + (input.staleTtlMs ?? DEFAULT_STALE_RESERVATION_TTL_MS),
+    });
+    const req = this.logicalById.get(input.logicalRequestId);
+    if (req) req.allowanceHoldStatus = 'held';
+    return {
+      ok: true,
+      logicalRequestId: input.logicalRequestId,
+      periodKey: input.periodKey,
+      dayKey: input.dayKey,
+      isAdminDev: input.isAdminDev,
+    };
+  }
+
+  async settleCustomerAllowanceHold(
+    input: SettleCustomerAllowanceInput
+  ): Promise<SettleCustomerAllowanceResult> {
+    if (this.simulateSettlementFailure) {
+      return { ok: false, alreadySettled: false, error: 'Simulated allowance settlement failure.' };
+    }
+    const hold = this.allowanceHolds.get(input.logicalRequestId);
+    if (!hold) return { ok: false, alreadySettled: false, notFound: true, error: 'Hold not found.' };
+    if (hold.status !== 'held') return { ok: true, alreadySettled: true, status: hold.status };
+
+    const target = input.action === 'commit' ? 'committed' : 'released';
+    hold.status = target;
+    const dKey = hold.dayKey;
+    const mKey = `${hold.isAdminDev ? 'admin' : 'cust'}:${hold.userId}:${hold.periodKey}`;
+    const daily = this.dailyCounters.get(dKey) ?? { used: 0, reserved: 0, inTok: 0, outTok: 0 };
+    const monthly = this.monthlyCounters.get(mKey) ?? { used: 0, reserved: 0, inTok: 0, outTok: 0 };
+    daily.reserved = Math.max(0, daily.reserved - 1);
+    monthly.reserved = Math.max(0, monthly.reserved - 1);
+    if (input.action === 'commit') {
+      daily.used += 1;
+      monthly.used += 1;
+      daily.inTok += Math.max(0, input.inputTokens ?? 0);
+      daily.outTok += Math.max(0, input.outputTokens ?? 0);
+      monthly.inTok += Math.max(0, input.inputTokens ?? 0);
+      monthly.outTok += Math.max(0, input.outputTokens ?? 0);
+    }
+    this.dailyCounters.set(dKey, daily);
+    this.monthlyCounters.set(mKey, monthly);
+    const req = this.logicalById.get(input.logicalRequestId);
+    if (req) req.allowanceHoldStatus = target;
+    return { ok: true, alreadySettled: false, status: target };
+  }
+
   async reserveCall(input: ReserveCallInput): Promise<ReserveCallResult> {
+    if (this.simulateFlagDisabled) {
+      return {
+        ok: false,
+        reason: 'accounting_disabled',
+        detail: 'DURABLE_ACCOUNTING_ENABLED is not true — external dispatch blocked.',
+      };
+    }
     if (this.simulateFailure) {
       return {
         ok: false,
@@ -1570,6 +2235,12 @@ export class InMemoryDurableAccountingStore implements DurableAccountingStore {
     row.status = input.outcome;
     row.effectiveBillableTokens = effectiveBillable;
     row.validationRejected = Boolean(input.validationRejected);
+    row.reportedInputTokens = input.reportedInputTokens ?? null;
+    row.reportedOutputTokens = input.reportedOutputTokens ?? null;
+    row.reportedInputSource =
+      input.reportedInputSource ?? (input.reportedInputTokens != null ? 'provider_reported' : 'none');
+    row.reportedOutputSource =
+      input.reportedOutputSource ?? (input.reportedOutputTokens != null ? 'provider_reported' : 'none');
     if (input.allowanceHoldStatus) row.allowanceHoldStatus = input.allowanceHoldStatus;
 
     const lock = this.getOrCreateLock(row.dayKey, row.provider);
@@ -1656,8 +2327,25 @@ export class InMemoryDurableAccountingStore implements DurableAccountingStore {
         result.reclaimedAttempts += 1;
       }
     }
+    for (const hold of this.allowanceHolds.values()) {
+      if (hold.status === 'held' && hold.expiresAtMs < now.getTime()) {
+        hold.status = 'expired_released';
+        const mKey = `${hold.isAdminDev ? 'admin' : 'cust'}:${hold.userId}:${hold.periodKey}`;
+        const d = this.dailyCounters.get(hold.dayKey);
+        if (d) d.reserved = Math.max(0, d.reserved - 1);
+        const m = this.monthlyCounters.get(mKey);
+        if (m) m.reserved = Math.max(0, m.reserved - 1);
+        const req = this.logicalById.get(hold.logicalRequestId);
+        if (req) {
+          req.allowanceHoldStatus = 'released';
+          if (req.status === 'claimed' || req.status === 'in_progress') req.status = 'expired_reclaimed';
+        }
+        result.reclaimedAllowanceHolds += 1;
+      }
+    }
     for (const reqRow of this.logicalById.values()) {
       if (
+        !this.allowanceHolds.has(reqRow.logicalRequestId) &&
         (reqRow.allowanceHoldStatus === 'held' || reqRow.allowanceHoldStatus === 'pending_recovery') &&
         reqRow.expiresAtMs < now.getTime()
       ) {
@@ -1684,6 +2372,24 @@ export class InMemoryDurableAccountingStore implements DurableAccountingStore {
   getLogicalRequest(logicalRequestId: string) {
     const r = this.logicalById.get(logicalRequestId);
     return r ? { ...r } : null;
+  }
+
+  getAllowanceHold(logicalRequestId: string) {
+    const h = this.allowanceHolds.get(logicalRequestId);
+    return h ? { ...h } : null;
+  }
+
+  getReservation(requestId: string) {
+    const r = this.reservations.get(requestId);
+    return r ? { ...r } : null;
+  }
+
+  getAllowanceCounters(userId: number, periodKey: string, dayKey: string, isAdminDev = false) {
+    const mKey = `${isAdminDev ? 'admin' : 'cust'}:${userId}:${periodKey}`;
+    return {
+      monthly: { ...(this.monthlyCounters.get(mKey) ?? { used: 0, reserved: 0, inTok: 0, outTok: 0 }) },
+      daily: { ...(this.dailyCounters.get(dayKey) ?? { used: 0, reserved: 0, inTok: 0, outTok: 0 }) },
+    };
   }
 }
 

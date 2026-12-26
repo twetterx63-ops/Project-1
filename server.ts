@@ -2278,7 +2278,7 @@ app.get('/api/admin/api-management', generalLimiter, requireAuth, async (req: Au
     },
     durableAccounting: {
       ...durableReadiness,
-      migrationFile: 'drizzle/0002_stage2a7d_production_accounting.sql',
+      migrationFile: 'drizzle/0003_stage2a7f_constraints_and_holds.sql',
     },
     sections: {
       bivia: {
@@ -2291,7 +2291,7 @@ app.get('/api/admin/api-management', generalLimiter, requireAuth, async (req: Au
           schemaVerified: durableReadiness.schemaVerified,
           schemaVersion: durableReadiness.schemaVersion,
           reason: durableReadiness.reason,
-          migrationFile: 'drizzle/0002_stage2a7d_production_accounting.sql',
+          migrationFile: 'drizzle/0003_stage2a7f_constraints_and_holds.sql',
         },
       },
       cloudflare: {
@@ -2701,14 +2701,34 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
 
     const ctx = await getOrCreateSessionContext(req.user!.uid, req.user!.email ?? '');
 
-    // Persistent idempotency check prevents duplicate history rows on retries
-    if (idempotencyKey) {
+    // Stage 2A.7F: Managed external refinement requires a stable client idempotencyKey.
+    // Browser-local refinement (preference === 'local_only') remains backward compatible.
+    if (mode === 'managed' && parsed.data.preference !== 'local_only' && !idempotencyKey) {
+      res.status(400).json({
+        error: 'An idempotencyKey is required for managed external prompt refinement.',
+        code: 'missing_idempotency_key',
+      });
+      return;
+    }
+
+    // For non-managed legacy modes (e.g. ollama), preserve idempotency replay.
+    // For managed mode, replay is strictly deferred until AFTER durable fingerprint claim!
+    if (mode !== 'managed' && idempotencyKey) {
       const existing = await findPromptHistoryByIdempotencyKey(
         ctx.workspace.id,
         ctx.user.id,
         idempotencyKey
       );
       if (existing) {
+        if (!existing.promptStored) {
+          res.status(409).json({
+            error:
+              'This request already completed, but the result cannot be replayed under your privacy settings.',
+            code: 'completed_result_unavailable',
+            completedResultUnavailable: true,
+          });
+          return;
+        }
         res.json({
           idempotentReplay: true,
           historyId: existing.id,
@@ -2821,9 +2841,9 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
       const durableFlagEnabled = isPostgresDurableAccountingFlagEnabled();
       const durableReadiness = await defaultPostgresAccountingStore.checkReadiness();
 
-      // Stage 2A.7D: Claim durable logical request keyed by (workspaceId, userId, idempotencyKey)
-      // with SHA-256 fingerprint before any external dispatch when durable accounting is ready.
-      if (durableReadiness.ready && idempotencyKey) {
+      // Stage 2A.7F: Perform durable logical request claim & canonical SHA-256 fingerprint
+      // validation strictly BEFORE returning any cached history or dispatching any provider call!
+      if (durableFlagEnabled && durableReadiness.ready && idempotencyKey) {
         const fingerprint = buildRequestFingerprint({
           mode,
           preference,
@@ -2831,6 +2851,8 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
           style,
           targetProvider,
           targetModel,
+          refinementProvider,
+          refinementModel,
           prompt,
         });
         const claim = await defaultPostgresAccountingStore.claimLogicalRequest({
@@ -2847,6 +2869,47 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
             reason: claim.reason,
             existingStatus: claim.existingStatus ?? null,
           });
+          if (claim.reason === 'duplicate_completed') {
+            const existing = await findPromptHistoryByIdempotencyKey(
+              ctx.workspace.id,
+              ctx.user.id,
+              idempotencyKey
+            );
+            if (existing && existing.promptStored) {
+              res.json({
+                idempotentReplay: true,
+                historyId: existing.id,
+                refinementMode: existing.refinementMode,
+                billingSource: existing.billingSource,
+                targetMode: existing.targetMode,
+                refinementProvider: existing.refinementProvider,
+                refinementModel: existing.refinementModel,
+                targetProvider: existing.targetProvider,
+                targetModel: existing.targetModel,
+                actionType: existing.actionType,
+                style: existing.style,
+                improvedPrompt: existing.improvedPrompt,
+                explanation: existing.explanation,
+                keyChanges: JSON.parse(existing.keyChangesJson || '[]'),
+                targetedAspects: JSON.parse(existing.targetedAspectsJson || '[]'),
+                inputTokens: existing.inputTokens,
+                outputTokens: existing.outputTokens,
+                estimatedCostInr: existing.estimatedCostInr,
+                promptStored: existing.promptStored,
+                createdAt: existing.createdAt.toISOString(),
+              });
+              return;
+            }
+            // Honest status when completed result cannot be replayed under privacy settings
+            res.status(409).json({
+              error:
+                'This request already completed, but the result cannot be replayed under your privacy settings.',
+              code: 'completed_result_unavailable',
+              completedResultUnavailable: true,
+              existingStatus: claim.existingStatus ?? 'completed_external',
+            });
+            return;
+          }
           res.status(claim.reason === 'accounting_failure' ? 503 : 409).json({
             error: claim.detail,
             code: claim.reason,
@@ -2938,98 +3001,101 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
               customerMonthlyLimit: cfg.devMonthlyLimit,
             });
             allowanceIsAdminDev = effectiveAllowance.adminDevApplied;
-            const reservation = await reserveManagedAiSlot({
-              userId: managedUserId,
-              periodKey: managedPeriodKey,
-              dayKey: managedDayKey,
-              provider: prov,
-              model: mod,
-              devMonthlyLimit: effectiveAllowance.effectiveLimit,
-              globalDailyRequestCap: cfg.globalDailyRequestCap,
-            });
-            if (!reservation.ok) {
-              if (reservation.reason === 'provider_rate_limited') {
-                return {
-                  ok: false as const,
-                  reason: 'provider_rate_limited' as const,
-                  message: `Usage limit reached — further requests are paused (${reservation.retryAfterSeconds ?? 60}s cooldown remaining).`,
-                  retryAfterSeconds: reservation.retryAfterSeconds,
-                };
-              }
-              if (reservation.reason === 'daily_cap_reached') {
-                return {
-                  ok: false as const,
-                  reason: 'daily_cap_reached' as const,
-                  message: `Shared daily free-tier limit reached (${cfg.globalDailyRequestCap}/day). Further requests stop until ${getNextUtcDayResetIso()}.`,
-                  resetAt: getNextUtcDayResetIso(),
-                };
-              }
-              return {
-                ok: false as const,
-                reason: 'monthly_quota_reached' as const,
-                message: effectiveAllowance.adminDevApplied
-                  ? `Your administrator development allowance is exhausted (${effectiveAllowance.effectiveLimit}/month). Historical counters are unchanged and further requests stop until ${getNextUtcMonthResetIso()}.`
-                  : `Your monthly development allowance is exhausted (${effectiveAllowance.effectiveLimit}/month per user). Further requests stop until ${getNextUtcMonthResetIso()}.`,
-                resetAt: getNextUtcMonthResetIso(),
-              };
-            }
-            managedReserved = true;
+
+            // Stage 2A.7F: Single atomic transactional customer allowance hold owned 1:1
+            // by logicalRequestId (eliminates split legacy + durable marker crash window).
             if (logicalRequestClaimed) {
-              await defaultPostgresAccountingStore
-                .updateLogicalRequest({
-                  logicalRequestId,
-                  status: 'in_progress',
-                  allowanceHoldStatus: 'held',
-                  allowancePeriodKey: managedPeriodKey,
-                  allowanceDayKey: managedDayKey,
-                  allowanceIsAdminDev,
-                })
-                .catch((err) => {
-                  logStructured('error', 'logical_request_hold_update_failed', {
-                    logicalRequestId,
-                    reason: err instanceof Error ? err.message : 'Unknown error',
-                  });
-                });
+              const holdRes = await defaultPostgresAccountingStore.reserveCustomerAllowanceHold({
+                logicalRequestId,
+                workspaceId: ctx.workspace.id,
+                userId: managedUserId,
+                periodKey: managedPeriodKey,
+                dayKey: managedDayKey,
+                isAdminDev: allowanceIsAdminDev,
+                monthlyLimit: effectiveAllowance.effectiveLimit,
+                dailyLimit: cfg.globalDailyRequestCap,
+                provider: prov,
+                model: mod,
+              });
+              if (!holdRes.ok) {
+                if (holdRes.reason === 'provider_rate_limited') {
+                  return {
+                    ok: false as const,
+                    reason: 'provider_rate_limited' as const,
+                    message: holdRes.detail,
+                    retryAfterSeconds: holdRes.retryAfterSeconds,
+                  };
+                }
+                if (holdRes.reason === 'daily_cap_reached') {
+                  return {
+                    ok: false as const,
+                    reason: 'daily_cap_reached' as const,
+                    message: `Shared daily free-tier limit reached (${cfg.globalDailyRequestCap}/day). Further requests stop until ${getNextUtcDayResetIso()}.`,
+                    resetAt: getNextUtcDayResetIso(),
+                  };
+                }
+                return {
+                  ok: false as const,
+                  reason: 'monthly_quota_reached' as const,
+                  message: effectiveAllowance.adminDevApplied
+                    ? `Your administrator development allowance is exhausted (${effectiveAllowance.effectiveLimit}/month). Historical counters are unchanged and further requests stop until ${getNextUtcMonthResetIso()}.`
+                    : `Your monthly development allowance is exhausted (${effectiveAllowance.effectiveLimit}/month per user). Further requests stop until ${getNextUtcMonthResetIso()}.`,
+                  resetAt: getNextUtcMonthResetIso(),
+                };
+              }
+              managedReserved = true;
+              return { ok: true as const, reserveHandle: { atomicHold: true, logicalRequestId } };
             }
-            return { ok: true as const, reserveHandle: { reserved: true } };
+
+            // Fallback path is unreachable for external dispatch because router blocks when durable accounting is not ready.
+            return {
+              ok: false as const,
+              reason: 'daily_cap_reached' as const,
+              message: 'Durable accounting is required before reserving external refinement allowance.',
+            };
           },
-          commitUserAllowance: async (_handle, prov, mod, inTok, outTok, rl) => {
+          commitUserAllowance: async (_handle, prov, mod, inTok, outTok) => {
             if (!managedReserved) return;
-            await commitManagedAiSlot({
-              userId: managedUserId,
-              periodKey: managedPeriodKey,
-              dayKey: managedDayKey,
+            const settleRes = await defaultPostgresAccountingStore.settleCustomerAllowanceHold({
+              logicalRequestId,
+              action: 'commit',
               provider: prov,
               model: mod,
               inputTokens: inTok,
               outputTokens: outTok,
-              rateLimit: rl,
             });
+            if (!settleRes.ok) {
+              logStructured('error', 'managed_ai_allowance_commit_failed', {
+                logicalRequestId,
+                reason: settleRes.error ?? 'Unknown error',
+              });
+              throw new Error(settleRes.error ?? 'Atomic allowance commit failed.');
+            }
             managedReserved = false;
           },
           releaseUserAllowance: async (_handle, opts) => {
             if (!managedReserved) return;
-            try {
-              await releaseManagedAiSlot({
-                userId: managedUserId,
-                periodKey: managedPeriodKey,
-                dayKey: managedDayKey,
-                rateLimited: opts?.rateLimited,
-                rateLimit: opts?.rateLimit,
-              });
-              managedReserved = false;
-            } catch (err) {
+            const settleRes = await defaultPostgresAccountingStore.settleCustomerAllowanceHold({
+              logicalRequestId,
+              action: 'release',
+              rateLimited: opts?.rateLimited,
+              rateLimitUntilIso: opts?.rateLimit?.retryAfterSeconds
+                ? new Date(Date.now() + opts.rateLimit.retryAfterSeconds * 1000).toISOString()
+                : null,
+            });
+            if (!settleRes.ok) {
               logStructured('error', 'managed_ai_allowance_release_failed', {
                 logicalRequestId,
-                reason: err instanceof Error ? err.message : 'Unknown error',
+                reason: settleRes.error ?? 'Unknown error',
               });
-              throw err;
+              throw new Error(settleRes.error ?? 'Atomic allowance release failed.');
             }
+            managedReserved = false;
           },
         },
         {
           durableStore: defaultPostgresAccountingStore,
-          requireDurableAccounting: durableFlagEnabled,
+          durableAccountingEnabled: durableFlagEnabled,
           resolveGroqModel: async (mpCfg) => {
             // Respect explicit GROQ_MODEL strictly: never trigger model discovery or switch models.
             if (mpCfg.groq.groqConfiguredModel) {

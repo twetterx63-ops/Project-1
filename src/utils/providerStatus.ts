@@ -221,10 +221,10 @@ export function resolveProviderStatus(params: {
       return {
         state: 'Limit reached',
         statusKind: 'internal_monthly_exhausted',
-        label: 'Monthly allowance exhausted',
+        label: 'AI-assisted refinements exhausted',
         detail: appLimits?.monthlyResetAt
-          ? `Your internal monthly refinement allowance is exhausted until ${new Date(appLimits.monthlyResetAt).toUTCString()}. Local refinement remains available.`
-          : 'Your internal monthly refinement allowance is exhausted. Local refinement remains available.',
+          ? `Your monthly AI-assisted refinements allowance is exhausted until ${new Date(appLimits.monthlyResetAt).toUTCString()}. Local refinement remains available.`
+          : 'Your monthly AI-assisted refinements allowance is exhausted. Local refinement remains available.',
         canCallExternal: false,
         resolvedModel: cfHealth.model || groqHealth.model || '',
         activeProviderLabel: 'Local',

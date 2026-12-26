@@ -132,7 +132,7 @@ test('customer AI Intelligence and Prompt History respect customer separation', 
   assert.match(usage, /Prompt improvements/);
   assert.match(usage, /Prompt activity/);
   assert.match(usage, /Efficiency insights/);
-  assert.match(usage, /Remaining allowance/);
+  assert.match(usage, /AI-assisted refinements/);
   assert.match(usage, /Optional personal API tracking/);
   assert.match(usage, /useState\(false\)/); // collapsed by default
 

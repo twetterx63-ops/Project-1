@@ -104,7 +104,7 @@ export async function getOrCreateSessionContext(
         .insert(workspaces)
         .values({
           ownerUserId: user.id,
-          name: 'My Project 1 Workspace',
+          name: 'Project 1',
           description: 'Private workspace for AI prompts, policy checks, and efficiency insights.',
         })
         .returning();
@@ -1118,18 +1118,39 @@ export async function reserveManagedAiSlot(params: {
   const now = params.now ?? new Date();
   try {
     return await db.transaction(async (tx) => {
-      // Ensure rows exist atomically
-      await tx
-        .insert(managedAiDailyUsage)
-        .values({ dayKey: params.dayKey, provider: params.provider, model: params.model })
-        .onConflictDoNothing({ target: managedAiDailyUsage.dayKey });
-
+      // Ensure rows exist atomically in canonical global lock order:
+      // 1) User period row (managed_ai_monthly_usage)
+      // 2) Shared daily row (managed_ai_daily_usage)
       await tx
         .insert(managedAiMonthlyUsage)
         .values({ userId: params.userId, periodKey: params.periodKey })
         .onConflictDoNothing({
           target: [managedAiMonthlyUsage.userId, managedAiMonthlyUsage.periodKey],
         });
+
+      await tx
+        .insert(managedAiDailyUsage)
+        .values({ dayKey: params.dayKey, provider: params.provider, model: params.model })
+        .onConflictDoNothing({ target: managedAiDailyUsage.dayKey });
+
+      // Canonical global lock order (Stage 2A.7H):
+      // 1) User period row (managed_ai_monthly_usage)
+      // 2) Shared daily row (managed_ai_daily_usage)
+      // Eliminates AB-BA deadlocks with settlement and stale-hold recovery.
+      const [monthly] = await tx
+        .select()
+        .from(managedAiMonthlyUsage)
+        .where(
+          and(
+            eq(managedAiMonthlyUsage.userId, params.userId),
+            eq(managedAiMonthlyUsage.periodKey, params.periodKey)
+          )
+        )
+        .for('update');
+
+      if (monthly.refinementsUsed + monthly.refinementsReserved >= params.devMonthlyLimit) {
+        return { ok: false as const, reason: 'monthly_quota_reached' as const };
+      }
 
       const [daily] = await tx
         .select()
@@ -1149,20 +1170,13 @@ export async function reserveManagedAiSlot(params: {
         return { ok: false as const, reason: 'daily_cap_reached' as const };
       }
 
-      const [monthly] = await tx
-        .select()
-        .from(managedAiMonthlyUsage)
-        .where(
-          and(
-            eq(managedAiMonthlyUsage.userId, params.userId),
-            eq(managedAiMonthlyUsage.periodKey, params.periodKey)
-          )
-        )
-        .for('update');
-
-      if (monthly.refinementsUsed + monthly.refinementsReserved >= params.devMonthlyLimit) {
-        return { ok: false as const, reason: 'monthly_quota_reached' as const };
-      }
+      await tx
+        .update(managedAiMonthlyUsage)
+        .set({
+          refinementsReserved: sql`${managedAiMonthlyUsage.refinementsReserved} + 1`,
+          updatedAt: now,
+        })
+        .where(eq(managedAiMonthlyUsage.id, monthly.id));
 
       await tx
         .update(managedAiDailyUsage)
@@ -1173,14 +1187,6 @@ export async function reserveManagedAiSlot(params: {
           updatedAt: now,
         })
         .where(eq(managedAiDailyUsage.id, daily.id));
-
-      await tx
-        .update(managedAiMonthlyUsage)
-        .set({
-          refinementsReserved: sql`${managedAiMonthlyUsage.refinementsReserved} + 1`,
-          updatedAt: now,
-        })
-        .where(eq(managedAiMonthlyUsage.id, monthly.id));
 
       return {
         ok: true as const,

@@ -94,6 +94,9 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchActiveIndex, setSearchActiveIndex] = useState(0);
+  const lastFocusedBeforeSearchRef = useRef<HTMLElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
 
   // Real Firebase Auth & PostgreSQL session context
@@ -367,6 +370,21 @@ export default function App() {
     });
     return () => unsubscribe();
   }, [refreshSession, loadSidebarWorkspaceData]);
+
+  // Save focus when opening search and restore focus when closing
+  useEffect(() => {
+    if (searchOpen) {
+      if (document.activeElement instanceof HTMLElement) {
+        lastFocusedBeforeSearchRef.current = document.activeElement;
+      }
+      setSearchActiveIndex(0);
+      requestAnimationFrame(() => searchInputRef.current?.focus());
+    } else if (lastFocusedBeforeSearchRef.current) {
+      const target = lastFocusedBeforeSearchRef.current;
+      lastFocusedBeforeSearchRef.current = null;
+      requestAnimationFrame(() => target.focus());
+    }
+  }, [searchOpen]);
 
   // Global Ctrl+K / Cmd+K search shortcut
   useEffect(() => {
@@ -914,93 +932,148 @@ export default function App() {
       />
 
       {/* Global Search Modal */}
-      {searchOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-start justify-center pt-20 p-4 bg-black/70 backdrop-blur-xs"
-          onClick={() => setSearchOpen(false)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Quick search"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xl rounded-xl border border-[#353B46] bg-[#20242D] shadow-2xl shadow-black/60 overflow-hidden"
-          >
-            <div className="flex items-center gap-3 px-4 py-3 border-b border-[#2E3440]">
-              <Search className="h-4 w-4 text-[#8690A2] shrink-0" />
-              <input
-                type="text"
-                autoFocus
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search workspace pages and tools..."
-                className="flex-1 bg-transparent text-[14px] text-[#E8ECF3] placeholder:text-[#8690A2] focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => setSearchOpen(false)}
-                className="text-[#A9B1C0] hover:text-[#E8ECF3] p-1"
-                aria-label="Close search"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+      {searchOpen && (() => {
+        const flatResults = [
+          ...searchResults.matchedPages.map((p) => ({
+            key: `page-${p.id}`,
+            onSelect: () => {
+              handleSelectPage(p.id);
+              setSearchOpen(false);
+              setSearchQuery('');
+            },
+          })),
+          ...searchResults.matchedLogs.map((log) => ({
+            key: `log-${log.id}`,
+            onSelect: () => {
+              handleSelectPage('logs');
+              setSearchOpen(false);
+              setSearchQuery('');
+            },
+          })),
+        ];
+        const safeActive = flatResults.length > 0 ? Math.min(searchActiveIndex, flatResults.length - 1) : -1;
 
-            <div className="max-h-96 overflow-y-auto p-2 space-y-3">
-              <div>
-                <p className="px-2.5 py-1 text-[12px] font-medium text-[#8690A2]">Pages</p>
-                {searchResults.matchedPages.length === 0 ? (
-                  <p className="px-2.5 py-2 text-[13px] text-[#A9B1C0]">No matching pages.</p>
-                ) : (
-                  searchResults.matchedPages.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => {
-                        handleSelectPage(p.id);
-                        setSearchOpen(false);
-                        setSearchQuery('');
-                      }}
-                      className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg text-left hover:bg-[#282D38] transition-colors"
-                    >
-                      <div>
-                        <p className="text-[14px] font-medium text-[#E8ECF3]">{p.label}</p>
-                        <p className="text-[12.5px] text-[#A9B1C0]">{p.description}</p>
-                      </div>
-                      <ArrowRight className="h-3.5 w-3.5 text-[#8690A2] shrink-0" />
-                    </button>
-                  ))
-                )}
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-start justify-center pt-20 p-4 bg-black/70 backdrop-blur-xs"
+            onClick={() => setSearchOpen(false)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Quick search"
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setSearchOpen(false);
+                } else if (e.key === 'ArrowDown' && flatResults.length > 0) {
+                  e.preventDefault();
+                  setSearchActiveIndex((prev) => (prev + 1) % flatResults.length);
+                } else if (e.key === 'ArrowUp' && flatResults.length > 0) {
+                  e.preventDefault();
+                  setSearchActiveIndex((prev) => (prev - 1 + flatResults.length) % flatResults.length);
+                } else if (e.key === 'Enter' && safeActive >= 0) {
+                  e.preventDefault();
+                  flatResults[safeActive].onSelect();
+                }
+              }}
+              className="w-full max-w-xl rounded-xl border border-[#353B46] bg-[#20242D] shadow-2xl shadow-black/60 overflow-hidden"
+            >
+              <div className="flex items-center gap-3 px-4 py-3 border-b border-[#2E3440]">
+                <Search className="h-4 w-4 text-[#8690A2] shrink-0" aria-hidden="true" />
+                <input
+                  ref={searchInputRef}
+                  id="global-quick-search-input"
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setSearchActiveIndex(0);
+                  }}
+                  aria-label="Search workspace pages and tools"
+                  placeholder="Search workspace pages and tools..."
+                  className="flex-1 bg-transparent text-[14px] text-[#E8ECF3] placeholder:text-[#8690A2] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setSearchOpen(false)}
+                  className="text-[#A9B1C0] hover:text-[#E8ECF3] p-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5687ED]"
+                  aria-label="Close search"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
               </div>
 
-              {searchResults.matchedLogs.length > 0 && (
-                <div className="pt-2 border-t border-[#2E3440]">
-                  <p className="px-2.5 py-1 text-[12px] font-medium text-[#8690A2]">
-                    Matching activity logs
-                  </p>
-                  {searchResults.matchedLogs.map((log) => (
-                    <button
-                      key={log.id}
-                      type="button"
-                      onClick={() => {
-                        handleSelectPage('logs');
-                        setSearchOpen(false);
-                        setSearchQuery('');
-                      }}
-                      className="w-full px-3 py-2 rounded-lg text-left hover:bg-[#282D38] transition-colors"
-                    >
-                      <p className="text-[13px] font-medium text-[#E8ECF3] truncate">{log.activity}</p>
-                      <p className="text-[12px] text-[#8690A2] mt-0.5">
-                        {log.user} · {log.project} · {log.risk} risk
-                      </p>
-                    </button>
-                  ))}
+              <div className="max-h-96 overflow-y-auto p-2 space-y-3" role="listbox" aria-label="Search results">
+                <div>
+                  <p className="px-2.5 py-1 text-[12px] font-medium text-[#8690A2]">Pages</p>
+                  {searchResults.matchedPages.length === 0 ? (
+                    <p className="px-2.5 py-2 text-[13px] text-[#A9B1C0]">No matching pages.</p>
+                  ) : (
+                    searchResults.matchedPages.map((p, idx) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        role="option"
+                        aria-selected={safeActive === idx}
+                        onMouseEnter={() => setSearchActiveIndex(idx)}
+                        onClick={() => {
+                          handleSelectPage(p.id);
+                          setSearchOpen(false);
+                          setSearchQuery('');
+                        }}
+                        className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg text-left transition-colors ${
+                          safeActive === idx ? 'bg-[#282D38]' : 'hover:bg-[#282D38]'
+                        }`}
+                      >
+                        <div>
+                          <p className="text-[14px] font-medium text-[#E8ECF3]">{p.label}</p>
+                          <p className="text-[12.5px] text-[#A9B1C0]">{p.description}</p>
+                        </div>
+                        <ArrowRight className="h-3.5 w-3.5 text-[#8690A2] shrink-0" aria-hidden="true" />
+                      </button>
+                    ))
+                  )}
                 </div>
-              )}
+
+                {searchResults.matchedLogs.length > 0 && (
+                  <div className="pt-2 border-t border-[#2E3440]">
+                    <p className="px-2.5 py-1 text-[12px] font-medium text-[#8690A2]">
+                      Matching activity logs
+                    </p>
+                    {searchResults.matchedLogs.map((log, logIdx) => {
+                      const flatIdx = searchResults.matchedPages.length + logIdx;
+                      return (
+                        <button
+                          key={log.id}
+                          type="button"
+                          role="option"
+                          aria-selected={safeActive === flatIdx}
+                          onMouseEnter={() => setSearchActiveIndex(flatIdx)}
+                          onClick={() => {
+                            handleSelectPage('logs');
+                            setSearchOpen(false);
+                            setSearchQuery('');
+                          }}
+                          className={`w-full px-3 py-2 rounded-lg text-left transition-colors ${
+                            safeActive === flatIdx ? 'bg-[#282D38]' : 'hover:bg-[#282D38]'
+                          }`}
+                        >
+                          <p className="text-[13px] font-medium text-[#E8ECF3] truncate">{log.activity}</p>
+                          <p className="text-[12px] text-[#8690A2] mt-0.5">
+                            {log.user} · {log.project} · {log.risk} risk
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>

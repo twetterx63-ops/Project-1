@@ -27,6 +27,7 @@ interface SidebarProps {
   pendingReviews: number;
   authStatus: AuthViewStatus;
   isAdmin?: boolean;
+  recentChats?: Array<{ id: string; title: string }>;
 }
 
 interface NavItem {
@@ -37,7 +38,7 @@ interface NavItem {
 
 const PRIMARY_NAV: NavItem[] = [
   { id: 'projects', label: 'Projects', icon: FolderKanban },
-  { id: 'prompt-history', label: 'History', icon: History },
+  { id: 'prompt-history', label: 'Prompt History', icon: History },
   { id: 'usage', label: 'AI Intelligence', icon: BarChart3 },
 ];
 
@@ -53,6 +54,7 @@ export function Sidebar({
   pendingReviews,
   authStatus,
   isAdmin = false,
+  recentChats = [],
 }: SidebarProps) {
   const isAdminPageActive = getNavigationEntry(activePage)?.audience === 'admin';
 
@@ -171,13 +173,24 @@ export function Sidebar({
       <nav className="flex-1 overflow-y-auto px-3 py-2 space-y-5" aria-label="Main navigation">
         <div className="space-y-0.5">{PRIMARY_NAV.map((item) => renderItem(item))}</div>
 
-        {/* Recent Chats — compact honest empty state */}
-        <div className="pt-4 border-t border-[#282D37] space-y-1.5">
-          <p className="px-3 text-[12px] font-medium text-[#8690A2]">Recent Chats</p>
-          <p className="px-3 text-[12.5px] text-[#8690A2] leading-relaxed">
-            Saved conversations will appear here when chat history is enabled.
-          </p>
-        </div>
+        {/* Hide Recent Chats section when it has no content */}
+        {recentChats.length > 0 && (
+          <div className="pt-4 border-t border-[#282D37] space-y-1.5">
+            <p className="px-3 text-[12px] font-medium text-[#8690A2]">Recent Chats</p>
+            <div className="space-y-0.5">
+              {recentChats.map((chat) => (
+                <button
+                  key={chat.id}
+                  type="button"
+                  onClick={() => handleSelect('prompt-history')}
+                  className="w-full text-left px-3 py-1.5 rounded-lg text-[13px] text-[#A9B1C0] hover:bg-[#20242D] hover:text-[#E8ECF3] truncate transition-colors"
+                >
+                  {chat.title}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </nav>
 
       {/* Bottom Settings entry + Admin Console (verified admins only) */}

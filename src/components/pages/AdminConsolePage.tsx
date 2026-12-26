@@ -1354,6 +1354,51 @@ export function AdminConsolePage({
       {/* 8. SYSTEM HEALTH */}
       {data && !accessDenied && activeTab === 'system-health' && (
         <div className="space-y-6">
+          {(() => {
+            const accountingOk = Boolean(data.durableAccounting?.ready);
+            const isReadyState = (s: string) =>
+              s === 'Available' || s === 'Configured but unverified';
+            const cfOk = isReadyState(data.providerHealth.cloudflare.state);
+            const groqOk = isReadyState(data.providerHealth.groq.state);
+            const eligible = accountingOk && (cfOk || groqOk);
+            const decidingReason = !data.durableAccounting?.flagEnabled
+              ? 'DURABLE_ACCOUNTING_ENABLED is false (safe default).'
+              : !dbConnected || !data.durableAccounting?.dbConnected
+                ? 'PostgreSQL database is unavailable.'
+                : !accountingOk
+                  ? data.durableAccounting?.reason ?? 'Schema compatibility is not verified.'
+                  : !cfOk && !groqOk
+                    ? data.providerHealth.cloudflare.detail || 'No external provider is currently eligible.'
+                    : cfOk
+                      ? 'Primary provider (Cloudflare) is eligible when customer consent is granted.'
+                      : 'Groq fallback is eligible only on confirmed Cloudflare daily quota exhaustion.';
+            return (
+              <section
+                className={`rounded-xl border p-4 flex flex-wrap items-start justify-between gap-3 ${
+                  eligible
+                    ? 'border-emerald-500/40 bg-emerald-950/20'
+                    : 'border-amber-500/40 bg-amber-950/20'
+                }`}
+              >
+                <div className="space-y-1">
+                  <p
+                    className={`text-[15px] font-semibold ${
+                      eligible ? 'text-emerald-300' : 'text-amber-300'
+                    }`}
+                  >
+                    {eligible ? 'Dispatch eligible' : 'Dispatch blocked'}
+                  </p>
+                  <p className="text-[13.5px] text-[#E8ECF3]">
+                    Deciding reason: <span className="text-[#A9B1C0]">{decidingReason}</span>
+                  </p>
+                </div>
+                <span className="text-[12px] text-[#8690A2]">
+                  Credential presence never implies eligibility.
+                </span>
+              </section>
+            );
+          })()}
+
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
             <section className="rounded-xl border border-[#2E3440] bg-[#171A21] p-5 space-y-4">
               <div className="flex items-center gap-2">

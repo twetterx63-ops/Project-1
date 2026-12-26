@@ -11,14 +11,31 @@ import {
 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
 
+interface DispatchStatus {
+  eligible: boolean;
+  label: 'Dispatch eligible' | 'Dispatch blocked';
+  decidingReason: string;
+}
+
 interface AdminApiManagementResponse {
   secretsGuide: {
     location: string;
     instructions: string;
     neverExposedToBrowser: boolean;
   };
+  dispatchStatus?: DispatchStatus;
+  durableAccounting?: {
+    ready: boolean;
+    flagEnabled: boolean;
+    dbConnected: boolean;
+    schemaVerified: boolean;
+    schemaVersion: string | null;
+    reason: string;
+    migrationFile?: string;
+  };
   sections: {
     bivia: {
+      dispatchStatus?: DispatchStatus;
       provider: string;
       vendor: string;
       purpose: string;
@@ -83,6 +100,7 @@ interface AdminApiManagementResponse {
       };
     };
     cloudflare: {
+      dispatchStatus?: DispatchStatus;
       provider: string;
       vendor: string;
       role: string;
@@ -108,6 +126,7 @@ interface AdminApiManagementResponse {
       };
     };
     groq: {
+      dispatchStatus?: DispatchStatus;
       provider: string;
       vendor: string;
       role: string;
@@ -277,6 +296,75 @@ export function AdminApiManagementSection() {
           </button>
         </div>
 
+        {/* Authoritative top-level dispatch decision */}
+        {(() => {
+          const overall = payload.dispatchStatus ?? {
+            eligible: false,
+            label: 'Dispatch blocked' as const,
+            decidingReason: payload.durableAccounting?.reason ?? 'Accounting readiness not verified.',
+          };
+          return (
+            <div
+              className={`rounded-lg border px-4 py-3 flex flex-wrap items-start justify-between gap-3 ${
+                overall.eligible
+                  ? 'border-emerald-500/40 bg-emerald-950/20'
+                  : 'border-amber-500/40 bg-amber-950/20'
+              }`}
+            >
+              <div className="space-y-0.5">
+                <StatusIndicator ok={overall.eligible} label={overall.label} />
+                <p className="text-[13px] text-[#E8ECF3] leading-relaxed">
+                  Deciding reason: <span className="text-[#A9B1C0]">{overall.decidingReason}</span>
+                </p>
+              </div>
+              <span className="text-[12px] text-[#8690A2]">
+                Credential presence never implies dispatch eligibility.
+              </span>
+            </div>
+          );
+        })()}
+
+        {/* Separate system status checklist */}
+        {payload.durableAccounting && (
+          <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-lg bg-[#20242D] p-3.5 text-[12.5px]">
+            <div>
+              <dt className="text-[#8690A2]">Durable accounting</dt>
+              <dd className="text-[#E8ECF3] font-medium mt-0.5">
+                {payload.durableAccounting.ready
+                  ? 'Ready'
+                  : !payload.durableAccounting.flagEnabled
+                    ? 'Disabled (safe default)'
+                    : 'Not ready'}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[#8690A2]">Database compatibility</dt>
+              <dd className="text-[#E8ECF3] font-medium mt-0.5">
+                {!payload.durableAccounting.dbConnected
+                  ? 'DB unavailable'
+                  : payload.durableAccounting.schemaVerified
+                    ? `Verified (${payload.durableAccounting.schemaVersion ?? 'current'})`
+                    : 'Schema unverified'}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[#8690A2]">Internal safety caps</dt>
+              <dd className="text-[#E8ECF3] font-medium mt-0.5 tabular-nums">
+                CF {cloudflare.allocationInfo.requestsUsed}/{cloudflare.allocationInfo.dailyRequestCap} ·
+                Groq {groq.allocationInfo.requestsUsed}/{groq.allocationInfo.dailyRequestCap}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[#8690A2]">BIVIA allocation</dt>
+              <dd className="text-[#E8ECF3] font-medium mt-0.5 tabular-nums">
+                {bivia.usage.allocation?.remainingTokens != null
+                  ? `${bivia.usage.allocation.remainingTokens.toLocaleString()} left`
+                  : 'Total cap unset'}
+              </dd>
+            </div>
+          </dl>
+        )}
+
         <div className="rounded-lg border border-[#353B46] bg-[#20242D] px-4 py-3 flex items-start gap-2.5 text-[13px] text-[#A9B1C0]">
           <Lock className="h-4 w-4 text-[#5687ED] shrink-0 mt-0.5" aria-hidden="true" />
           <p className="leading-relaxed">
@@ -302,11 +390,11 @@ export function AdminApiManagementSection() {
           </div>
           <div className="flex flex-col items-end gap-1 shrink-0">
             <StatusIndicator
-              ok={bivia.credentialsConfigured}
-              label={bivia.credentialsConfigured ? 'Credentials configured' : 'Credentials missing'}
+              ok={Boolean(bivia.dispatchStatus?.eligible)}
+              label={bivia.dispatchStatus?.label ?? 'Dispatch blocked'}
             />
             <span className="text-[12px] text-[#8690A2]">
-              {bivia.enabled ? 'Enabled (admin test only)' : 'Disabled'} ·{' '}
+              Credentials: {bivia.credentialsConfigured ? 'present' : 'missing'} ·{' '}
               {bivia.customerTrafficEnabled ? 'Customer live' : 'No customer traffic'}
             </span>
           </div>
@@ -432,10 +520,15 @@ export function AdminApiManagementSection() {
               </h3>
               <p className="text-[12.5px] text-[#5687ED] mt-0.5">{cloudflare.role}</p>
             </div>
-            <StatusIndicator
-              ok={cloudflare.credentialsConfigured}
-              label={cloudflare.credentialsConfigured ? 'Configured' : 'Missing'}
-            />
+            <div className="flex flex-col items-end gap-1 shrink-0">
+              <StatusIndicator
+                ok={Boolean(cloudflare.dispatchStatus?.eligible)}
+                label={cloudflare.dispatchStatus?.label ?? 'Dispatch blocked'}
+              />
+              <span className="text-[11.5px] text-[#8690A2]">
+                Credentials: {cloudflare.credentialsConfigured ? 'present' : 'missing'}
+              </span>
+            </div>
           </div>
           <p className="text-[13px] text-[#A9B1C0] leading-relaxed">{cloudflare.purpose}</p>
           <SecretNamesList
@@ -465,10 +558,15 @@ export function AdminApiManagementSection() {
               <h3 className="text-[15.5px] font-semibold text-[#E8ECF3]">3. {groq.vendor}</h3>
               <p className="text-[12.5px] text-[#5687ED] mt-0.5">{groq.role}</p>
             </div>
-            <StatusIndicator
-              ok={groq.credentialsConfigured}
-              label={groq.credentialsConfigured ? 'Configured' : 'Missing'}
-            />
+            <div className="flex flex-col items-end gap-1 shrink-0">
+              <StatusIndicator
+                ok={Boolean(groq.dispatchStatus?.eligible)}
+                label={groq.dispatchStatus?.label ?? 'Dispatch blocked'}
+              />
+              <span className="text-[11.5px] text-[#8690A2]">
+                Credentials: {groq.credentialsConfigured ? 'present' : 'missing'}
+              </span>
+            </div>
           </div>
           <p className="text-[13px] text-[#A9B1C0] leading-relaxed">{groq.purpose}</p>
           <SecretNamesList

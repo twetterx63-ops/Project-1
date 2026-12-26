@@ -105,6 +105,86 @@ export const REQUIRED_ACCOUNTING_CONSTRAINTS = [
   'customer_allowance_holds_nonneg_chk',
 ] as const;
 
+export const REQUIRED_ACCOUNTING_COLUMN_SPECS: ReadonlyArray<{
+  table: string;
+  column: string;
+  dataType: string;
+  nullable: 'YES' | 'NO';
+}> = [
+  { table: 'refinement_requests', column: 'logical_request_id', dataType: 'text', nullable: 'NO' },
+  { table: 'refinement_requests', column: 'request_fingerprint', dataType: 'text', nullable: 'NO' },
+  { table: 'refinement_requests', column: 'allowance_hold_status', dataType: 'text', nullable: 'NO' },
+  { table: 'provider_quota_locks', column: 'provider', dataType: 'text', nullable: 'NO' },
+  { table: 'provider_quota_locks', column: 'upstream_daily_exhausted', dataType: 'boolean', nullable: 'NO' },
+  { table: 'provider_call_reservations', column: 'request_id', dataType: 'text', nullable: 'NO' },
+  { table: 'provider_call_reservations', column: 'allocation_key', dataType: 'text', nullable: 'NO' },
+  { table: 'provider_call_reservations', column: 'reported_input_source', dataType: 'text', nullable: 'NO' },
+  { table: 'provider_call_reservations', column: 'reported_output_source', dataType: 'text', nullable: 'NO' },
+  { table: 'provider_call_reservations', column: 'reported_reasoning_tokens', dataType: 'integer', nullable: 'YES' },
+  { table: 'provider_call_reservations', column: 'validation_rejected', dataType: 'boolean', nullable: 'NO' },
+  { table: 'refinement_efficiency_daily', column: 'rejected_ai_output_count', dataType: 'integer', nullable: 'NO' },
+  { table: 'refinement_efficiency_daily', column: 'admin_diagnostic_count', dataType: 'integer', nullable: 'NO' },
+  { table: 'customer_allowance_holds', column: 'logical_request_id', dataType: 'text', nullable: 'NO' },
+  { table: 'customer_allowance_holds', column: 'period_key', dataType: 'text', nullable: 'NO' },
+  { table: 'customer_allowance_holds', column: 'day_key', dataType: 'text', nullable: 'NO' },
+  { table: 'customer_allowance_holds', column: 'status', dataType: 'text', nullable: 'NO' },
+  { table: 'customer_allowance_holds', column: 'is_admin_dev', dataType: 'boolean', nullable: 'NO' },
+];
+
+export const REQUIRED_ACCOUNTING_CONSTRAINT_SPECS: ReadonlyArray<{
+  table: string;
+  name: string;
+  mustContain: readonly string[];
+}> = [
+  { table: 'refinement_requests', name: 'refinement_requests_status_chk', mustContain: ['expired_reclaimed', 'completed_external'] },
+  { table: 'refinement_requests', name: 'refinement_requests_allowance_hold_chk', mustContain: ['held', 'pending_recovery'] },
+  { table: 'provider_quota_locks', name: 'provider_quota_locks_provider_chk', mustContain: ['cloudflare', 'groq', 'bivia'] },
+  { table: 'provider_quota_locks', name: 'provider_quota_locks_nonneg_chk', mustContain: ['attempted_requests', 'reserved_requests', 'consumed_units'] },
+  { table: 'provider_daily_usage', name: 'provider_daily_usage_provider_chk', mustContain: ['cloudflare', 'groq', 'bivia'] },
+  { table: 'provider_daily_usage', name: 'provider_daily_usage_nonneg_chk', mustContain: ['attempted_requests', 'billable_tokens_effective'] },
+  { table: 'bivia_allocation_ledger', name: 'bivia_allocation_nonneg_chk', mustContain: ['consumed_tokens_effective', 'reserved_tokens'] },
+  { table: 'admin_dev_allowance_usage', name: 'admin_dev_allowance_nonneg_chk', mustContain: ['dev_refinements_used', 'dev_refinements_reserved'] },
+  { table: 'refinement_efficiency_daily', name: 'refinement_efficiency_nonneg_chk', mustContain: ['rejected_ai_output_count', 'admin_diagnostic_count'] },
+  { table: 'provider_call_reservations', name: 'provider_call_res_provider_chk', mustContain: ['cloudflare', 'groq', 'bivia'] },
+  { table: 'provider_call_reservations', name: 'provider_call_res_status_chk', mustContain: ['released_before_send', 'expired_reclaimed'] },
+  { table: 'provider_call_reservations', name: 'provider_call_res_allowance_hold_chk', mustContain: ['held', 'pending_recovery'] },
+  { table: 'provider_call_reservations', name: 'provider_call_res_nonneg_chk', mustContain: ['reserved_units', 'settlement_retry_count'] },
+  { table: 'provider_call_reservations', name: 'provider_call_res_input_source_chk', mustContain: ['provider_reported', 'estimated', 'none'] },
+  { table: 'provider_call_reservations', name: 'provider_call_res_output_source_chk', mustContain: ['provider_reported', 'estimated', 'none'] },
+  { table: 'customer_allowance_holds', name: 'customer_allowance_holds_status_chk', mustContain: ['held', 'committed', 'released', 'expired_released'] },
+  { table: 'customer_allowance_holds', name: 'customer_allowance_holds_nonneg_chk', mustContain: ['monthly_limit', 'daily_limit'] },
+];
+
+export const REQUIRED_ACCOUNTING_INDEX_SPECS: ReadonlyArray<{
+  table: string;
+  name: string;
+  unique: boolean;
+  mustContain: readonly string[];
+}> = [
+  { table: 'refinement_requests', name: 'refinement_requests_ws_user_idem_idx', unique: true, mustContain: ['workspace_id', 'user_id', 'idempotency_key'] },
+  { table: 'refinement_requests', name: 'refinement_requests_logical_id_idx', unique: true, mustContain: ['logical_request_id'] },
+  { table: 'refinement_requests', name: 'refinement_requests_recovery_idx', unique: false, mustContain: ['status', 'expires_at'] },
+  { table: 'provider_quota_locks', name: 'provider_quota_locks_day_provider_idx', unique: true, mustContain: ['day_key', 'provider'] },
+  { table: 'provider_daily_usage', name: 'provider_daily_usage_day_provider_model_idx', unique: true, mustContain: ['day_key', 'provider', 'model'] },
+  { table: 'admin_dev_allowance_usage', name: 'admin_dev_allowance_user_period_idx', unique: true, mustContain: ['user_id', 'period_key'] },
+  { table: 'provider_call_reservations', name: 'provider_call_reservations_request_id_idx', unique: true, mustContain: ['request_id'] },
+  { table: 'provider_call_reservations', name: 'provider_call_reservations_status_expires_idx', unique: false, mustContain: ['status', 'expires_at'] },
+  { table: 'provider_call_reservations', name: 'provider_call_reservations_alloc_status_idx', unique: false, mustContain: ['allocation_key', 'status'] },
+  { table: 'customer_allowance_holds', name: 'customer_allowance_holds_logical_id_idx', unique: true, mustContain: ['logical_request_id'] },
+  { table: 'customer_allowance_holds', name: 'customer_allowance_holds_recovery_idx', unique: false, mustContain: ['status', 'expires_at'] },
+];
+
+export const REQUIRED_SERIAL_TABLES = [
+  'refinement_requests',
+  'provider_quota_locks',
+  'provider_daily_usage',
+  'bivia_allocation_ledger',
+  'admin_dev_allowance_usage',
+  'refinement_efficiency_daily',
+  'provider_call_reservations',
+  'customer_allowance_holds',
+] as const;
+
 export const REQUIRED_ACCOUNTING_INDEXES = [
   'refinement_requests_ws_user_idem_idx',
   'refinement_requests_logical_id_idx',
@@ -127,9 +207,13 @@ export interface DurableAccountingReadiness {
   schemaVersion: string | null;
   missingTables: string[];
   missingColumns?: string[];
+  columnMismatches?: string[];
   missingConstraints?: string[];
+  invalidConstraints?: string[];
   missingIndexes?: string[];
+  invalidIndexes?: string[];
   missingPrivileges?: string[];
+  missingSequencePrivileges?: string[];
   reason: string;
   checkedAtIso: string;
 }
@@ -447,6 +531,12 @@ export class PostgresDurableAccountingStore implements DurableAccountingStore {
   private cachedReadiness: DurableAccountingReadiness | null = null;
   private cachedAtMs = 0;
 
+  /** Immediately invalidates cached readiness (called on DB/schema errors). */
+  invalidateReadiness(): void {
+    this.cachedReadiness = null;
+    this.cachedAtMs = 0;
+  }
+
   async checkReadiness(options?: { force?: boolean }): Promise<DurableAccountingReadiness> {
     const now = new Date();
     const nowMs = now.getTime();
@@ -469,11 +559,12 @@ export class PostgresDurableAccountingStore implements DurableAccountingStore {
       return result;
     }
 
+    const ttlMs = this.cachedReadiness?.ready ? READINESS_CACHE_TTL_MS : 5_000;
     if (
       !options?.force &&
       this.cachedReadiness &&
       this.cachedReadiness.flagEnabled === flagEnabled &&
-      nowMs - this.cachedAtMs < READINESS_CACHE_TTL_MS
+      nowMs - this.cachedAtMs < ttlMs
     ) {
       return { ...this.cachedReadiness };
     }
@@ -497,11 +588,12 @@ export class PostgresDurableAccountingStore implements DurableAccountingStore {
     }
 
     try {
-      // 1. Verify required tables
+      // 1. Verify required base tables exist in current_schema()
       const tableRes = await db.execute(sql`
         SELECT table_name
         FROM information_schema.tables
         WHERE table_schema = current_schema()
+          AND table_type = 'BASE TABLE'
           AND table_name IN (${sql.join(
             REQUIRED_ACCOUNTING_TABLES.map((t) => sql`${t}`),
             sql`, `
@@ -529,62 +621,113 @@ export class PostgresDurableAccountingStore implements DurableAccountingStore {
         return result;
       }
 
-      // 2. Verify required columns
-      const colTables = [...new Set(REQUIRED_ACCOUNTING_COLUMNS.map((c) => c.table))];
+      // 2. Verify required columns, owning tables, data types, and nullability
+      const colTables = [...new Set(REQUIRED_ACCOUNTING_COLUMN_SPECS.map((c) => c.table))];
       const colRes = await db.execute(sql`
-        SELECT table_name, column_name
+        SELECT table_name, column_name, data_type, is_nullable
         FROM information_schema.columns
         WHERE table_schema = current_schema()
           AND table_name IN (${sql.join(colTables.map((t) => sql`${t}`), sql`, `)})
       `);
-      const presentCols = new Set<string>(
-        ((colRes as { rows?: Array<{ table_name?: string; column_name?: string }> }).rows ?? [])
-          .map((r) => `${String(r.table_name ?? '')}.${String(r.column_name ?? '')}`)
-      );
-      const missingColumns = REQUIRED_ACCOUNTING_COLUMNS.filter(
-        (c) => !presentCols.has(`${c.table}.${c.column}`)
-      ).map((c) => `${c.table}.${c.column}`);
+      const colMap = new Map<string, { dataType: string; nullable: string }>();
+      for (const r of (colRes as { rows?: Array<{ table_name?: string; column_name?: string; data_type?: string; is_nullable?: string }> }).rows ?? []) {
+        colMap.set(`${String(r.table_name ?? '')}.${String(r.column_name ?? '')}`, {
+          dataType: String(r.data_type ?? ''),
+          nullable: String(r.is_nullable ?? ''),
+        });
+      }
+      const missingColumns: string[] = [];
+      const columnMismatches: string[] = [];
+      for (const spec of REQUIRED_ACCOUNTING_COLUMN_SPECS) {
+        const key = `${spec.table}.${spec.column}`;
+        const actual = colMap.get(key);
+        if (!actual) {
+          missingColumns.push(key);
+        } else if (actual.dataType !== spec.dataType || actual.nullable !== spec.nullable) {
+          columnMismatches.push(`${key} (got ${actual.dataType} nullable=${actual.nullable})`);
+        }
+      }
 
-      // 3. Verify required CHECK constraints installed on actual tables
+      // 3. Verify constraints: owning table, validation status (convalidated), and definition contents
       const chkRes = await db.execute(sql`
-        SELECT c.conname
+        SELECT rel.relname AS table_name,
+               c.conname,
+               c.contype,
+               c.convalidated,
+               pg_get_constraintdef(c.oid) AS def
         FROM pg_constraint c
+        JOIN pg_class rel ON rel.oid = c.conrelid
         JOIN pg_namespace n ON n.oid = c.connamespace
         WHERE n.nspname = current_schema()
           AND c.conname IN (${sql.join(
-            REQUIRED_ACCOUNTING_CONSTRAINTS.map((name) => sql`${name}`),
+            REQUIRED_ACCOUNTING_CONSTRAINT_SPECS.map((s) => sql`${s.name}`),
             sql`, `
           )})
       `);
-      const presentConstraints = new Set<string>(
-        ((chkRes as { rows?: Array<{ conname?: string }> }).rows ?? []).map((r) =>
-          String(r.conname ?? '')
-        )
-      );
-      const missingConstraints = REQUIRED_ACCOUNTING_CONSTRAINTS.filter(
-        (name) => !presentConstraints.has(name)
-      );
+      const chkMap = new Map<string, { table: string; validated: boolean; def: string }>();
+      for (const r of (chkRes as { rows?: Array<{ table_name?: string; conname?: string; convalidated?: boolean; def?: string }> }).rows ?? []) {
+        chkMap.set(String(r.conname ?? ''), {
+          table: String(r.table_name ?? ''),
+          validated: r.convalidated === true,
+          def: String(r.def ?? '').toLowerCase(),
+        });
+      }
+      const missingConstraints: string[] = [];
+      const invalidConstraints: string[] = [];
+      for (const spec of REQUIRED_ACCOUNTING_CONSTRAINT_SPECS) {
+        const actual = chkMap.get(spec.name);
+        if (!actual || actual.table !== spec.table) {
+          missingConstraints.push(`${spec.table}.${spec.name}`);
+        } else if (!actual.validated || spec.mustContain.some((tok) => !actual.def.includes(tok.toLowerCase()))) {
+          invalidConstraints.push(`${spec.table}.${spec.name}`);
+        }
+      }
 
-      // 4. Verify required unique & recovery indexes
+      // 4. Verify required indexes: owning table, indisvalid/indisready, uniqueness, and key columns
       const idxRes = await db.execute(sql`
-        SELECT indexname
-        FROM pg_indexes
-        WHERE schemaname = current_schema()
-          AND indexname IN (${sql.join(
-            REQUIRED_ACCOUNTING_INDEXES.map((name) => sql`${name}`),
+        SELECT t.relname AS table_name,
+               ix.relname AS index_name,
+               i.indisunique,
+               i.indisvalid,
+               i.indisready,
+               pg_get_indexdef(i.indexrelid) AS def
+        FROM pg_index i
+        JOIN pg_class ix ON ix.oid = i.indexrelid
+        JOIN pg_class t ON t.oid = i.indrelid
+        JOIN pg_namespace n ON n.oid = t.relnamespace
+        WHERE n.nspname = current_schema()
+          AND ix.relname IN (${sql.join(
+            REQUIRED_ACCOUNTING_INDEX_SPECS.map((s) => sql`${s.name}`),
             sql`, `
           )})
       `);
-      const presentIndexes = new Set<string>(
-        ((idxRes as { rows?: Array<{ indexname?: string }> }).rows ?? []).map((r) =>
-          String(r.indexname ?? '')
-        )
-      );
-      const missingIndexes = REQUIRED_ACCOUNTING_INDEXES.filter(
-        (name) => !presentIndexes.has(name)
-      );
+      const idxMap = new Map<string, { table: string; unique: boolean; valid: boolean; ready: boolean; def: string }>();
+      for (const r of (idxRes as { rows?: Array<{ table_name?: string; index_name?: string; indisunique?: boolean; indisvalid?: boolean; indisready?: boolean; def?: string }> }).rows ?? []) {
+        idxMap.set(String(r.index_name ?? ''), {
+          table: String(r.table_name ?? ''),
+          unique: r.indisunique === true,
+          valid: r.indisvalid === true,
+          ready: r.indisready === true,
+          def: String(r.def ?? '').toLowerCase(),
+        });
+      }
+      const missingIndexes: string[] = [];
+      const invalidIndexes: string[] = [];
+      for (const spec of REQUIRED_ACCOUNTING_INDEX_SPECS) {
+        const actual = idxMap.get(spec.name);
+        if (!actual || actual.table !== spec.table) {
+          missingIndexes.push(`${spec.table}.${spec.name}`);
+        } else if (
+          !actual.valid ||
+          !actual.ready ||
+          (spec.unique && !actual.unique) ||
+          spec.mustContain.some((tok) => !actual.def.includes(tok.toLowerCase()))
+        ) {
+          invalidIndexes.push(`${spec.table}.${spec.name}`);
+        }
+      }
 
-      // 5. Verify runtime DML privileges (SELECT, INSERT, UPDATE)
+      // 5. Verify runtime DML table privileges AND serial sequence privileges
       const privRes = await db.execute(sql`
         SELECT t.table_name,
                has_table_privilege(current_user, format('%I.%I', current_schema(), t.table_name), 'SELECT,INSERT,UPDATE') AS has_priv
@@ -595,6 +738,28 @@ export class PostgresDurableAccountingStore implements DurableAccountingStore {
       `);
       const missingPrivileges = ((privRes as { rows?: Array<{ table_name?: string; has_priv?: boolean }> }).rows ?? [])
         .filter((r) => r.has_priv !== true)
+        .map((r) => String(r.table_name ?? ''));
+
+      const seqRes = await db.execute(sql`
+        SELECT t.table_name,
+               pg_get_serial_sequence(format('%I.%I', current_schema(), t.table_name), 'id') AS seq_name,
+               CASE
+                 WHEN pg_get_serial_sequence(format('%I.%I', current_schema(), t.table_name), 'id') IS NULL THEN false
+                 ELSE has_sequence_privilege(
+                   current_user,
+                   pg_get_serial_sequence(format('%I.%I', current_schema(), t.table_name), 'id'),
+                   'USAGE,SELECT'
+                 )
+               END AS has_seq_priv
+        FROM (VALUES ${sql.join(
+          REQUIRED_SERIAL_TABLES.map((name) => sql`(${name})`),
+          sql`, `
+        )}) AS t(table_name)
+      `);
+      const missingSequencePrivileges = (
+        (seqRes as { rows?: Array<{ table_name?: string; has_seq_priv?: boolean }> }).rows ?? []
+      )
+        .filter((r) => r.has_seq_priv !== true)
         .map((r) => String(r.table_name ?? ''));
 
       // 6. Verify Stage 2A.7F version marker
@@ -609,16 +774,24 @@ export class PostgresDurableAccountingStore implements DurableAccountingStore {
       const schemaVerified =
         version === STAGE2A7F_SCHEMA_VERSION &&
         missingColumns.length === 0 &&
+        columnMismatches.length === 0 &&
         missingConstraints.length === 0 &&
+        invalidConstraints.length === 0 &&
         missingIndexes.length === 0 &&
-        missingPrivileges.length === 0;
+        invalidIndexes.length === 0 &&
+        missingPrivileges.length === 0 &&
+        missingSequencePrivileges.length === 0;
 
       const issues: string[] = [];
       if (version !== STAGE2A7F_SCHEMA_VERSION) issues.push(`version ${STAGE2A7F_SCHEMA_VERSION} missing`);
       if (missingColumns.length > 0) issues.push(`missing columns: ${missingColumns.length}`);
+      if (columnMismatches.length > 0) issues.push(`column mismatches: ${columnMismatches.length}`);
       if (missingConstraints.length > 0) issues.push(`missing constraints: ${missingConstraints.length}`);
+      if (invalidConstraints.length > 0) issues.push(`invalid constraints: ${invalidConstraints.length}`);
       if (missingIndexes.length > 0) issues.push(`missing indexes: ${missingIndexes.length}`);
-      if (missingPrivileges.length > 0) issues.push(`missing privileges: ${missingPrivileges.length}`);
+      if (invalidIndexes.length > 0) issues.push(`invalid indexes: ${invalidIndexes.length}`);
+      if (missingPrivileges.length > 0) issues.push(`missing table grants: ${missingPrivileges.length}`);
+      if (missingSequencePrivileges.length > 0) issues.push(`missing sequence grants: ${missingSequencePrivileges.length}`);
 
       const result: DurableAccountingReadiness = {
         ready: schemaVerified,
@@ -628,11 +801,15 @@ export class PostgresDurableAccountingStore implements DurableAccountingStore {
         schemaVersion: version,
         missingTables: [],
         missingColumns,
+        columnMismatches,
         missingConstraints,
+        invalidConstraints,
         missingIndexes,
+        invalidIndexes,
         missingPrivileges,
+        missingSequencePrivileges,
         reason: schemaVerified
-          ? 'PostgreSQL durable accounting schema, constraints, indexes, and grants verified.'
+          ? 'PostgreSQL schema, column types, constraint definitions/validity, indexes, table & sequence grants verified.'
           : `Schema verification failed (${issues.join('; ')}). Apply drizzle/0003_stage2a7f_constraints_and_holds.sql.`,
         checkedAtIso: now.toISOString(),
       };
@@ -802,7 +979,64 @@ export class PostgresDurableAccountingStore implements DurableAccountingStore {
           };
         }
 
-        // Check daily shared row and lock
+        // Canonical global lock order (Stage 2A.7H):
+        // 1) Existing customer_allowance_holds row (none exists yet for a new hold)
+        // 2) User period row (admin_dev_allowance_usage OR managed_ai_monthly_usage)
+        // 3) Shared daily row (managed_ai_daily_usage)
+        // 4) Insert new customer_allowance_holds row + update refinement_requests
+        // Matches settlement and stale-hold recovery to eliminate AB-BA deadlocks!
+        let userRowId = 0;
+        if (input.isAdminDev) {
+          await tx
+            .insert(adminDevAllowanceUsage)
+            .values({ userId: input.userId, periodKey: input.periodKey })
+            .onConflictDoNothing({ target: [adminDevAllowanceUsage.userId, adminDevAllowanceUsage.periodKey] });
+          const adminRows = await tx
+            .select()
+            .from(adminDevAllowanceUsage)
+            .where(
+              and(
+                eq(adminDevAllowanceUsage.userId, input.userId),
+                eq(adminDevAllowanceUsage.periodKey, input.periodKey)
+              )
+            )
+            .for('update');
+          const adminRow = adminRows[0];
+          if (!adminRow || adminRow.devRefinementsUsed + adminRow.devRefinementsReserved >= input.monthlyLimit) {
+            return {
+              ok: false as const,
+              reason: 'monthly_quota_reached' as const,
+              detail: `Admin development allowance exhausted (${input.monthlyLimit}/month).`,
+            };
+          }
+          userRowId = adminRow.id;
+        } else {
+          await tx
+            .insert(managedAiMonthlyUsage)
+            .values({ userId: input.userId, periodKey: input.periodKey })
+            .onConflictDoNothing({ target: [managedAiMonthlyUsage.userId, managedAiMonthlyUsage.periodKey] });
+          const monthlyRows = await tx
+            .select()
+            .from(managedAiMonthlyUsage)
+            .where(
+              and(
+                eq(managedAiMonthlyUsage.userId, input.userId),
+                eq(managedAiMonthlyUsage.periodKey, input.periodKey)
+              )
+            )
+            .for('update');
+          const monthly = monthlyRows[0];
+          if (!monthly || monthly.refinementsUsed + monthly.refinementsReserved >= input.monthlyLimit) {
+            return {
+              ok: false as const,
+              reason: 'monthly_quota_reached' as const,
+              detail: `Monthly AI-assisted refinement allowance exhausted (${input.monthlyLimit}/month).`,
+            };
+          }
+          userRowId = monthly.id;
+        }
+
+        // Level 3: Shared daily row locked AFTER user period row
         await tx
           .insert(managedAiDailyUsage)
           .values({
@@ -837,61 +1071,17 @@ export class PostgresDurableAccountingStore implements DurableAccountingStore {
           };
         }
 
-        // Check monthly user row (or admin dev allowance row) and lock
+        // Apply updates in the same canonical order (user period -> daily -> hold insert)
         if (input.isAdminDev) {
-          await tx
-            .insert(adminDevAllowanceUsage)
-            .values({ userId: input.userId, periodKey: input.periodKey })
-            .onConflictDoNothing({ target: [adminDevAllowanceUsage.userId, adminDevAllowanceUsage.periodKey] });
-          const adminRows = await tx
-            .select()
-            .from(adminDevAllowanceUsage)
-            .where(
-              and(
-                eq(adminDevAllowanceUsage.userId, input.userId),
-                eq(adminDevAllowanceUsage.periodKey, input.periodKey)
-              )
-            )
-            .for('update');
-          const adminRow = adminRows[0];
-          if (!adminRow || adminRow.devRefinementsUsed + adminRow.devRefinementsReserved >= input.monthlyLimit) {
-            return {
-              ok: false as const,
-              reason: 'monthly_quota_reached' as const,
-              detail: `Admin development allowance exhausted (${input.monthlyLimit}/month).`,
-            };
-          }
           await tx
             .update(adminDevAllowanceUsage)
             .set({ devRefinementsReserved: sql`${adminDevAllowanceUsage.devRefinementsReserved} + 1`, updatedAt: now })
-            .where(eq(adminDevAllowanceUsage.id, adminRow.id));
+            .where(eq(adminDevAllowanceUsage.id, userRowId));
         } else {
-          await tx
-            .insert(managedAiMonthlyUsage)
-            .values({ userId: input.userId, periodKey: input.periodKey })
-            .onConflictDoNothing({ target: [managedAiMonthlyUsage.userId, managedAiMonthlyUsage.periodKey] });
-          const monthlyRows = await tx
-            .select()
-            .from(managedAiMonthlyUsage)
-            .where(
-              and(
-                eq(managedAiMonthlyUsage.userId, input.userId),
-                eq(managedAiMonthlyUsage.periodKey, input.periodKey)
-              )
-            )
-            .for('update');
-          const monthly = monthlyRows[0];
-          if (!monthly || monthly.refinementsUsed + monthly.refinementsReserved >= input.monthlyLimit) {
-            return {
-              ok: false as const,
-              reason: 'monthly_quota_reached' as const,
-              detail: `Monthly development allowance exhausted (${input.monthlyLimit}/month).`,
-            };
-          }
           await tx
             .update(managedAiMonthlyUsage)
             .set({ refinementsReserved: sql`${managedAiMonthlyUsage.refinementsReserved} + 1`, updatedAt: now })
-            .where(eq(managedAiMonthlyUsage.id, monthly.id));
+            .where(eq(managedAiMonthlyUsage.id, userRowId));
         }
 
         await tx
@@ -936,6 +1126,7 @@ export class PostgresDurableAccountingStore implements DurableAccountingStore {
         };
       });
     } catch {
+      this.invalidateReadiness();
       return {
         ok: false,
         reason: 'accounting_failure',
@@ -951,11 +1142,16 @@ export class PostgresDurableAccountingStore implements DurableAccountingStore {
     const targetStatus = input.action === 'commit' ? 'committed' : 'released';
     try {
       return await db.transaction(async (tx) => {
+        // Canonical global lock order (Stage 2A.7H):
+        // 1) Existing customer_allowance_holds row (FOR UPDATE)
+        // 2) User period row (admin_dev_allowance_usage OR managed_ai_monthly_usage)
+        // 3) Shared daily row (managed_ai_daily_usage)
         const existingRows = await tx
           .select()
           .from(customerAllowanceHolds)
           .where(eq(customerAllowanceHolds.logicalRequestId, input.logicalRequestId))
-          .limit(1);
+          .limit(1)
+          .for('update');
         const existing = existingRows[0];
         if (!existing) {
           return { ok: false, alreadySettled: false, notFound: true, error: 'Allowance hold not found.' };
@@ -1665,7 +1861,17 @@ export class PostgresDurableAccountingStore implements DurableAccountingStore {
           .limit(RECOVERY_BATCH_LIMIT)
           .for('update', { skipLocked: true });
 
-        for (const hold of staleHolds) {
+        // Sort deterministically by (isAdminDev, userId, periodKey, dayKey, id) so multi-row
+        // batch recovery acquires user-period and shared-daily locks in canonical global order.
+        const sortedStaleHolds = [...staleHolds].sort((a, b) => {
+          if (a.isAdminDev !== b.isAdminDev) return a.isAdminDev ? -1 : 1;
+          if (a.userId !== b.userId) return a.userId - b.userId;
+          if (a.periodKey !== b.periodKey) return a.periodKey.localeCompare(b.periodKey);
+          if (a.dayKey !== b.dayKey) return a.dayKey.localeCompare(b.dayKey);
+          return a.id - b.id;
+        });
+
+        for (const hold of sortedStaleHolds) {
           const claimedHold = await tx
             .update(customerAllowanceHolds)
             .set({ status: 'expired_released', settledAt: now, updatedAt: now })

@@ -133,6 +133,14 @@ export interface BiviaCallContext {
   allocationKey?: string;
   /** Optional numeric user ID (null if omitted). */
   userId?: number | null;
+  /** Optional abort signal checked strictly before outbound HTTP dispatch. */
+  signal?: AbortSignal;
+  /** Optional async cancellation recheck strictly before outbound HTTP dispatch. */
+  isCancelled?: () => boolean | Promise<boolean>;
+  /** Optional async consent recheck strictly before outbound HTTP dispatch. */
+  recheckConsent?: () => boolean | Promise<boolean>;
+  /** Optional async eligibility recheck strictly before outbound HTTP dispatch. */
+  recheckEligible?: () => boolean | Promise<boolean>;
   now?: Date;
 }
 
@@ -456,6 +464,67 @@ export class BiviaAdapter {
         });
       }
     };
+
+    // Stage 2A.7H PRE-DISPATCH CANCELLATION, CONSENT & ELIGIBILITY GATE
+    // Immediately after durable reservation commits and strictly BEFORE outbound HTTP send.
+    // Releases reservation as 'released_before_send' (0 billable tokens consumed).
+    const preCancelled =
+      Boolean(params.context.signal?.aborted) ||
+      (params.context.isCancelled ? Boolean(await params.context.isCancelled()) : false);
+    const preConsentOk = params.context.recheckConsent
+      ? Boolean(await params.context.recheckConsent())
+      : Boolean(params.context.explicitBiviaConsent);
+    const preEligible = params.context.recheckEligible
+      ? Boolean(await params.context.recheckEligible())
+      : true;
+
+    if (preCancelled || !preConsentOk || !preEligible) {
+      if (durableReserved) {
+        durableReserved = false;
+        const releaseKind = preCancelled
+          ? 'cancelled_before_send'
+          : !preConsentOk
+            ? 'consent_revoked_before_send'
+            : 'ineligible_before_send';
+        const relRes = await effectiveStore.settleCall({
+          requestId: attemptId,
+          outcome: 'released_before_send',
+          reportedInputTokens: null,
+          reportedOutputTokens: 0,
+          reportedBillableTokens: null,
+          settledUnits: 0,
+          outcomeKind: releaseKind,
+          failureCategory: releaseKind,
+          now,
+        });
+        if (!relRes.ok) {
+          console.error('[BIVIA_PRE_DISPATCH_RELEASE_ERROR]', {
+            attemptId,
+            allocationKey: allocKey,
+            error: relRes.error ?? 'release_failed',
+          });
+        }
+      }
+      return {
+        ok: false,
+        status: 'blocked_guardrail',
+        data: null,
+        model: null,
+        confidence: null,
+        durationMs: Date.now() - startedAt,
+        inputTokensReported: null,
+        billableTokensReported: null,
+        billableTokensEffective: 0,
+        outputTokensGenerated: 0,
+        guardrailReason: !preConsentOk ? 'missing_bivia_consent' : 'durable_accounting_unavailable',
+        failureCategory: 'guardrail_blocked',
+        errorMessage: preCancelled
+          ? 'BIVIA request cancelled before dispatch (reservation released).'
+          : !preConsentOk
+            ? 'BIVIA consent revoked before dispatch (reservation released).'
+            : 'BIVIA request no longer eligible before dispatch (reservation released).',
+      };
+    }
 
     const reservation = this.metrics.reserve(params.estimatedInputTokens, now);
     const controller = new AbortController();

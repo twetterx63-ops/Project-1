@@ -856,6 +856,38 @@ export function HomePage({
           )}
         </div>
       )}
+
+      {/* Concise local-first reassurance when AI-assisted refinements are unavailable or exhausted */}
+      {processingPreference !== 'local_only' &&
+        !providerStatus.canCallExternal &&
+        providerStatus.statusKind !== 'checking' && (
+          <div className="max-w-xl mx-auto text-center text-[12px] text-[#8690A2] space-y-1">
+            <p>
+              {providerStatus.statusKind === 'internal_monthly_exhausted'
+                ? 'AI-assisted refinements are exhausted for this period. Local refinement remains available.'
+                : providerStatus.statusKind === 'global_daily_exhausted'
+                  ? 'AI-assisted refinements have reached today’s limit. Local refinement remains available.'
+                  : 'AI-assisted refinements are currently unavailable. Local refinement remains available.'}
+            </p>
+            <details className="text-[11px] text-[#6E7789]">
+              <summary className="cursor-pointer hover:text-[#A9B1C0] select-none inline-block">
+                Details and reset timing
+              </summary>
+              <div className="mt-1.5 px-3 py-2 rounded-lg border border-[#2B313C] bg-[#171A21] text-left space-y-1 text-[#A9B1C0]">
+                <p>
+                  <span className="text-[#8690A2]">Status:</span> {providerStatus.label}
+                </p>
+                <p>{providerStatus.detail}</p>
+                {providerStatus.nextRefreshAtIso && (
+                  <p>
+                    <span className="text-[#8690A2]">Next check / reset:</span>{' '}
+                    {new Date(providerStatus.nextRefreshAtIso).toUTCString()}
+                  </p>
+                )}
+              </div>
+            </details>
+          </div>
+        )}
     </div>
   );
 

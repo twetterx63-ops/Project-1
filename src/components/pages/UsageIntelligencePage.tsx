@@ -688,7 +688,7 @@ export function UsageIntelligencePage({
           </div>
 
           <div className="rounded-xl border border-[#353B46] bg-[#20242D] p-5 space-y-1.5">
-            <p className="text-[13px] text-[#A9B1C0]">Remaining allowance</p>
+            <p className="text-[13px] text-[#A9B1C0]">AI-assisted refinements</p>
             <p className="text-[24px] font-semibold tabular-nums text-[#E8ECF3]">
               {!isAuthenticated
                 ? 'Unavailable'
@@ -699,9 +699,9 @@ export function UsageIntelligencePage({
             <p className="text-[12px] text-[#8690A2]">
               {hasValidAllowance
                 ? allowanceResetLabel
-                  ? `Resets ${allowanceResetLabel}`
-                  : 'Monthly AI refinement allowance'
-                : 'Local refinements stay available'}
+                  ? `Resets ${allowanceResetLabel} · local stays available`
+                  : 'Monthly allowance · local stays available'
+                : 'Local refinement remains available'}
             </p>
           </div>
         </section>
@@ -718,10 +718,29 @@ export function UsageIntelligencePage({
               ))}
             </ul>
           ) : (
-            <p className="text-[13.5px] text-[#8690A2] leading-relaxed">
-              Not enough verified activity yet to generate personalised insights. No savings or
-              time-saved estimates are fabricated.
-            </p>
+            <div className="space-y-2.5 text-[13px] text-[#8690A2] leading-relaxed">
+              <p>
+                Not enough recorded activity yet to generate insights. No savings or time-saved
+                claims are fabricated, and unrecorded activity is shown as{' '}
+                <strong className="text-[#E8ECF3] font-medium">Unavailable</strong> or{' '}
+                <strong className="text-[#E8ECF3] font-medium">No records</strong>—never as zero.
+              </p>
+              <ul className="list-disc pl-4 space-y-1">
+                <li>
+                  <strong className="text-[#E8ECF3] font-medium">Recorded events:</strong> saved
+                  Prompt History refinements and manual/recorded API ledger entries.
+                </li>
+                <li>
+                  <strong className="text-[#E8ECF3] font-medium">Measured vs estimated:</strong>{' '}
+                  provider-reported token/invoice counts are marked measured/actual; token-length
+                  heuristics are marked estimated.
+                </li>
+                <li>
+                  <strong className="text-[#E8ECF3] font-medium">Privacy &amp; history limits:</strong>{' '}
+                  browser-local refinements and disabled history are never stored or aggregated here.
+                </li>
+              </ul>
+            </div>
           )}
         </div>
 
@@ -729,7 +748,7 @@ export function UsageIntelligencePage({
           <div className="px-5 py-4 border-b border-[#2E3440]">
             <h2 className="text-[18px] font-semibold text-[#E8ECF3]">Model activity</h2>
             <p className="text-[13px] text-[#8690A2] mt-0.5">
-              Real activity from saved refinements and recorded API usage entries.
+              Verified records from saved Prompt History and recorded API usage entries.
             </p>
           </div>
 
@@ -739,7 +758,7 @@ export function UsageIntelligencePage({
                 compact
                 icon={<Info className="h-5 w-5 text-[#5687ED]" aria-hidden="true" />}
                 title="Sign in to view your activity"
-                description="Sample numbers are not shown here."
+                description="Unrecorded and signed-out usage is unavailable—sample numbers and zero placeholders are not shown."
               />
             </div>
           ) : modelActivity.length === 0 ? (
@@ -747,8 +766,8 @@ export function UsageIntelligencePage({
               <EmptyState
                 compact
                 icon={<Info className="h-5 w-5 text-[#8690A2]" aria-hidden="true" />}
-                title="No activity recorded in this period"
-                description="Try improving a prompt or switching the date filter to All."
+                title="No recorded activity in this period"
+                description="Only saved refinements and invoice/API entries appear here. Local-only prompts with history disabled are excluded for privacy. Try switching the date filter to All."
               />
             </div>
           ) : (

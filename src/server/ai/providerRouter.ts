@@ -654,6 +654,113 @@ export async function routeManagedRefinement(
       durableReserved = true;
     }
 
+    // Step 4c: Stage 2A.7H PRE-DISPATCH CANCELLATION, CONSENT & ELIGIBILITY GATE
+    // Runs strictly AFTER the durable reservation commits and IMMEDIATELY BEFORE outbound HTTP dispatch.
+    // Releases provider reservation as 'released_before_send' (never transmitted) + customer allowance.
+    const preCancelled =
+      Boolean(input.signal?.aborted) ||
+      (input.isCancelled ? Boolean(await input.isCancelled()) : false);
+    const preConsentOk = input.recheckConsent
+      ? Boolean(await input.recheckConsent(provider))
+      : Boolean(input.consent[provider]);
+    const preEligible = input.recheckEligible
+      ? Boolean(await input.recheckEligible(provider))
+      : true;
+
+    if (preCancelled || !preConsentOk || !preEligible) {
+      quotaManager.reconcile({
+        reservation: quotaRes.reservation,
+        outcome: 'failed_before_send',
+        now,
+      });
+
+      const releaseReason = preCancelled
+        ? 'Request cancelled before provider dispatch.'
+        : !preConsentOk
+          ? `Consent for ${provider} was revoked before dispatch.`
+          : `Request is no longer eligible for ${provider} dispatch.`;
+      const releaseKind = preCancelled
+        ? 'cancelled'
+        : !preConsentOk
+          ? 'consent_revoked'
+          : 'ineligible_before_send';
+
+      let preHoldStatus: 'none' | 'released' | 'pending_recovery' = 'none';
+      if (userAllowanceReserved && input.releaseUserAllowance) {
+        try {
+          await input.releaseUserAllowance(userAllowanceHandle, { rateLimited: false });
+          preHoldStatus = 'released';
+        } catch (relErr) {
+          preHoldStatus = 'pending_recovery';
+          input.onAccountingError?.({
+            stage: 'allowance_release',
+            provider,
+            attemptId,
+            message: relErr instanceof Error ? relErr.message : 'Pre-dispatch allowance release failed',
+          });
+        }
+        userAllowanceReserved = false;
+      }
+
+      if (durableReserved) {
+        durableReserved = false;
+        const relSettle = await durableStore.settleCall({
+          requestId: attemptId,
+          outcome: 'released_before_send',
+          reportedInputTokens: null,
+          reportedOutputTokens: null,
+          reportedInputSource: 'none',
+          reportedOutputSource: 'none',
+          settledUnits: 0,
+          outcomeKind: releaseKind,
+          failureCategory: releaseKind,
+          allowanceHoldStatus: preHoldStatus,
+          now,
+        });
+        if (!relSettle.ok) {
+          input.onAccountingError?.({
+            stage: 'settle',
+            provider,
+            attemptId,
+            message: relSettle.error ?? 'Pre-dispatch released_before_send settlement failed',
+          });
+        }
+      }
+
+      attempts.push({
+        provider,
+        model,
+        status: 'skipped',
+        errorKind: preCancelled ? 'cancelled' : !preConsentOk ? 'policy_restricted' : 'disabled',
+        reason: releaseReason,
+      });
+
+      if (preCancelled) {
+        return {
+          outcome: 'blocked',
+          statusCode: 499,
+          errorKind: 'cancelled',
+          message: releaseReason,
+          stopped: true,
+          attempts,
+        };
+      }
+      if (!preConsentOk) {
+        return {
+          outcome: 'blocked',
+          statusCode: 403,
+          errorKind: 'policy_restricted',
+          message: releaseReason,
+          stopped: true,
+          attempts,
+        };
+      }
+      lastFailureKind = 'disabled';
+      lastFailureReason = releaseReason;
+      lastFailureStatus = 503;
+      break;
+    }
+
     // Step 5: Execute SINGLE non-retrying call to this provider
     let response: ProviderCallResponse;
     try {

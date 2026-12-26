@@ -2269,6 +2269,124 @@ app.get('/api/admin/api-management', generalLimiter, requireAuth, async (req: Au
   const byokEnabled = process.env.ENABLE_BYOK === 'true';
   const encryptionKeyConfigured = Boolean((process.env.CREDENTIALS_ENCRYPTION_KEY ?? '').trim());
 
+  const evaluateDispatchStatus = (params: {
+    enabled: boolean;
+    credentialsConfigured: boolean;
+    freeConfirmed?: boolean;
+    providerReady: boolean;
+    providerDetail: string;
+    extraBlockReason?: string | null;
+  }) => {
+    if (!durableReadiness.flagEnabled) {
+      return {
+        eligible: false,
+        label: 'Dispatch blocked' as const,
+        decidingReason: 'DURABLE_ACCOUNTING_ENABLED is false (safe default).',
+      };
+    }
+    if (!durableReadiness.dbConnected) {
+      return {
+        eligible: false,
+        label: 'Dispatch blocked' as const,
+        decidingReason: 'PostgreSQL database is unavailable.',
+      };
+    }
+    if (!durableReadiness.ready || !durableReadiness.schemaVerified) {
+      return {
+        eligible: false,
+        label: 'Dispatch blocked' as const,
+        decidingReason: durableReadiness.reason,
+      };
+    }
+    if (!params.enabled) {
+      return {
+        eligible: false,
+        label: 'Dispatch blocked' as const,
+        decidingReason: 'Provider is disabled in server configuration.',
+      };
+    }
+    if (!params.credentialsConfigured) {
+      return {
+        eligible: false,
+        label: 'Dispatch blocked' as const,
+        decidingReason: 'Required server credentials are missing.',
+      };
+    }
+    if (params.freeConfirmed === false) {
+      return {
+        eligible: false,
+        label: 'Dispatch blocked' as const,
+        decidingReason: 'Free-plan / free-allocation confirmation flag is not enabled.',
+      };
+    }
+    if (params.extraBlockReason) {
+      return {
+        eligible: false,
+        label: 'Dispatch blocked' as const,
+        decidingReason: params.extraBlockReason,
+      };
+    }
+    if (!params.providerReady) {
+      return {
+        eligible: false,
+        label: 'Dispatch blocked' as const,
+        decidingReason: params.providerDetail,
+      };
+    }
+    return {
+      eligible: true,
+      label: 'Dispatch eligible' as const,
+      decidingReason: 'Accounting, schema compatibility, credentials, and provider checks passed.',
+    };
+  };
+
+  const biviaAllocExpired =
+    biviaCfg.allocationExpiresAtIso !== null &&
+    Date.parse(biviaCfg.allocationExpiresAtIso) <= now.getTime();
+  const biviaDispatch = evaluateDispatchStatus({
+    enabled: biviaCfg.enabled,
+    credentialsConfigured: biviaCfg.apiKeyConfigured,
+    freeConfirmed: biviaCfg.freeAllocationConfirmed,
+    providerReady: true,
+    providerDetail: biviaSummary.verificationDetail,
+    extraBlockReason:
+      biviaCfg.totalAllocationTokens == null
+        ? 'BIVIA total allocation cap is not configured (fails closed).'
+        : biviaAllocExpired
+          ? 'BIVIA allocation window has expired.'
+          : null,
+  });
+  const isProviderReady = (state: string) =>
+    state === 'Available' || state === 'Configured but unverified';
+  const cfDispatch = evaluateDispatchStatus({
+    enabled: safeProviders.cloudflare.enabled,
+    credentialsConfigured:
+      safeProviders.cloudflare.tokenConfigured && safeProviders.cloudflare.accountIdConfigured,
+    freeConfirmed: safeProviders.cloudflare.freePlanConfirmed,
+    providerReady: isProviderReady(cfHealth.state),
+    providerDetail: cfHealth.detail,
+  });
+  const groqDispatch = evaluateDispatchStatus({
+    enabled: safeProviders.groq.enabled && safeProviders.fallbackEnabled,
+    credentialsConfigured: safeProviders.groq.keyConfigured,
+    providerReady: isProviderReady(groqHealth.state),
+    providerDetail: groqHealth.detail,
+    extraBlockReason: !safeProviders.fallbackEnabled
+      ? 'Fallback routing is disabled (ENABLE_MANAGED_PROVIDER_FALLBACK=false).'
+      : null,
+  });
+
+  const overallEligible = cfDispatch.eligible || groqDispatch.eligible;
+  const overallDispatch = {
+    eligible: overallEligible,
+    label: overallEligible ? ('Dispatch eligible' as const) : ('Dispatch blocked' as const),
+    decidingReason: overallEligible
+      ? cfDispatch.eligible
+        ? 'Primary provider (Cloudflare) is eligible for managed dispatch when consent is granted.'
+        : 'Fallback provider (Groq) is eligible only after confirmed Cloudflare daily quota exhaustion.'
+      : cfDispatch.decidingReason,
+  };
+
   res.json({
     secretsGuide: {
       location: 'AI Studio Secrets (server-only environment variables)',
@@ -2276,6 +2394,7 @@ app.get('/api/admin/api-management', generalLimiter, requireAuth, async (req: Au
         'Add or rotate keys strictly via AI Studio Secrets. Never commit secrets to source code, never prefix them with VITE_, and restart the server after updating a secret.',
       neverExposedToBrowser: true,
     },
+    dispatchStatus: overallDispatch,
     durableAccounting: {
       ...durableReadiness,
       migrationFile: 'drizzle/0003_stage2a7f_constraints_and_holds.sql',
@@ -2283,6 +2402,7 @@ app.get('/api/admin/api-management', generalLimiter, requireAuth, async (req: Au
     sections: {
       bivia: {
         ...biviaSummary,
+        dispatchStatus: biviaDispatch,
         usage: biviaSnapshot,
         durableAccounting: {
           postgresEnabled: durableReadiness.flagEnabled,
@@ -2295,6 +2415,7 @@ app.get('/api/admin/api-management', generalLimiter, requireAuth, async (req: Au
         },
       },
       cloudflare: {
+        dispatchStatus: cfDispatch,
         provider: 'cloudflare',
         vendor: 'Cloudflare Workers AI',
         role: 'Primary managed generation',
@@ -2328,6 +2449,7 @@ app.get('/api/admin/api-management', generalLimiter, requireAuth, async (req: Au
         },
       },
       groq: {
+        dispatchStatus: groqDispatch,
         provider: 'groq',
         vendor: 'Groq',
         role: 'Secondary managed generation (quota-exhaustion fallback only)',
@@ -2995,6 +3117,12 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
           targetProfileId: targetProvider,
           strategyOverride: action,
           signal: requestAbort.signal,
+          isCancelled: () => requestAbort.signal.aborted,
+          recheckConsent: (prov) =>
+            !requestAbort.signal.aborted &&
+            (prov === 'cloudflare' ? cloudflareConsented : groqConsented),
+          recheckEligible: () =>
+            isPostgresDurableAccountingFlagEnabled() && !requestAbort.signal.aborted,
           checkAndReserveUserAllowance: async (prov, mod) => {
             const effectiveAllowance = resolveEffectiveMonthlyRefinementLimit({
               isVerifiedAdmin: isVerifiedAdminUser(req.user),
@@ -3038,8 +3166,8 @@ app.post('/api/prompt-studio/refine', aiLimiter, requireAuth, async (req: AuthRe
                   ok: false as const,
                   reason: 'monthly_quota_reached' as const,
                   message: effectiveAllowance.adminDevApplied
-                    ? `Your administrator development allowance is exhausted (${effectiveAllowance.effectiveLimit}/month). Historical counters are unchanged and further requests stop until ${getNextUtcMonthResetIso()}.`
-                    : `Your monthly development allowance is exhausted (${effectiveAllowance.effectiveLimit}/month per user). Further requests stop until ${getNextUtcMonthResetIso()}.`,
+                    ? `Your administrator development allowance is exhausted (${effectiveAllowance.effectiveLimit}/month). Local refinement remains available. Resets ${getNextUtcMonthResetIso()}.`
+                    : `Your monthly AI-assisted refinements allowance is exhausted (${effectiveAllowance.effectiveLimit}/month). Local refinement remains available. Resets ${getNextUtcMonthResetIso()}.`,
                   resetAt: getNextUtcMonthResetIso(),
                 };
               }

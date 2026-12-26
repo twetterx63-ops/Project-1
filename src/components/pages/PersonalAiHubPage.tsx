@@ -516,7 +516,7 @@ export function PersonalAiHubPage({
             ? 'Groq usage limit reached — further requests are paused until the cooldown expires. Use Manual Prompt Builder instead.'
             : managedAi.status === 'daily_cap_reached'
               ? 'Shared daily free-tier limit reached. Further requests are stopped until the UTC daily reset. Use Manual Prompt Builder instead.'
-              : 'Your monthly development allowance is exhausted. Further requests are stopped until the UTC monthly reset. Use Manual Prompt Builder instead.'
+              : 'Your monthly AI-assisted refinements allowance is exhausted. Further requests are stopped until the UTC monthly reset. Use Manual Prompt Builder instead.'
         );
         return;
       }

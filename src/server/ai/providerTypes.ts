@@ -210,6 +210,12 @@ export interface RouterRefinementInput {
   periodKey?: string;
   /** Marks verified administrator diagnostic requests separately from customer usage. */
   isAdminDiagnostic?: boolean;
+  /** Optional async recheck immediately after durable reservation and before outbound HTTP send. */
+  isCancelled?: () => boolean | Promise<boolean>;
+  /** Optional async consent recheck immediately after durable reservation and before outbound HTTP send. */
+  recheckConsent?: (provider: ExternalManagedProviderId) => boolean | Promise<boolean>;
+  /** Optional async eligibility recheck immediately after durable reservation and before outbound HTTP send. */
+  recheckEligible?: (provider: ExternalManagedProviderId) => boolean | Promise<boolean>;
   /** Callback invoked when durable reservation/settlement encounters an error (never swallowed). */
   onAccountingError?: (detail: {
     stage: 'readiness' | 'reserve' | 'settle' | 'allowance_commit' | 'allowance_release';

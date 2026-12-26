@@ -50,24 +50,37 @@ test(
           body: JSON.stringify(body),
         });
 
+      const assertStatus = async (res: Response, expected: number, label: string): Promise<Record<string, unknown>> => {
+        const body = (await res.clone().json().catch(() => ({}))) as Record<string, unknown>;
+        if (res.status !== expected) {
+          const safeDiag = JSON.stringify({
+            status: res.status,
+            code: typeof body.code === 'string' ? body.code : undefined,
+            error: typeof body.error === 'string' ? body.error.slice(0, 240) : undefined,
+            errorKind: typeof body.errorKind === 'string' ? body.errorKind : undefined,
+          });
+          assert.fail(`${label}: expected HTTP ${expected}, got ${res.status} (${safeDiag})`);
+        }
+        return body;
+      };
+
       try {
         await t.test('rejects unauthenticated, malformed, and expired synthetic tokens', async () => {
           const rNoAuth = await postRefine(null, refineBody());
-          assert.equal(rNoAuth.status, 401);
+          await assertStatus(rNoAuth, 401, 'no auth');
 
           const rBad = await postRefine('not-a-valid-token', refineBody());
-          assert.equal(rBad.status, 401);
+          await assertStatus(rBad, 401, 'malformed token');
 
           const rExpired = await postRefine(expiredToken, refineBody());
-          assert.equal(rExpired.status, 401);
+          await assertStatus(rExpired, 401, 'expired token');
           assert.equal(srv.readMockLog().length, 0, 'Auth failures must produce zero provider calls');
         });
 
         await t.test('valid authenticated request stores history, ownership, and settles allowance', async () => {
           srv.clearMockLog();
           const res = await postRefine(userAToken, refineBody({ idempotencyKey: 'http-valid-001' }));
-          assert.equal(res.status, 200);
-          const data = (await res.json()) as Record<string, unknown>;
+          const data = await assertStatus(res, 200, 'valid authenticated request');
           assert.equal(data.idempotentReplay, false);
           assert.equal(data.refinementProvider, 'cloudflare');
 
@@ -101,10 +114,9 @@ test(
           srv.clearMockLog();
 
           const first = await postRefine(userAToken, refineBody({ idempotencyKey: 'http-replay-001' }));
-          assert.equal(first.status, 200);
+          await assertStatus(first, 200, 'first replay request');
           const second = await postRefine(userAToken, refineBody({ idempotencyKey: 'http-replay-001' }));
-          assert.equal(second.status, 200);
-          const replayData = (await second.json()) as Record<string, unknown>;
+          const replayData = await assertStatus(second, 200, 'second replay request');
           assert.equal(replayData.idempotentReplay, true);
 
           const calls = srv.readMockLog().filter((e) => e.type === 'mock_provider_call');
@@ -117,7 +129,7 @@ test(
             userAToken,
             refineBody({ idempotencyKey: 'http-replay-001', prompt: ALT_PROMPT })
           );
-          assert.equal(res.status, 409);
+          await assertStatus(res, 409, 'fingerprint conflict');
           assert.equal(
             srv.readMockLog().filter((e) => e.type === 'mock_provider_call').length,
             0,
@@ -129,8 +141,7 @@ test(
           srv.clearMockLog();
           // User B reuses User A's idempotencyKey — scoped independently to User B's workspace/user
           const resB = await postRefine(userBToken, refineBody({ idempotencyKey: 'http-replay-001' }));
-          assert.equal(resB.status, 200);
-          const dataB = (await resB.json()) as Record<string, unknown>;
+          const dataB = await assertStatus(resB, 200, 'cross-user isolated request');
           assert.equal(dataB.idempotentReplay, false, 'User B must not replay User A history');
 
           const rows = await client.query(
@@ -168,7 +179,7 @@ test(
           srv.clearMockLog();
 
           const first = await postRefine(userAToken, refineBody({ idempotencyKey: 'http-priv-001' }));
-          assert.equal(first.status, 200);
+          await assertStatus(first, 200, 'privacy-disabled first request');
           const stored = await client.query(
             `SELECT prompt_stored, original_prompt, improved_prompt FROM prompt_studio_history
              WHERE idempotency_key = 'http-priv-001'`
@@ -178,8 +189,7 @@ test(
           assert.equal(stored.rows[0].improved_prompt, '');
 
           const second = await postRefine(userAToken, refineBody({ idempotencyKey: 'http-priv-001' }));
-          assert.equal(second.status, 409);
-          const errBody = (await second.json()) as Record<string, unknown>;
+          const errBody = await assertStatus(second, 409, 'privacy-disabled replay');
           assert.equal(errBody.code, 'completed_result_unavailable');
           assert.equal(
             srv.readMockLog().filter((e) => e.type === 'mock_provider_call').length,

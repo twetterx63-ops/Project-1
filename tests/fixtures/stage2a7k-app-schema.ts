@@ -53,6 +53,63 @@ export async function createFullAppPrerequisiteTables(client: pg.Client): Promis
       "period_start" text NOT NULL,
       "updated_at" timestamp DEFAULT now() NOT NULL
     );
+    CREATE TABLE "projects" (
+      "id" serial PRIMARY KEY NOT NULL,
+      "workspace_id" integer NOT NULL REFERENCES "workspaces"("id") ON DELETE cascade,
+      "name" text NOT NULL,
+      "description" text DEFAULT '' NOT NULL,
+      "owner_label" text DEFAULT 'Owner' NOT NULL,
+      "primary_provider" text DEFAULT 'openai' NOT NULL,
+      "monthly_budget_inr" double precision DEFAULT 5000 NOT NULL,
+      "created_at" timestamp DEFAULT now() NOT NULL
+    );
+    CREATE TABLE "policy_library" (
+      "id" serial PRIMARY KEY NOT NULL,
+      "slug" text NOT NULL UNIQUE,
+      "provider" text NOT NULL,
+      "title" text NOT NULL,
+      "category" text NOT NULL,
+      "official_source_url" text NOT NULL,
+      "factual_summary" text NOT NULL,
+      "last_verified_date" text NOT NULL,
+      "version_or_date" text NOT NULL,
+      "verification_status" text NOT NULL,
+      "applicable_region" text DEFAULT 'Global' NOT NULL,
+      "created_at" timestamp DEFAULT now() NOT NULL
+    );
+    CREATE TABLE "model_pricing" (
+      "id" serial PRIMARY KEY NOT NULL,
+      "slug" text NOT NULL UNIQUE,
+      "provider" text NOT NULL,
+      "model" text NOT NULL,
+      "input_price_per_million_usd" double precision NOT NULL,
+      "output_price_per_million_usd" double precision NOT NULL,
+      "usd_to_inr_rate" double precision DEFAULT 84 NOT NULL,
+      "effective_date" text NOT NULL,
+      "source_url" text NOT NULL,
+      "last_verification_date" text NOT NULL,
+      "verification_note" text DEFAULT 'Illustrative reference — verify on official pricing page' NOT NULL
+    );
+    CREATE TABLE "budgets" (
+      "id" serial PRIMARY KEY NOT NULL,
+      "workspace_id" integer NOT NULL UNIQUE REFERENCES "workspaces"("id") ON DELETE cascade,
+      "monthly_cap_inr" double precision DEFAULT 18000 NOT NULL,
+      "threshold_50_enabled" boolean DEFAULT true NOT NULL,
+      "threshold_75_enabled" boolean DEFAULT true NOT NULL,
+      "threshold_90_enabled" boolean DEFAULT true NOT NULL,
+      "updated_at" timestamp DEFAULT now() NOT NULL
+    );
+    CREATE TABLE "governance_rules" (
+      "id" serial PRIMARY KEY NOT NULL,
+      "workspace_id" integer NOT NULL REFERENCES "workspaces"("id") ON DELETE cascade,
+      "project_id" integer REFERENCES "projects"("id") ON DELETE set null,
+      "name" text NOT NULL,
+      "description" text NOT NULL,
+      "action_type" text NOT NULL,
+      "default_decision" text DEFAULT 'Review' NOT NULL,
+      "enabled" boolean DEFAULT true NOT NULL,
+      "created_at" timestamp DEFAULT now() NOT NULL
+    );
     CREATE TABLE "policy_assessments" (
       "id" serial PRIMARY KEY NOT NULL,
       "workspace_id" integer NOT NULL REFERENCES "workspaces"("id") ON DELETE cascade,

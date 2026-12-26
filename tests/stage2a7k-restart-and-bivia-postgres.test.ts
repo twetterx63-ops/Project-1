@@ -88,7 +88,15 @@ test(
             idempotencyKey: 'restart-idem-001',
           }),
         });
-        assert.equal(firstRes.status, 200);
+        if (firstRes.status !== 200) {
+          const errBody = (await firstRes.clone().json().catch(() => ({}))) as Record<string, unknown>;
+          assert.fail(
+            `restart first request: expected HTTP 200, got ${firstRes.status} (${JSON.stringify({
+              code: typeof errBody.code === 'string' ? errBody.code : undefined,
+              error: typeof errBody.error === 'string' ? errBody.error.slice(0, 240) : undefined,
+            })})`
+          );
+        }
         const beforeStopCalls = srv1.readMockLog().filter((e) => e.type === 'mock_provider_call').length;
         assert.equal(beforeStopCalls, 1);
 

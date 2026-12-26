@@ -50,7 +50,20 @@ test(
       {
         name: '3. incorrect column type (reported_reasoning_tokens -> text)',
         mutate: async (c) => {
+          await c.query(`ALTER TABLE provider_call_reservations DROP CONSTRAINT provider_call_res_nonneg_chk`);
           await c.query(`ALTER TABLE provider_call_reservations ALTER COLUMN reported_reasoning_tokens TYPE text`);
+          await c.query(`
+            ALTER TABLE provider_call_reservations ADD CONSTRAINT provider_call_res_nonneg_chk CHECK (
+              "reserved_units" >= 0 AND
+              "reserved_input_tokens" >= 0 AND
+              "settlement_retry_count" >= 0 AND
+              ("settled_units" IS NULL OR "settled_units" >= 0) AND
+              ("reported_input_tokens" IS NULL OR "reported_input_tokens" >= 0) AND
+              ("reported_output_tokens" IS NULL OR "reported_output_tokens" >= 0) AND
+              ("reported_billable_tokens" IS NULL OR "reported_billable_tokens" >= 0) AND
+              ("effective_billable_tokens" IS NULL OR "effective_billable_tokens" >= 0)
+            )
+          `);
         },
         expectHint: 'reported_reasoning_tokens',
       },
@@ -115,7 +128,10 @@ test(
         name: '10. incorrect schema version marker',
         mutate: async (c) => {
           await c.query(`DELETE FROM accounting_schema_versions`);
-          await c.query(`INSERT INTO accounting_schema_versions (version) VALUES ('wrong_legacy_version')`);
+          await c.query(
+            `INSERT INTO accounting_schema_versions (version, description) VALUES ($1, $2)`,
+            ['wrong_legacy_version', 'Synthetic incompatible schema version marker for negative readiness test']
+          );
         },
         expectHint: '20261225_0003_stage2a7f_constraints_and_holds',
       },

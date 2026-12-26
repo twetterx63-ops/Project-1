@@ -1,0 +1,216 @@
+name: Production Acceptance Testing (Zero-Budget)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-acceptance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  acceptance:
+    name: Offline + Disposable PostgreSQL 17 Acceptance
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: project1_disposable_test
+          POSTGRES_USER: project1_test
+          POSTGRES_PASSWORD: disposable_ci_test_only
+        ports:
+          - 127.0.0.1:5433:5432
+        options: >-
+          --health-cmd="pg_isready -U project1_test -d project1_disposable_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      # Safe production defaults preserved globally across the workflow.
+      DURABLE_ACCOUNTING_ENABLED: 'false'
+      BIVIA_ENABLED: 'false'
+      ALLOW_INTERNAL_CAP_FALLBACK: 'false'
+      MANAGED_AI_FREE_ONLY: 'true'
+      # Strictly disposable test database only — never DATABASE_URL / Cloud SQL.
+      TEST_DATABASE_URL: postgresql://project1_test:disposable_ci_test_only@127.0.0.1:5433/project1_disposable_test
+      # Explicitly prevent any production credential inheritance.
+      DATABASE_URL: ''
+      SQL_HOST: ''
+      SQL_USER: ''
+      SQL_PASSWORD: ''
+      SQL_DB_NAME: ''
+      CLOUDFLARE_API_TOKEN: ''
+      CLOUDFLARE_ACCOUNT_ID: ''
+      GROQ_API_KEY: ''
+      A8_API_KEY: ''
+      BIVIA_TOKENS: ''
+      GEMINI_API_KEY: ''
+      OPENAI_API_KEY: ''
+      ANTHROPIC_API_KEY: ''
+      BYOK_ENCRYPTION_KEY: ''
+      GOOGLE_APPLICATION_CREDENTIALS: ''
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@1d0ff469b7ec7b3cb9d8673fde0c81c44821de2a # v4.0.2
+        with:
+          node-version: '22'
+
+      - name: Setup Bun 1.4.5
+        uses: oven-sh/setup-bun@0c5077e584d9a5b3a4a98402f0d95d10d1c81ef4 # v2.2.0
+        with:
+          bun-version: '1.4.5'
+
+      - name: Initialize job summary
+        run: |
+          {
+            echo "## Project 1 — Production Acceptance Results (Stage 2A.7L)"
+            echo ""
+            echo "- **Tested commit SHA:** \`${GITHUB_SHA}\`"
+            echo "- **Runner:** \`ubuntu-latest\` (disposable PostgreSQL 17 service container at \`127.0.0.1:5433\`)"
+            echo "- **Safe defaults:** \`DURABLE_ACCOUNTING_ENABLED=false\`, \`BIVIA_ENABLED=false\`, \`ALLOW_INTERNAL_CAP_FALLBACK=false\`, \`MANAGED_AI_FREE_ONLY=true\`"
+            echo ""
+            echo "| Check | Status | Details |"
+            echo "| --- | --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install dependencies (frozen Bun lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Production build (Vite)
+        id: build
+        run: |
+          set +e
+          npm run build
+          rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "| Production build (\`npm run build\`) | PASS | \`dist/\` generated |" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "| Production build (\`npm run build\`) | FAIL | exit code $rc |" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$rc"
+
+      - name: TypeScript type check
+        id: typecheck
+        run: |
+          set +e
+          npm run lint
+          rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "| TypeScript (\`tsc --noEmit\`) | PASS | 0 errors |" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "| TypeScript (\`tsc --noEmit\`) | FAIL | exit code $rc |" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$rc"
+
+      - name: Verify disposable PostgreSQL 17 connectivity (fail closed if unavailable)
+        run: |
+          node --input-type=module -e "
+            import pg from 'pg';
+            const url = process.env.TEST_DATABASE_URL || '';
+            if (!url) throw new Error('TEST_DATABASE_URL is empty');
+            const parsed = new URL(url);
+            if (parsed.hostname !== '127.0.0.1' || parsed.port !== '5433' || parsed.pathname !== '/project1_disposable_test' || parsed.username !== 'project1_test') {
+              throw new Error('TEST_DATABASE_URL failed strict disposable target check');
+            }
+            const client = new pg.Client({ connectionString: url });
+            await client.connect();
+            const r = await client.query('SELECT current_database() AS db, current_user AS usr, version() AS ver');
+            console.log('Connected disposable PG:', r.rows[0].db, r.rows[0].usr, r.rows[0].ver.split(' ')[0], r.rows[0].ver.split(' ')[1]);
+            await client.end();
+          "
+
+      - name: Run offline unit, regression, and Stage 2A.7K UX/efficiency tests
+        run: |
+          set +e
+          log_file="$(mktemp)"
+          npx tsx --test \
+            tests/auth-diagnostics.test.ts \
+            tests/policyguard.test.ts \
+            tests/stage1b-readiness-and-policy.test.ts \
+            tests/stage1c-acceptance-fixes.test.ts \
+            tests/stage1c-functional-corrections.test.ts \
+            tests/stage2a1-intelligence-knowledge.test.ts \
+            tests/stage2a2-knowledge-integration.test.ts \
+            tests/stage2a3-multilingual-context.test.ts \
+            tests/stage2a4-hardening.test.ts \
+            tests/stage2a5-multi-provider-router.test.ts \
+            tests/stage2a51-reliability-recovery.test.ts \
+            tests/stage2a52-transparency-output-constraints.test.ts \
+            tests/stage2a6-adaptive-intelligence-optimization.test.ts \
+            tests/stage2a61-admin-routing-fallback.test.ts \
+            tests/stage2a63-customer-admin-separation.test.ts \
+            tests/stage2a64-bivia-decision-intelligence.test.ts \
+            tests/stage2a7b-accounting-and-efficiency.test.ts \
+            tests/stage2a7c-durable-quota-efficiency.test.ts \
+            tests/stage2a7d-production-accounting.test.ts \
+            tests/stage2a7f-acceptance-corrections.test.ts \
+            tests/stage2a7h-accounting-and-ux.test.ts \
+            tests/stage2a7k-ux-and-efficiency.test.ts 2>&1 | tee "$log_file"
+          rc=${PIPESTATUS[0]}
+          pass=$(grep -E '^# pass ' "$log_file" | tail -n 1 | awk '{print $3}')
+          fail=$(grep -E '^# fail ' "$log_file" | tail -n 1 | awk '{print $3}')
+          skip=$(grep -E '^# skipped ' "$log_file" | tail -n 1 | awk '{print $3}')
+          if [ "$rc" -eq 0 ] && [ "${fail:-1}" = "0" ] && [ "${skip:-1}" = "0" ]; then
+            echo "| Offline unit & UX suites (22 files) | PASS | pass=${pass:-0}, fail=${fail:-0}, skipped=${skip:-0} |" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "| Offline unit & UX suites (22 files) | FAIL | exit=$rc, pass=${pass:-0}, fail=${fail:-?}, skipped=${skip:-?} |" >> "$GITHUB_STEP_SUMMARY"
+            rm -f "$log_file"
+            exit 1
+          fi
+          rm -f "$log_file"
+
+      - name: Run all 5 disposable PostgreSQL acceptance suites (skipped tests fail)
+        run: |
+          overall_rc=0
+          suites=(
+            "tests/stage2a7f-postgres-integration.test.ts"
+            "tests/stage2a7j-production-postgres.test.ts"
+            "tests/stage2a7k-authenticated-http-postgres.test.ts"
+            "tests/stage2a7k-restart-and-bivia-postgres.test.ts"
+            "tests/stage2a7k-negative-readiness-postgres.test.ts"
+          )
+          for suite in "${suites[@]}"; do
+            echo "=== Running $suite ==="
+            log_file="$(mktemp)"
+            npx tsx --test "$suite" 2>&1 | tee "$log_file"
+            rc=${PIPESTATUS[0]}
+            pass=$(grep -E '^# pass ' "$log_file" | tail -n 1 | awk '{print $3}')
+            fail=$(grep -E '^# fail ' "$log_file" | tail -n 1 | awk '{print $3}')
+            skip=$(grep -E '^# skipped ' "$log_file" | tail -n 1 | awk '{print $3}')
+            rm -f "$log_file"
+            if [ "$rc" -eq 0 ] && [ "${fail:-1}" = "0" ] && [ "${skip:-1}" = "0" ] && [ "${pass:-0}" -gt 0 ]; then
+              echo "| \`$suite\` | PASS | pass=${pass}, fail=0, skipped=0 |" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "| \`$suite\` | FAIL | exit=$rc, pass=${pass:-0}, fail=${fail:-?}, skipped=${skip:-?} |" >> "$GITHUB_STEP_SUMMARY"
+              overall_rc=1
+            fi
+          done
+          exit "$overall_rc"
+
+      - name: Append excluded legacy suites and remaining blockers to summary
+        if: always()
+        run: |
+          {
+            echo ""
+            echo "### Excluded Legacy Suites (Require Live Cloud SQL / Running Port 3000)"
+            echo "- \`tests/personal-ai-hub.test.ts\` — imports \`src/db/index.ts\` (Cloud SQL)"
+            echo "- \`tests/stage1-hardening.test.ts\` — imports \`src/db/index.ts\` (Cloud SQL)"
+            echo "- \`tests/stage2-acceptance.test.ts\` — imports \`src/db/index.ts\` and calls \`http://127.0.0.1:3000\`"
+            echo "- \`tests/stage2-policy-intelligence.test.ts\` — imports \`src/db/index.ts\`, calls \`http://127.0.0.1:3000\`, and leaves \`global._postgresPool\` open (reported separately)"
+            echo "- \`tests/zero-budget-managed-ai.test.ts\` — imports \`src/db/index.ts\` (Cloud SQL)"
+            echo ""
+            echo "### Production Blocker Reminder"
+            echo "- Production migration must remain gated until all 5 PostgreSQL suites above report **PASS** with \`skipped=0\` and \`fail=0\`."
+          } >> "$GITHUB_STEP_SUMMARY"

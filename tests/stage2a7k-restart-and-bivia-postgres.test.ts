@@ -54,7 +54,7 @@ test(
       const periodKey = now.toISOString().slice(0, 7);
       const nextDay = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
       const nextDayKey = nextDay.toISOString().slice(0, 10);
-      const futureResetIso = new Date(Date.now() + 3600_000).toISOString();
+      const exhaustionReason = 'cloudflare_free_daily_quota_3036';
 
       let srv1: Awaited<ReturnType<typeof startIsolatedServer>> | null = null;
       let srv2: Awaited<ReturnType<typeof startIsolatedServer>> | null = null;
@@ -106,40 +106,26 @@ test(
         const wRes = await client.query(`SELECT id FROM workspaces WHERE owner_user_id = $1`, [userId]);
         const workspaceId = Number(wRes.rows[0].id);
 
-        await client.query(
-          `UPDATE provider_quota_locks
-           SET upstream_daily_exhausted = true, upstream_reset_at = $2
-           WHERE day_key = $1 AND provider = 'cloudflare'`,
-          [dayKey, futureResetIso]
-        );
-        await client.query(
-          `INSERT INTO refinement_requests (logical_request_id, workspace_id, user_id, idempotency_key, request_fingerprint, day_key, period_key, status, expires_at)
-           VALUES ('stale_restart_req', $1, $2, 'stale-restart-idem', $3, $4, $5, 'in_progress', now() - interval '60 seconds')`,
-          [workspaceId, userId, 'd'.repeat(64), dayKey, periodKey]
-        );
-        await client.query(
-          `INSERT INTO customer_allowance_holds (logical_request_id, workspace_id, user_id, period_key, day_key, is_admin_dev, monthly_limit, daily_limit, status, expires_at)
-           VALUES ('stale_restart_req', $1, $2, $3, $4, false, 20, 20, 'held', now() - interval '60 seconds')`,
-          [workspaceId, userId, periodKey, dayKey]
-        );
-        await client.query(
-          `UPDATE managed_ai_monthly_usage SET refinements_reserved = refinements_reserved + 1 WHERE user_id = $1 AND period_key = $2`,
-          [userId, periodKey]
-        );
-        await client.query(
-          `UPDATE managed_ai_daily_usage SET requests_reserved = requests_reserved + 1 WHERE day_key = $1`,
-          [dayKey]
-        );
-        await client.query(
-          `INSERT INTO provider_call_reservations (request_id, logical_request_id, provider, model, day_key, status, reserved_units, allocation_key, expires_at)
-           VALUES ('stale_restart_req:cloudflare', 'stale_restart_req', 'cloudflare', '@cf/google/gemma-4-26b-a4b-it', $1, 'reserved', 25, '', now() - interval '60 seconds')`,
-          [dayKey]
-        );
-        await client.query(
-          `UPDATE provider_quota_locks SET reserved_requests = reserved_requests + 1, reserved_units = reserved_units + 25
-           WHERE day_key = $1 AND provider = 'cloudflare'`,
-          [dayKey]
-        );
+        const { execFileSync } = await import('node:child_process');
+        const { stripProductionProviderSecrets } = await import('./outboundNetworkGuard.ts');
+        const workerPath = path.resolve('tests/fixtures/stage2a7k-readiness-worker.ts');
+        const seedEnv: NodeJS.ProcessEnv = { ...process.env };
+        stripProductionProviderSecrets(seedEnv);
+        Object.assign(seedEnv, {
+          TEST_DATABASE_URL: TEST_DB_URL,
+          STAGE2A7K_WORKER_SCHEMA: schema,
+          STAGE2A7K_DAY_KEY: dayKey,
+          STAGE2A7K_PERIOD_KEY: periodKey,
+          STAGE2A7K_USER_ID: String(userId),
+          STAGE2A7K_WORKSPACE_ID: String(workspaceId),
+          STAGE2A7K_EXHAUSTION_REASON: exhaustionReason,
+          DURABLE_ACCOUNTING_ENABLED: 'true',
+        });
+        execFileSync(process.execPath, ['--import', 'tsx', workerPath, 'restart-seed'], {
+          cwd: process.cwd(),
+          env: seedEnv,
+          stdio: 'pipe',
+        });
 
         // Stop process #1 cleanly
         await srv1.stop();
@@ -180,39 +166,43 @@ test(
           assert.equal(callsAfter, 1, 'Restarted server must NOT re-dispatch previously completed request');
         });
 
-        await t.test('provider counters, quota exhaustion expiration, and allowance survive restart', async () => {
+        await t.test('provider counters, quota exhaustion reason, and allowance survive restart', async () => {
           const lock = await client.query(
-            `SELECT attempted_requests, upstream_daily_exhausted, upstream_reset_at
+            `SELECT attempted_requests, reserved_requests, upstream_daily_exhausted, upstream_exhausted_reason
              FROM provider_quota_locks WHERE day_key = $1 AND provider = 'cloudflare'`,
             [dayKey]
           );
-          assert.equal(Number(lock.rows[0].attempted_requests), 1);
+          assert.equal(lock.rowCount, 1);
+          // 1 completed (restart-idem-001) + 1 settled_failed probe (exhaustion_probe_req)
+          assert.equal(Number(lock.rows[0].attempted_requests), 2);
+          // 1 stale in-flight reservation (stale_restart_req:cloudflare)
+          assert.equal(Number(lock.rows[0].reserved_requests), 1);
           assert.equal(lock.rows[0].upstream_daily_exhausted, true);
-          assert.ok(lock.rows[0].upstream_reset_at, 'Confirmed quota exhaustion expiration must survive restart');
+          assert.equal(lock.rows[0].upstream_exhausted_reason, exhaustionReason);
 
           const monthly = await client.query(
-            `SELECT refinements_used FROM managed_ai_monthly_usage WHERE user_id = $1 AND period_key = $2`,
+            `SELECT refinements_used, refinements_reserved
+             FROM managed_ai_monthly_usage WHERE user_id = $1 AND period_key = $2`,
             [userId, periodKey]
           );
           assert.equal(Number(monthly.rows[0].refinements_used), 1);
+          assert.equal(Number(monthly.rows[0].refinements_reserved), 1);
         });
 
-        await t.test('startup/reclaim recovers stale reservation and UTC rollover allows next-day reservation', async () => {
-          const { execFileSync } = await import('node:child_process');
-          const { stripProductionProviderSecrets } = await import('./outboundNetworkGuard.ts');
-          const workerPath = path.resolve('tests/fixtures/stage2a7k-readiness-worker.ts');
-          const env: NodeJS.ProcessEnv = { ...process.env };
-          stripProductionProviderSecrets(env);
-          Object.assign(env, {
+        await t.test('startup/reclaim recovers stale reservation conservatively and UTC rollover allows next-day reservation', async () => {
+          const reclaimEnv: NodeJS.ProcessEnv = { ...process.env };
+          stripProductionProviderSecrets(reclaimEnv);
+          Object.assign(reclaimEnv, {
             TEST_DATABASE_URL: TEST_DB_URL,
             STAGE2A7K_WORKER_SCHEMA: schema,
+            STAGE2A7K_DAY_KEY: dayKey,
             STAGE2A7K_NEXT_DAY_KEY: nextDayKey,
             STAGE2A7K_NEXT_DAY_ISO: nextDay.toISOString(),
             DURABLE_ACCOUNTING_ENABLED: 'true',
           });
           execFileSync(process.execPath, ['--import', 'tsx', workerPath, 'restart-reclaim'], {
             cwd: process.cwd(),
-            env,
+            env: reclaimEnv,
             stdio: 'pipe',
           });
 
@@ -225,6 +215,50 @@ test(
             `SELECT status FROM customer_allowance_holds WHERE logical_request_id = 'stale_restart_req'`
           );
           assert.equal(staleHold.rows[0].status, 'expired_released');
+
+          const staleReq = await client.query(
+            `SELECT status, allowance_hold_status FROM refinement_requests WHERE logical_request_id = 'stale_restart_req'`
+          );
+          assert.equal(staleReq.rows[0].status, 'expired_reclaimed');
+          assert.equal(staleReq.rows[0].allowance_hold_status, 'released');
+
+          // Conservative recovery increments attempted_requests (2 -> 3) and releases reserved_requests (1 -> 0),
+          // while preserving upstream_daily_exhausted on the original UTC day_key.
+          const sameDayLock = await client.query(
+            `SELECT attempted_requests, reserved_requests, upstream_daily_exhausted, upstream_exhausted_reason
+             FROM provider_quota_locks WHERE day_key = $1 AND provider = 'cloudflare'`,
+            [dayKey]
+          );
+          assert.equal(Number(sameDayLock.rows[0].attempted_requests), 3);
+          assert.equal(Number(sameDayLock.rows[0].reserved_requests), 0);
+          assert.equal(sameDayLock.rows[0].upstream_daily_exhausted, true);
+          assert.equal(sameDayLock.rows[0].upstream_exhausted_reason, exhaustionReason);
+
+          const monthlyAfter = await client.query(
+            `SELECT refinements_used, refinements_reserved
+             FROM managed_ai_monthly_usage WHERE user_id = $1 AND period_key = $2`,
+            [userId, periodKey]
+          );
+          assert.equal(Number(monthlyAfter.rows[0].refinements_used), 1);
+          assert.equal(Number(monthlyAfter.rows[0].refinements_reserved), 0);
+
+          const dailyAfter = await client.query(
+            `SELECT requests_reserved FROM managed_ai_daily_usage WHERE day_key = $1`,
+            [dayKey]
+          );
+          assert.equal(Number(dailyAfter.rows[0].requests_reserved), 0);
+
+          // Next UTC quota window must NOT inherit stale exhaustion
+          const nextDayLock = await client.query(
+            `SELECT attempted_requests, reserved_requests, upstream_daily_exhausted, upstream_exhausted_reason
+             FROM provider_quota_locks WHERE day_key = $1 AND provider = 'cloudflare'`,
+            [nextDayKey]
+          );
+          assert.equal(nextDayLock.rowCount, 1);
+          assert.equal(Number(nextDayLock.rows[0].attempted_requests), 0);
+          assert.equal(Number(nextDayLock.rows[0].reserved_requests), 1);
+          assert.equal(nextDayLock.rows[0].upstream_daily_exhausted, false);
+          assert.equal(nextDayLock.rows[0].upstream_exhausted_reason, '');
         });
 
         const blocked = srv2.readMockLog().filter((e) => e.type === 'blocked_outbound_attempt');

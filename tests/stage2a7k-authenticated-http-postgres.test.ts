@@ -38,6 +38,9 @@ test(
       const srv = await startIsolatedServer({ testDbUrl: TEST_DB_URL, schema });
       const userAToken = srv.mintToken('uid_stage2a7k_a', 'user-a@example.invalid');
       const userBToken = srv.mintToken('uid_stage2a7k_b', 'user-b@example.invalid');
+      const concUserToken = srv.mintToken('uid_stage2a7k_conc', 'user-conc@example.invalid');
+      const privUserToken = srv.mintToken('uid_stage2a7k_priv', 'user-priv@example.invalid');
+      const abortUserToken = srv.mintToken('uid_stage2a7k_abort', 'user-abort@example.invalid');
       const expiredToken = srv.mintToken('uid_stage2a7k_a', 'user-a@example.invalid', -60);
 
       const postRefine = (token: string | null, body: Record<string, unknown>) =>
@@ -157,8 +160,8 @@ test(
           srv.clearMockLog();
 
           const [r1, r2] = await Promise.all([
-            postRefine(userAToken, refineBody({ idempotencyKey: 'http-conc-001' })),
-            postRefine(userAToken, refineBody({ idempotencyKey: 'http-conc-001' })),
+            postRefine(concUserToken, refineBody({ idempotencyKey: 'http-conc-001' })),
+            postRefine(concUserToken, refineBody({ idempotencyKey: 'http-conc-001' })),
           ]);
           const statuses = [r1.status, r2.status].sort();
           assert.ok(statuses.includes(200), `Expected at least one 200, got ${statuses}`);
@@ -171,24 +174,60 @@ test(
             1,
             'Concurrent duplicates must dispatch provider exactly once'
           );
+
+          const concHold = await client.query(
+            `SELECT h.status, m.refinements_used, m.refinements_reserved
+             FROM customer_allowance_holds h
+             JOIN managed_ai_monthly_usage m USING (user_id, period_key)
+             JOIN refinement_requests r ON r.logical_request_id = h.logical_request_id
+             JOIN users u ON u.id = h.user_id
+             WHERE u.uid = 'uid_stage2a7k_conc' AND r.idempotency_key = 'http-conc-001'`
+          );
+          assert.equal(concHold.rowCount, 1);
+          assert.equal(concHold.rows[0].status, 'committed');
+          assert.equal(Number(concHold.rows[0].refinements_used), 1);
+          assert.equal(Number(concHold.rows[0].refinements_reserved), 0);
           srv.setMockConfig({ cloudflareMode: 'ok', delayMs: 0 });
         });
 
         await t.test('privacy-disabled storage stores empty prompt text and returns completed_result_unavailable on replay', async () => {
-          await client.query(`UPDATE users SET store_prompt_content = false WHERE uid = 'uid_stage2a7k_a'`);
+          // Bootstrap dedicated synthetic user/workspace before updating privacy preference
+          const meRes = await fetch(`${srv.baseUrl}/api/me`, {
+            headers: { authorization: `Bearer ${privUserToken}` },
+          });
+          await assertStatus(meRes, 200, 'bootstrap privacy-test user');
+          const upd = await client.query(
+            `UPDATE users SET store_prompt_content = false WHERE uid = 'uid_stage2a7k_priv'`
+          );
+          assert.equal(upd.rowCount, 1, 'Privacy-test user row must exist before updating store_prompt_content');
           srv.clearMockLog();
 
-          const first = await postRefine(userAToken, refineBody({ idempotencyKey: 'http-priv-001' }));
+          const first = await postRefine(privUserToken, refineBody({ idempotencyKey: 'http-priv-001' }));
           await assertStatus(first, 200, 'privacy-disabled first request');
           const stored = await client.query(
-            `SELECT prompt_stored, original_prompt, improved_prompt FROM prompt_studio_history
-             WHERE idempotency_key = 'http-priv-001'`
+            `SELECT h.prompt_stored, h.original_prompt, h.improved_prompt
+             FROM prompt_studio_history h JOIN users u ON u.id = h.user_id
+             WHERE u.uid = 'uid_stage2a7k_priv' AND h.idempotency_key = 'http-priv-001'`
           );
+          assert.equal(stored.rowCount, 1);
           assert.equal(stored.rows[0].prompt_stored, false);
           assert.equal(stored.rows[0].original_prompt, '');
           assert.equal(stored.rows[0].improved_prompt, '');
 
-          const second = await postRefine(userAToken, refineBody({ idempotencyKey: 'http-priv-001' }));
+          const privHold = await client.query(
+            `SELECT h.status, m.refinements_used, m.refinements_reserved
+             FROM customer_allowance_holds h
+             JOIN managed_ai_monthly_usage m USING (user_id, period_key)
+             JOIN refinement_requests r ON r.logical_request_id = h.logical_request_id
+             JOIN users u ON u.id = h.user_id
+             WHERE u.uid = 'uid_stage2a7k_priv' AND r.idempotency_key = 'http-priv-001'`
+          );
+          assert.equal(privHold.rowCount, 1);
+          assert.equal(privHold.rows[0].status, 'committed');
+          assert.equal(Number(privHold.rows[0].refinements_used), 1);
+          assert.equal(Number(privHold.rows[0].refinements_reserved), 0);
+
+          const second = await postRefine(privUserToken, refineBody({ idempotencyKey: 'http-priv-001' }));
           const errBody = await assertStatus(second, 409, 'privacy-disabled replay');
           assert.equal(errBody.code, 'completed_result_unavailable');
           assert.equal(
@@ -199,11 +238,21 @@ test(
         });
 
         await t.test('response delivery failure after provider dispatch does not allow duplicate redispatch', async () => {
-          srv.setMockConfig({ cloudflareMode: 'ok', delayMs: 300 });
+          srv.setMockConfig({ cloudflareMode: 'ok', delayMs: 400 });
           srv.clearMockLog();
 
-          // Abort client socket mid-flight after server starts handling request
+          // Abort client socket strictly AFTER the mocked provider receives the dispatch
+          let reachedProvider = false;
           await new Promise<void>((resolve) => {
+            let finished = false;
+            const done = () => {
+              if (!finished) {
+                finished = true;
+                clearInterval(pollTimer);
+                clearTimeout(safetyTimer);
+                resolve();
+              }
+            };
             const payload = JSON.stringify(refineBody({ idempotencyKey: 'http-abort-001' }));
             const req = http.request(
               `${srv.baseUrl}/api/prompt-studio/refine`,
@@ -212,31 +261,90 @@ test(
                 headers: {
                   'content-type': 'application/json',
                   'content-length': Buffer.byteLength(payload),
-                  authorization: `Bearer ${userAToken}`,
+                  authorization: `Bearer ${abortUserToken}`,
                 },
               },
               (res) => {
                 res.resume();
-                res.on('end', () => resolve());
+                res.on('end', done);
               }
             );
-            req.on('error', () => resolve());
+            req.on('error', done);
             req.write(payload);
             req.end();
-            setTimeout(() => req.destroy(), 100);
+
+            const pollTimer = setInterval(() => {
+              if (srv.readMockLog().some((e) => e.type === 'mock_provider_call')) {
+                reachedProvider = true;
+                clearInterval(pollTimer);
+                req.destroy();
+              }
+            }, 15);
+            const safetyTimer = setTimeout(() => {
+              req.destroy();
+              done();
+            }, 5000);
           });
 
-          // Give server a moment to settle/cancel cleanly
-          await new Promise((r) => setTimeout(r, 500));
+          assert.equal(
+            reachedProvider,
+            true,
+            'Interruption test must reach the mocked provider before aborting the client socket'
+          );
+
+          // Wait deterministically for the server to settle the aborted request's hold/ledger state
+          const settleDeadline = Date.now() + 3000;
+          let holdStatus: string | null = null;
+          let reqStatus: string | null = null;
+          while (Date.now() < settleDeadline) {
+            const state = await client.query(
+              `SELECT r.status AS req_status, h.status AS hold_status
+               FROM refinement_requests r
+               LEFT JOIN customer_allowance_holds h ON h.logical_request_id = r.logical_request_id
+               JOIN users u ON u.id = r.user_id
+               WHERE u.uid = 'uid_stage2a7k_abort' AND r.idempotency_key = 'http-abort-001'`
+            );
+            if (state.rowCount && state.rows[0]) {
+              reqStatus = String(state.rows[0].req_status);
+              holdStatus = state.rows[0].hold_status ? String(state.rows[0].hold_status) : null;
+              if (
+                reqStatus !== 'claimed' &&
+                reqStatus !== 'in_progress' &&
+                holdStatus !== 'held'
+              ) {
+                break;
+              }
+            }
+            await new Promise((r) => setTimeout(r, 30));
+          }
           srv.setMockConfig({ cloudflareMode: 'ok', delayMs: 0 });
 
-          const retryRes = await postRefine(userAToken, refineBody({ idempotencyKey: 'http-abort-001' }));
+          const retryRes = await postRefine(abortUserToken, refineBody({ idempotencyKey: 'http-abort-001' }));
           assert.ok(
             [200, 409].includes(retryRes.status),
             `Expected deterministic completed/conflict response, got ${retryRes.status}`
           );
           const totalCalls = srv.readMockLog().filter((e) => e.type === 'mock_provider_call').length;
-          assert.ok(totalCalls <= 1, `Expected at most 1 provider dispatch across aborted + retry, got ${totalCalls}`);
+          assert.equal(
+            totalCalls,
+            1,
+            `Expected exactly 1 provider dispatch across aborted + retry, got ${totalCalls}`
+          );
+
+          const abortHold = await client.query(
+            `SELECT h.status, m.refinements_used, m.refinements_reserved
+             FROM customer_allowance_holds h
+             JOIN managed_ai_monthly_usage m USING (user_id, period_key)
+             JOIN refinement_requests r ON r.logical_request_id = h.logical_request_id
+             JOIN users u ON u.id = h.user_id
+             WHERE u.uid = 'uid_stage2a7k_abort' AND r.idempotency_key = 'http-abort-001'`
+          );
+          assert.equal(abortHold.rowCount, 1);
+          assert.ok(
+            abortHold.rows[0].status === 'committed' || abortHold.rows[0].status === 'released',
+            `Expected settled allowance hold after abort + retry, got ${abortHold.rows[0].status} (req=${reqStatus}, preRetryHold=${holdStatus})`
+          );
+          assert.equal(Number(abortHold.rows[0].refinements_reserved), 0);
         });
 
         // Confirm zero real outbound live attempts escaped the fail-closed guard

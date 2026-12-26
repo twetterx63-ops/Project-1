@@ -55,11 +55,12 @@ test(
       const nextDay = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
       const nextDayKey = nextDay.toISOString().slice(0, 10);
       const exhaustionReason = 'cloudflare_free_daily_quota_3036';
+      const staleReservedUnits = 25;
 
       let srv1: Awaited<ReturnType<typeof startIsolatedServer>> | null = null;
       let srv2: Awaited<ReturnType<typeof startIsolatedServer>> | null = null;
       try {
-        // Boot isolated server process #1
+        // 1. Boot isolated server process #1 and complete original authenticated request
         srv1 = await startIsolatedServer({
           testDbUrl: TEST_DB_URL,
           schema,
@@ -68,7 +69,6 @@ test(
         });
         const token = srv1.mintToken('uid_restart_user', 'restart@example.invalid');
 
-        // Complete request #1 with stored history so replay is verifiable after restart
         const firstRes = await fetch(`${srv1.baseUrl}/api/prompt-studio/refine`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
@@ -100,12 +100,16 @@ test(
         const beforeStopCalls = srv1.readMockLog().filter((e) => e.type === 'mock_provider_call').length;
         assert.equal(beforeStopCalls, 1);
 
-        // Record confirmed upstream Cloudflare quota exhaustion & seed a stale reservation + hold
         const uRes = await client.query(`SELECT id FROM users WHERE uid = 'uid_restart_user'`);
         const userId = Number(uRes.rows[0].id);
         const wRes = await client.query(`SELECT id FROM workspaces WHERE owner_user_id = $1`, [userId]);
         const workspaceId = Number(wRes.rows[0].id);
 
+        // 2. Stop process #1 cleanly BEFORE seeding stale records (no competing recovery loop)
+        await srv1.stop();
+        srv1 = null;
+
+        // 3. Seed expired logical request, hold, provider reservation, and confirmed exhaustion
         const { execFileSync } = await import('node:child_process');
         const { stripProductionProviderSecrets } = await import('./outboundNetworkGuard.ts');
         const workerPath = path.resolve('tests/fixtures/stage2a7k-readiness-worker.ts');
@@ -119,6 +123,7 @@ test(
           STAGE2A7K_USER_ID: String(userId),
           STAGE2A7K_WORKSPACE_ID: String(workspaceId),
           STAGE2A7K_EXHAUSTION_REASON: exhaustionReason,
+          STAGE2A7K_STALE_RESERVED_UNITS: String(staleReservedUnits),
           DURABLE_ACCOUNTING_ENABLED: 'true',
         });
         execFileSync(process.execPath, ['--import', 'tsx', workerPath, 'restart-seed'], {
@@ -127,11 +132,64 @@ test(
           stdio: 'pipe',
         });
 
-        // Stop process #1 cleanly
-        await srv1.stop();
-        srv1 = null;
+        // 4. Verify exact pre-recovery snapshot while application is stopped
+        let consumedUnitsBefore = 0;
+        await t.test('pre-recovery database state matches seeded lifecycle before restart', async () => {
+          const lockBefore = await client.query(
+            `SELECT attempted_requests, reserved_requests, consumed_units, reserved_units,
+                    upstream_daily_exhausted, upstream_exhausted_reason
+             FROM provider_quota_locks WHERE day_key = $1 AND provider = 'cloudflare'`,
+            [dayKey]
+          );
+          assert.equal(lockBefore.rowCount, 1);
+          // 1 completed (restart-idem-001) + 1 settled_failed probe (exhaustion_probe_req)
+          assert.equal(Number(lockBefore.rows[0].attempted_requests), 2);
+          // 1 outstanding stale reservation (stale_restart_req:cloudflare)
+          assert.equal(Number(lockBefore.rows[0].reserved_requests), 1);
+          assert.equal(Number(lockBefore.rows[0].reserved_units), staleReservedUnits);
+          consumedUnitsBefore = Number(lockBefore.rows[0].consumed_units);
+          assert.ok(Number.isFinite(consumedUnitsBefore) && consumedUnitsBefore >= 0);
+          assert.equal(lockBefore.rows[0].upstream_daily_exhausted, true);
+          assert.equal(lockBefore.rows[0].upstream_exhausted_reason, exhaustionReason);
 
-        // Boot brand-new isolated server process #2 against the SAME disposable PostgreSQL schema
+          const monthlyBefore = await client.query(
+            `SELECT refinements_used, refinements_reserved
+             FROM managed_ai_monthly_usage WHERE user_id = $1 AND period_key = $2`,
+            [userId, periodKey]
+          );
+          assert.equal(Number(monthlyBefore.rows[0].refinements_used), 1);
+          assert.equal(Number(monthlyBefore.rows[0].refinements_reserved), 1);
+
+          const dailyBefore = await client.query(
+            `SELECT requests_reserved FROM managed_ai_daily_usage WHERE day_key = $1`,
+            [dayKey]
+          );
+          assert.equal(Number(dailyBefore.rows[0].requests_reserved), 1);
+
+          const staleAttemptBefore = await client.query(
+            `SELECT status, reserved_units FROM provider_call_reservations
+             WHERE request_id = 'stale_restart_req:cloudflare'`
+          );
+          assert.equal(staleAttemptBefore.rowCount, 1);
+          assert.equal(staleAttemptBefore.rows[0].status, 'reserved');
+          assert.equal(Number(staleAttemptBefore.rows[0].reserved_units), staleReservedUnits);
+
+          const staleHoldBefore = await client.query(
+            `SELECT status FROM customer_allowance_holds WHERE logical_request_id = 'stale_restart_req'`
+          );
+          assert.equal(staleHoldBefore.rowCount, 1);
+          assert.equal(staleHoldBefore.rows[0].status, 'held');
+
+          const staleReqBefore = await client.query(
+            `SELECT status, allowance_hold_status FROM refinement_requests
+             WHERE logical_request_id = 'stale_restart_req'`
+          );
+          assert.equal(staleReqBefore.rowCount, 1);
+          assert.equal(staleReqBefore.rows[0].status, 'claimed');
+          assert.equal(staleReqBefore.rows[0].allowance_hold_status, 'held');
+        });
+
+        // 5. Boot brand-new isolated server process #2 against the SAME disposable PostgreSQL schema
         srv2 = await startIsolatedServer({
           testDbUrl: TEST_DB_URL,
           schema,
@@ -140,6 +198,142 @@ test(
         });
         const token2 = srv2.mintToken('uid_restart_user', 'restart@example.invalid');
 
+        // 6 & 7. Wait deterministically (bounded polling) for automatic startup recovery and verify full state
+        await t.test('automatic startup recovery reclaims stale reservation and hold conservatively', async () => {
+          const deadline = Date.now() + 10_000;
+          let lastState: Record<string, string | null> = {};
+          let recovered = false;
+
+          while (Date.now() < deadline) {
+            const state = await client.query(
+              `SELECT
+                 (SELECT status FROM provider_call_reservations WHERE request_id = 'stale_restart_req:cloudflare') AS attempt_status,
+                 (SELECT status FROM customer_allowance_holds WHERE logical_request_id = 'stale_restart_req') AS hold_status,
+                 (SELECT status FROM refinement_requests WHERE logical_request_id = 'stale_restart_req') AS req_status,
+                 (SELECT allowance_hold_status FROM refinement_requests WHERE logical_request_id = 'stale_restart_req') AS req_hold_status`
+            );
+            const row = state.rows[0] ?? {};
+            lastState = {
+              attempt_status: row.attempt_status ?? null,
+              hold_status: row.hold_status ?? null,
+              req_status: row.req_status ?? null,
+              req_hold_status: row.req_hold_status ?? null,
+            };
+            if (
+              row.attempt_status === 'expired_reclaimed' &&
+              row.hold_status === 'expired_released' &&
+              row.req_status === 'expired_reclaimed' &&
+              row.req_hold_status === 'released'
+            ) {
+              recovered = true;
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 50));
+          }
+
+          assert.equal(
+            recovered,
+            true,
+            `Automatic startup recovery did not complete within 10s; last state: ${JSON.stringify(lastState)}`
+          );
+
+          const lockAfter = await client.query(
+            `SELECT attempted_requests, reserved_requests, consumed_units, reserved_units,
+                    upstream_daily_exhausted, upstream_exhausted_reason
+             FROM provider_quota_locks WHERE day_key = $1 AND provider = 'cloudflare'`,
+            [dayKey]
+          );
+          assert.equal(lockAfter.rowCount, 1);
+          assert.equal(Number(lockAfter.rows[0].attempted_requests), 3);
+          assert.equal(Number(lockAfter.rows[0].reserved_requests), 0);
+          assert.equal(Number(lockAfter.rows[0].reserved_units), 0);
+          const consumedUnitsAfter = Number(lockAfter.rows[0].consumed_units);
+          assert.ok(
+            Math.abs(consumedUnitsAfter - (consumedUnitsBefore + staleReservedUnits)) < 1e-6,
+            `Expected consumed_units to increase by exactly ${staleReservedUnits} (${consumedUnitsBefore} -> ${consumedUnitsBefore + staleReservedUnits}), got ${consumedUnitsAfter}`
+          );
+          assert.equal(lockAfter.rows[0].upstream_daily_exhausted, true);
+          assert.equal(lockAfter.rows[0].upstream_exhausted_reason, exhaustionReason);
+
+          const monthlyAfter = await client.query(
+            `SELECT refinements_used, refinements_reserved
+             FROM managed_ai_monthly_usage WHERE user_id = $1 AND period_key = $2`,
+            [userId, periodKey]
+          );
+          assert.equal(Number(monthlyAfter.rows[0].refinements_used), 1);
+          assert.equal(Number(monthlyAfter.rows[0].refinements_reserved), 0);
+
+          const dailyAfter = await client.query(
+            `SELECT requests_reserved FROM managed_ai_daily_usage WHERE day_key = $1`,
+            [dayKey]
+          );
+          assert.equal(Number(dailyAfter.rows[0].requests_reserved), 0);
+        });
+
+        // 8 & 10. Second recovery pass proves idempotency (0/0), same-day stays blocked, next UTC day succeeds
+        await t.test('subsequent recovery is idempotent, same UTC day stays exhausted, and next UTC day allows reservation', async () => {
+          const reclaimEnv: NodeJS.ProcessEnv = { ...process.env };
+          stripProductionProviderSecrets(reclaimEnv);
+          Object.assign(reclaimEnv, {
+            TEST_DATABASE_URL: TEST_DB_URL,
+            STAGE2A7K_WORKER_SCHEMA: schema,
+            STAGE2A7K_DAY_KEY: dayKey,
+            STAGE2A7K_NEXT_DAY_KEY: nextDayKey,
+            STAGE2A7K_NEXT_DAY_ISO: nextDay.toISOString(),
+            STAGE2A7K_EXPECT_RECLAIMED_ATTEMPTS: '0',
+            STAGE2A7K_EXPECT_RECLAIMED_HOLDS: '0',
+            DURABLE_ACCOUNTING_ENABLED: 'true',
+          });
+          execFileSync(process.execPath, ['--import', 'tsx', workerPath, 'restart-reclaim'], {
+            cwd: process.cwd(),
+            env: reclaimEnv,
+            stdio: 'pipe',
+          });
+
+          const sameDayLock = await client.query(
+            `SELECT attempted_requests, reserved_requests, consumed_units, reserved_units,
+                    upstream_daily_exhausted, upstream_exhausted_reason
+             FROM provider_quota_locks WHERE day_key = $1 AND provider = 'cloudflare'`,
+            [dayKey]
+          );
+          assert.equal(Number(sameDayLock.rows[0].attempted_requests), 3);
+          assert.equal(Number(sameDayLock.rows[0].reserved_requests), 0);
+          assert.equal(Number(sameDayLock.rows[0].reserved_units), 0);
+          assert.ok(
+            Math.abs(Number(sameDayLock.rows[0].consumed_units) - (consumedUnitsBefore + staleReservedUnits)) < 1e-6,
+            'Idempotent recovery pass must not double-count consumed_units'
+          );
+          assert.equal(sameDayLock.rows[0].upstream_daily_exhausted, true);
+          assert.equal(sameDayLock.rows[0].upstream_exhausted_reason, exhaustionReason);
+
+          const monthlyCheck = await client.query(
+            `SELECT refinements_used, refinements_reserved
+             FROM managed_ai_monthly_usage WHERE user_id = $1 AND period_key = $2`,
+            [userId, periodKey]
+          );
+          assert.equal(Number(monthlyCheck.rows[0].refinements_used), 1);
+          assert.equal(Number(monthlyCheck.rows[0].refinements_reserved), 0);
+
+          const dailyCheck = await client.query(
+            `SELECT requests_reserved FROM managed_ai_daily_usage WHERE day_key = $1`,
+            [dayKey]
+          );
+          assert.equal(Number(dailyCheck.rows[0].requests_reserved), 0);
+
+          // Next UTC quota window must NOT inherit stale exhaustion
+          const nextDayLock = await client.query(
+            `SELECT attempted_requests, reserved_requests, upstream_daily_exhausted, upstream_exhausted_reason
+             FROM provider_quota_locks WHERE day_key = $1 AND provider = 'cloudflare'`,
+            [nextDayKey]
+          );
+          assert.equal(nextDayLock.rowCount, 1);
+          assert.equal(Number(nextDayLock.rows[0].attempted_requests), 0);
+          assert.equal(Number(nextDayLock.rows[0].reserved_requests), 1);
+          assert.equal(nextDayLock.rows[0].upstream_daily_exhausted, false);
+          assert.equal(nextDayLock.rows[0].upstream_exhausted_reason, '');
+        });
+
+        // 9. Completed request replay cannot trigger another provider dispatch after restart
         await t.test('completed request cannot dispatch again after restart', async () => {
           const replayRes = await fetch(`${srv2!.baseUrl}/api/prompt-studio/refine`, {
             method: 'POST',
@@ -166,101 +360,7 @@ test(
           assert.equal(callsAfter, 1, 'Restarted server must NOT re-dispatch previously completed request');
         });
 
-        await t.test('provider counters, quota exhaustion reason, and allowance survive restart', async () => {
-          const lock = await client.query(
-            `SELECT attempted_requests, reserved_requests, upstream_daily_exhausted, upstream_exhausted_reason
-             FROM provider_quota_locks WHERE day_key = $1 AND provider = 'cloudflare'`,
-            [dayKey]
-          );
-          assert.equal(lock.rowCount, 1);
-          // 1 completed (restart-idem-001) + 1 settled_failed probe (exhaustion_probe_req)
-          assert.equal(Number(lock.rows[0].attempted_requests), 2);
-          // 1 stale in-flight reservation (stale_restart_req:cloudflare)
-          assert.equal(Number(lock.rows[0].reserved_requests), 1);
-          assert.equal(lock.rows[0].upstream_daily_exhausted, true);
-          assert.equal(lock.rows[0].upstream_exhausted_reason, exhaustionReason);
-
-          const monthly = await client.query(
-            `SELECT refinements_used, refinements_reserved
-             FROM managed_ai_monthly_usage WHERE user_id = $1 AND period_key = $2`,
-            [userId, periodKey]
-          );
-          assert.equal(Number(monthly.rows[0].refinements_used), 1);
-          assert.equal(Number(monthly.rows[0].refinements_reserved), 1);
-        });
-
-        await t.test('startup/reclaim recovers stale reservation conservatively and UTC rollover allows next-day reservation', async () => {
-          const reclaimEnv: NodeJS.ProcessEnv = { ...process.env };
-          stripProductionProviderSecrets(reclaimEnv);
-          Object.assign(reclaimEnv, {
-            TEST_DATABASE_URL: TEST_DB_URL,
-            STAGE2A7K_WORKER_SCHEMA: schema,
-            STAGE2A7K_DAY_KEY: dayKey,
-            STAGE2A7K_NEXT_DAY_KEY: nextDayKey,
-            STAGE2A7K_NEXT_DAY_ISO: nextDay.toISOString(),
-            DURABLE_ACCOUNTING_ENABLED: 'true',
-          });
-          execFileSync(process.execPath, ['--import', 'tsx', workerPath, 'restart-reclaim'], {
-            cwd: process.cwd(),
-            env: reclaimEnv,
-            stdio: 'pipe',
-          });
-
-          const staleAttempt = await client.query(
-            `SELECT status FROM provider_call_reservations WHERE request_id = 'stale_restart_req:cloudflare'`
-          );
-          assert.equal(staleAttempt.rows[0].status, 'expired_reclaimed');
-
-          const staleHold = await client.query(
-            `SELECT status FROM customer_allowance_holds WHERE logical_request_id = 'stale_restart_req'`
-          );
-          assert.equal(staleHold.rows[0].status, 'expired_released');
-
-          const staleReq = await client.query(
-            `SELECT status, allowance_hold_status FROM refinement_requests WHERE logical_request_id = 'stale_restart_req'`
-          );
-          assert.equal(staleReq.rows[0].status, 'expired_reclaimed');
-          assert.equal(staleReq.rows[0].allowance_hold_status, 'released');
-
-          // Conservative recovery increments attempted_requests (2 -> 3) and releases reserved_requests (1 -> 0),
-          // while preserving upstream_daily_exhausted on the original UTC day_key.
-          const sameDayLock = await client.query(
-            `SELECT attempted_requests, reserved_requests, upstream_daily_exhausted, upstream_exhausted_reason
-             FROM provider_quota_locks WHERE day_key = $1 AND provider = 'cloudflare'`,
-            [dayKey]
-          );
-          assert.equal(Number(sameDayLock.rows[0].attempted_requests), 3);
-          assert.equal(Number(sameDayLock.rows[0].reserved_requests), 0);
-          assert.equal(sameDayLock.rows[0].upstream_daily_exhausted, true);
-          assert.equal(sameDayLock.rows[0].upstream_exhausted_reason, exhaustionReason);
-
-          const monthlyAfter = await client.query(
-            `SELECT refinements_used, refinements_reserved
-             FROM managed_ai_monthly_usage WHERE user_id = $1 AND period_key = $2`,
-            [userId, periodKey]
-          );
-          assert.equal(Number(monthlyAfter.rows[0].refinements_used), 1);
-          assert.equal(Number(monthlyAfter.rows[0].refinements_reserved), 0);
-
-          const dailyAfter = await client.query(
-            `SELECT requests_reserved FROM managed_ai_daily_usage WHERE day_key = $1`,
-            [dayKey]
-          );
-          assert.equal(Number(dailyAfter.rows[0].requests_reserved), 0);
-
-          // Next UTC quota window must NOT inherit stale exhaustion
-          const nextDayLock = await client.query(
-            `SELECT attempted_requests, reserved_requests, upstream_daily_exhausted, upstream_exhausted_reason
-             FROM provider_quota_locks WHERE day_key = $1 AND provider = 'cloudflare'`,
-            [nextDayKey]
-          );
-          assert.equal(nextDayLock.rowCount, 1);
-          assert.equal(Number(nextDayLock.rows[0].attempted_requests), 0);
-          assert.equal(Number(nextDayLock.rows[0].reserved_requests), 1);
-          assert.equal(nextDayLock.rows[0].upstream_daily_exhausted, false);
-          assert.equal(nextDayLock.rows[0].upstream_exhausted_reason, '');
-        });
-
+        // 11. Verify zero unexpected external network calls
         const blocked = srv2.readMockLog().filter((e) => e.type === 'blocked_outbound_attempt');
         assert.equal(blocked.length, 0, `Unexpected live outbound attempts: ${JSON.stringify(blocked)}`);
       } finally {

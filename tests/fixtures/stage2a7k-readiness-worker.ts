@@ -136,6 +136,9 @@ try {
     });
     assert.equal(holdRes.ok, true, `stale allowance hold failed: ${JSON.stringify(holdRes)}`);
 
+    const staleReservedUnits = Number(process.env.STAGE2A7K_STALE_RESERVED_UNITS ?? '25');
+    assert.ok(Number.isFinite(staleReservedUnits) && staleReservedUnits > 0, 'Invalid STAGE2A7K_STALE_RESERVED_UNITS');
+
     const staleCallRes = await store.reserveCall({
       requestId: 'stale_restart_req:cloudflare',
       logicalRequestId: 'stale_restart_req',
@@ -146,7 +149,7 @@ try {
       dayKey,
       periodKey,
       estimatedInputTokens: 60,
-      reservedUnits: 25,
+      reservedUnits: staleReservedUnits,
       dailyRequestCap: 20,
       dailyUnitCap: 10_000,
       staleTtlMs: 1_000,
@@ -186,14 +189,28 @@ try {
     const dayKey = (process.env.STAGE2A7K_DAY_KEY ?? '').trim();
     const nextDayKey = (process.env.STAGE2A7K_NEXT_DAY_KEY ?? '').trim();
     const nextDayIso = (process.env.STAGE2A7K_NEXT_DAY_ISO ?? '').trim();
+    const expectedReclaimedAttempts = Number(process.env.STAGE2A7K_EXPECT_RECLAIMED_ATTEMPTS ?? '0');
+    const expectedReclaimedHolds = Number(process.env.STAGE2A7K_EXPECT_RECLAIMED_HOLDS ?? '0');
+    assert.ok(
+      Number.isInteger(expectedReclaimedAttempts) && expectedReclaimedAttempts >= 0,
+      'Invalid STAGE2A7K_EXPECT_RECLAIMED_ATTEMPTS'
+    );
+    assert.ok(
+      Number.isInteger(expectedReclaimedHolds) && expectedReclaimedHolds >= 0,
+      'Invalid STAGE2A7K_EXPECT_RECLAIMED_HOLDS'
+    );
     process.env.DURABLE_ACCOUNTING_ENABLED = 'true';
     const reclaimRes = await store.reclaimStaleWithAllowance(new Date());
     assert.equal(reclaimRes.errors, 0, `reclaimStaleWithAllowance had errors: ${JSON.stringify(reclaimRes)}`);
-    assert.equal(reclaimRes.reclaimedAttempts, 1, `Expected 1 reclaimed attempt, got ${JSON.stringify(reclaimRes)}`);
+    assert.equal(
+      reclaimRes.reclaimedAttempts,
+      expectedReclaimedAttempts,
+      `Expected ${expectedReclaimedAttempts} reclaimed attempt(s), got ${JSON.stringify(reclaimRes)}`
+    );
     assert.equal(
       reclaimRes.reclaimedAllowanceHolds,
-      1,
-      `Expected 1 reclaimed allowance hold, got ${JSON.stringify(reclaimRes)}`
+      expectedReclaimedHolds,
+      `Expected ${expectedReclaimedHolds} reclaimed allowance hold(s), got ${JSON.stringify(reclaimRes)}`
     );
 
     // Same UTC quota window must remain blocked by confirmed upstream daily exhaustion

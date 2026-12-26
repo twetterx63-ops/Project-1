@@ -1,0 +1,236 @@
+name: Production Acceptance Testing — PostgreSQL 18 Compatibility (Zero-Budget)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-acceptance-pg18-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pg18-compatibility:
+    name: Disposable PostgreSQL 18.7 Compatibility Acceptance
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:18.7
+        env:
+          POSTGRES_DB: project1_disposable_test
+          POSTGRES_USER: project1_test
+          POSTGRES_PASSWORD: disposable_ci_test_only
+        ports:
+          - 127.0.0.1:5433:5432
+        options: >-
+          --health-cmd="pg_isready -U project1_test -d project1_disposable_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      # Safe production defaults preserved globally across the workflow.
+      DURABLE_ACCOUNTING_ENABLED: 'false'
+      BIVIA_ENABLED: 'false'
+      ALLOW_INTERNAL_CAP_FALLBACK: 'false'
+      MANAGED_AI_FREE_ONLY: 'true'
+      # Explicitly disable Cloudflare and Groq defaults in this compatibility run.
+      CLOUDFLARE_ENABLED: 'false'
+      GROQ_ENABLED: 'false'
+      # Strictly disposable test database only — never DATABASE_URL / Cloud SQL.
+      TEST_DATABASE_URL: postgresql://project1_test:disposable_ci_test_only@127.0.0.1:5433/project1_disposable_test
+      # Explicitly prevent any production credential inheritance.
+      DATABASE_URL: ''
+      SQL_HOST: ''
+      SQL_USER: ''
+      SQL_PASSWORD: ''
+      SQL_DB_NAME: ''
+      CLOUDFLARE_API_TOKEN: ''
+      CLOUDFLARE_ACCOUNT_ID: ''
+      GROQ_API_KEY: ''
+      A8_API_KEY: ''
+      BIVIA_TOKENS: ''
+      GEMINI_API_KEY: ''
+      OPENAI_API_KEY: ''
+      ANTHROPIC_API_KEY: ''
+      BYOK_ENCRYPTION_KEY: ''
+      CREDENTIALS_ENCRYPTION_KEY: ''
+      GOOGLE_APPLICATION_CREDENTIALS: ''
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@1d0ff469b7ec7b3cb9d8673fde0c81c44821de2a # v4.0.2
+        with:
+          node-version: '22'
+
+      - name: Setup Bun 1.4.5
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.4.5'
+
+      - name: Initialize job summary
+        run: |
+          {
+            echo "## Project 1 — PostgreSQL 18 Compatibility Results (Stage 2A.8A)"
+            echo ""
+            echo "- **Tested commit SHA:** \`${GITHUB_SHA}\`"
+            echo "- **Runner:** \`ubuntu-latest\` (disposable \`postgres:18.7\` service container at \`127.0.0.1:5433\`)"
+            echo "- **Safe defaults:** \`DURABLE_ACCOUNTING_ENABLED=false\`, \`BIVIA_ENABLED=false\`, \`CLOUDFLARE_ENABLED=false\`, \`GROQ_ENABLED=false\`, \`ALLOW_INTERNAL_CAP_FALLBACK=false\`, \`MANAGED_AI_FREE_ONLY=true\`"
+            echo ""
+            echo "| Check | Status | Details |"
+            echo "| --- | --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install dependencies (frozen Bun lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Verify disposable PostgreSQL 18 connectivity and version (fail closed)
+        run: |
+          node --input-type=module <<'EOF' | tee /tmp/pg18_version.txt
+          import pg from 'pg';
+          const url = process.env.TEST_DATABASE_URL || '';
+          if (!url) throw new Error('TEST_DATABASE_URL is empty');
+          const parsed = new URL(url);
+          if (parsed.hostname !== '127.0.0.1' || parsed.port !== '5433' || parsed.pathname !== '/project1_disposable_test' || parsed.username !== 'project1_test') {
+            throw new Error('TEST_DATABASE_URL failed strict disposable target check');
+          }
+          const client = new pg.Client({ connectionString: url });
+          await client.connect();
+          const r = await client.query(
+            "SELECT current_database() AS db, current_user AS usr, version() AS ver, current_setting('server_version_num')::int AS ver_num"
+          );
+          const row = r.rows[0];
+          console.log('Connected disposable PG:', row.db, row.usr, row.ver.split(' ')[0], row.ver.split(' ')[1], 'num=' + row.ver_num);
+          if (row.ver_num < 180000 || row.ver_num >= 190000) {
+            await client.end();
+            throw new Error('Expected PostgreSQL major version 18, got server_version_num=' + row.ver_num);
+          }
+          await client.end();
+          EOF
+          pg_ver="$(head -n 1 /tmp/pg18_version.txt)"
+          echo "| PostgreSQL 18 version check | PASS | \`${pg_ver}\` |" >> "$GITHUB_STEP_SUMMARY"
+          rm -f /tmp/pg18_version.txt
+
+      - name: Production build (Vite)
+        run: |
+          set +e
+          npm run build
+          rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "| Production build (\`npm run build\`) | PASS | \`dist/\` generated |" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "| Production build (\`npm run build\`) | FAIL | exit code $rc |" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$rc"
+
+      - name: TypeScript type check
+        run: |
+          set +e
+          npm run lint
+          rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "| TypeScript (\`tsc --noEmit\`) | PASS | 0 errors |" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "| TypeScript (\`tsc --noEmit\`) | FAIL | exit code $rc |" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$rc"
+
+      - name: Verify sequential 0001 (single-tx) -> 0002 -> 0003 migration execution on PostgreSQL 18
+        run: |
+          node --input-type=module <<'EOF'
+          import fs from 'node:fs';
+          import pg from 'pg';
+          const client = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL });
+          await client.connect();
+          const schema = 'stage2a8a_pg18_seq_check';
+          try {
+            await client.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+            await client.query(`CREATE SCHEMA ${schema}`);
+            await client.query(`SET search_path TO ${schema}`);
+            await client.query('CREATE TABLE users (id serial PRIMARY KEY)');
+            await client.query('CREATE TABLE workspaces (id serial PRIMARY KEY, owner_user_id integer REFERENCES users(id))');
+            const m1 = fs.readFileSync('drizzle/0001_stage2a7c_durable_accounting.sql', 'utf8');
+            const m2 = fs.readFileSync('drizzle/0002_stage2a7d_production_accounting.sql', 'utf8');
+            const m3 = fs.readFileSync('drizzle/0003_stage2a7f_constraints_and_holds.sql', 'utf8');
+            await client.query('BEGIN');
+            try {
+              await client.query(m1);
+              await client.query('COMMIT');
+            } catch (err) {
+              await client.query('ROLLBACK');
+              throw err;
+            }
+            await client.query(m2);
+            await client.query(m3);
+            const invalidChk = await client.query(
+              "SELECT conname FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = $1 AND c.contype = 'c' AND NOT c.convalidated",
+              [schema]
+            );
+            if (invalidChk.rowCount !== 0) {
+              throw new Error('Unvalidated CHECK constraints: ' + JSON.stringify(invalidChk.rows));
+            }
+            const invalidIdx = await client.query(
+              'SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND (NOT i.indisvalid OR NOT i.indisready)',
+              [schema]
+            );
+            if (invalidIdx.rowCount !== 0) {
+              throw new Error('Invalid indexes: ' + JSON.stringify(invalidIdx.rows));
+            }
+            const ver = await client.query('SELECT version FROM accounting_schema_versions ORDER BY version');
+            if (ver.rowCount !== 2) {
+              throw new Error('Expected 2 schema versions, got ' + JSON.stringify(ver.rows));
+            }
+            console.log('Sequential PG18 migration check PASS:', ver.rows.map((r) => r.version).join(', '));
+          } finally {
+            await client.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`).catch(() => {});
+            await client.end();
+          }
+          EOF
+          echo "| Sequential \`0001 (single-tx) -> 0002 -> 0003\` on PG 18 | PASS | 0 unvalidated constraints, 0 invalid indexes, 2 markers |" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run all 5 disposable PostgreSQL acceptance suites on PostgreSQL 18 (skipped tests fail)
+        run: |
+          overall_rc=0
+          suites=(
+            "tests/stage2a7f-postgres-integration.test.ts"
+            "tests/stage2a7j-production-postgres.test.ts"
+            "tests/stage2a7k-authenticated-http-postgres.test.ts"
+            "tests/stage2a7k-restart-and-bivia-postgres.test.ts"
+            "tests/stage2a7k-negative-readiness-postgres.test.ts"
+          )
+          for suite in "${suites[@]}"; do
+            echo "=== Running $suite (PG 18) ==="
+            log_file="$(mktemp)"
+            npx tsx --test "$suite" 2>&1 | tee "$log_file"
+            rc=${PIPESTATUS[0]}
+            pass=$(grep -E '^# pass ' "$log_file" | tail -n 1 | awk '{print $3}')
+            fail=$(grep -E '^# fail ' "$log_file" | tail -n 1 | awk '{print $3}')
+            skip=$(grep -E '^# skipped ' "$log_file" | tail -n 1 | awk '{print $3}')
+            rm -f "$log_file"
+            if [ "$rc" -eq 0 ] && [ "${fail:-1}" = "0" ] && [ "${skip:-1}" = "0" ] && [ "${pass:-0}" -gt 0 ]; then
+              echo "| \`$suite\` | PASS | pass=${pass}, fail=0, skipped=0 |" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "| \`$suite\` | FAIL | exit=$rc, pass=${pass:-0}, fail=${fail:-?}, skipped=${skip:-?} |" >> "$GITHUB_STEP_SUMMARY"
+              overall_rc=1
+            fi
+          done
+          exit "$overall_rc"
+
+      - name: Append migration gate reminder to summary
+        if: always()
+        run: |
+          {
+            echo ""
+            echo "### Production Migration Gate"
+            echo "- Zero credentials, backups, or database dumps are handled in this workflow."
+            echo "- Keep \`DURABLE_ACCOUNTING_ENABLED=false\`, \`BIVIA_ENABLED=false\`, \`CLOUDFLARE_ENABLED=false\`, and \`GROQ_ENABLED=false\` during the live migration window."
+            echo "- Preserve the existing PostgreSQL 17 workflow (\`.github/workflows/production-acceptance.yml\`) unchanged."
+          } >> "$GITHUB_STEP_SUMMARY"

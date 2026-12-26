@@ -4,6 +4,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { InMemoryDurableAccountingStore } from '../src/server/ai/durableAccounting.ts';
 
 import {
   DEFAULT_GROQ_FREE_TIER_ALLOWLIST,
@@ -245,6 +246,8 @@ test('5. Router sanitizes raw provider errors across attempts and fallbackReason
     },
     {
       config: cfg,
+      durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       quotaManager: new MultiProviderQuotaManager(),
       healthTracker: new MultiProviderHealthTracker(),
       cloudflareCall: async () => ({

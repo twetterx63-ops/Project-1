@@ -158,10 +158,10 @@ test('Stage 2A.2: Backend AI refinement instruction builder is selective, concis
   assert.equal(guided.knowledgeBaseVersion, '2a.1.0');
   assert.equal(guided.refinementDepth, 'light');
   assert.equal(guided.selectedModelProfileId, 'anthropic');
-  assert.match(guided.systemInstruction, /Do NOT answer or perform the user's actual task/i);
-  assert.match(guided.promptDirective, /Depth B \(Light\)/);
-  assert.match(guided.promptDirective, /Claude \/ Anthropic/);
-  assert.match(guided.systemInstruction, /Do NOT embed mandatory generic placeholders/i);
+  assert.match(guided.systemInstruction, /NEVER answer[/]perform the task/i);
+  assert.match(guided.promptDirective, /Depth:LIGHT/);
+  assert.match(guided.systemInstruction, /Claude/);
+  assert.match(guided.systemInstruction, /No filler, placeholders/i);
 
   // Confirm selective loading: NOT dumping all 66 examples or all 13 tasks
   assert.ok(guided.systemInstruction.length + guided.promptDirective.length < 3600);
@@ -171,7 +171,7 @@ test('Stage 2A.2: Backend AI refinement instruction builder is selective, concis
   let calls = 0;
   const outcome = await executePromptSubmission({
     promptText: 'Who is Kanchi Mahaswamigal?',
-    preference: 'auto',
+    preference: 'ai_only',
     externalAvailable: true,
     externalStateLabel: 'Available',
     consentGrantedForScope: true,

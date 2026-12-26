@@ -5,6 +5,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { InMemoryDurableAccountingStore } from '../src/server/ai/durableAccounting.ts';
 
 import {
   DEFAULT_CLOUDFLARE_MODEL,
@@ -259,6 +260,8 @@ test('1. Two consecutive Cloudflare successes stay healthy and never invoke Groq
       },
       {
         config: cfg,
+        durableStore: new InMemoryDurableAccountingStore(),
+        durableAccountingEnabled: true,
         quotaManager: qm,
         healthTracker: ht,
         cloudflareCall: async () => {
@@ -311,6 +314,8 @@ test('2. Cloudflare failure triggers cooldown and automatically recovers after e
     },
     {
       config: cfg,
+      durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       quotaManager: qm,
       healthTracker: ht,
       cloudflareCall: async () => makeCfOk('Summarize seasonal solar panel maintenance for homeowners in 5 steps.'),
@@ -660,6 +665,8 @@ test('11. Provider rate-limit isolation: releaseUserAllowance never sets global 
     },
     {
       config: cfg,
+      durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       quotaManager: qm,
       healthTracker: ht,
       cloudflareCall: async () => ({
@@ -719,6 +726,8 @@ test('12. Genuine user allowance exhaustion stops immediately without calling ei
     },
     {
       config: cfg,
+      durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       quotaManager: qm,
       healthTracker: ht,
       cloudflareCall: async () => {
@@ -758,6 +767,8 @@ test('13. Authorised fallback runs Groq once; disabled consent sends zero extern
     },
     {
       config: cfg,
+      durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       quotaManager: qm,
       healthTracker: ht,
       cloudflareCall: async () => {
@@ -802,6 +813,8 @@ test('13. Authorised fallback runs Groq once; disabled consent sends zero extern
     },
     {
       config: cfg,
+      durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       quotaManager: qm,
       healthTracker: ht,
       cloudflareCall: async () => {
@@ -846,6 +859,8 @@ test('14. Cancelled request releases user allowance exactly once without duplica
     },
     {
       config: cfg,
+      durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       quotaManager: qm,
       healthTracker: ht,
       cloudflareCall: async () => {
@@ -889,6 +904,8 @@ test('15. Safe telemetry excludes credentials, Account IDs, prompts, refined tex
     },
     {
       config: cfg,
+      durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       quotaManager: qm,
       healthTracker: ht,
       cloudflareCall: async () => ({

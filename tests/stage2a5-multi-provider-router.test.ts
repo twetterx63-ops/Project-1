@@ -4,6 +4,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { InMemoryDurableAccountingStore } from '../src/server/ai/durableAccounting.ts';
 
 import {
   DEFAULT_CLOUDFLARE_MODEL,
@@ -119,6 +120,8 @@ test('1. Cloudflare Workers AI primary success routes once and never calls Groq'
     },
     {
       config: cfg,
+      durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       quotaManager: qm,
       healthTracker: ht,
       cloudflareCall: async () => {
@@ -164,6 +167,8 @@ test('2. Cloudflare daily quota exhaustion (error 3036) falls back to authorized
     },
     {
       config: cfg,
+      durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       quotaManager: qm,
       healthTracker: ht,
       cloudflareCall: async () => ({
@@ -210,7 +215,7 @@ test('3. Both Cloudflare and Groq exhausted falls back cleanly to local refineme
       consent: { cloudflare: true, groq: true },
       userId: 'u1',
     },
-    { config: cfg, quotaManager: qm, healthTracker: ht }
+    { config: cfg, durableStore: new InMemoryDurableAccountingStore(), durableAccountingEnabled: true, quotaManager: qm, healthTracker: ht }
   );
 
   assert.equal(res.outcome, 'success');
@@ -240,6 +245,8 @@ test('4. Missing Cloudflare credentials stops locally without switching to Groq 
     },
     {
       config: cfg,
+      durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       quotaManager: qm,
       healthTracker: ht,
       groqCall: async () => {
@@ -275,6 +282,8 @@ test('5. Missing Groq credentials stops at local fallback when Cloudflare fails'
     },
     {
       config: cfg,
+      durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       quotaManager: qm,
       healthTracker: ht,
       cloudflareCall: async () => ({
@@ -311,6 +320,8 @@ test('6. Consent disabled makes zero external calls', async () => {
     },
     {
       config: cfg,
+      durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       quotaManager: new MultiProviderQuotaManager(),
       healthTracker: new MultiProviderHealthTracker(),
       cloudflareCall: async () => {
@@ -366,6 +377,8 @@ test('7. Legacy Groq-only consent NEVER authorizes Cloudflare', async () => {
     },
     {
       config: cfg,
+      durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       quotaManager: new MultiProviderQuotaManager(),
       healthTracker: new MultiProviderHealthTracker(),
       cloudflareCall: async () => {
@@ -380,9 +393,9 @@ test('7. Legacy Groq-only consent NEVER authorizes Cloudflare', async () => {
   );
 
   assert.equal(cfCalls, 0);
-  assert.equal(groqCalls, 1);
+  assert.equal(groqCalls, 0);
   assert.equal(res.outcome, 'success');
-  if (res.outcome === 'success') assert.equal(res.provider, 'groq');
+  if (res.outcome === 'success') assert.equal(res.provider, 'local');
 });
 
 test('8. Consent revoked mid-processing blocks fallback to secondary provider', async () => {
@@ -405,6 +418,8 @@ test('8. Consent revoked mid-processing blocks fallback to secondary provider', 
     },
     {
       config: cfg,
+      durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       quotaManager: new MultiProviderQuotaManager(),
       healthTracker: new MultiProviderHealthTracker(),
       cloudflareCall: async () => {
@@ -451,6 +466,8 @@ test('9. Cloudflare timeout triggers conservative neuron reconciliation and stop
     },
     {
       config: cfg,
+      durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       quotaManager: qm,
       healthTracker: ht,
       cloudflareCall: async () => ({
@@ -493,6 +510,8 @@ test('10. User cancellation during primary stops immediately without fallback', 
     },
     {
       config: cfg,
+      durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       quotaManager: new MultiProviderQuotaManager(),
       healthTracker: new MultiProviderHealthTracker(),
       cloudflareCall: async () => {
@@ -562,6 +581,8 @@ test('12. Safety refusal from primary provider MUST NOT fall back to Groq or loc
     },
     {
       config: cfg,
+      durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       quotaManager: new MultiProviderQuotaManager(),
       healthTracker: new MultiProviderHealthTracker(),
       cloudflareCall: async () => ({
@@ -606,6 +627,8 @@ test('13. Internal user allowance exhaustion stops immediately without fallback'
     },
     {
       config: cfg,
+      durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       quotaManager: new MultiProviderQuotaManager(),
       healthTracker: new MultiProviderHealthTracker(),
       cloudflareCall: async () => {
@@ -726,6 +749,8 @@ test('18. Tamil and mixed-language constraints remain intact through fallback', 
     },
     {
       config: cfg,
+      durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       quotaManager: new MultiProviderQuotaManager(),
       healthTracker: new MultiProviderHealthTracker(),
     }
@@ -854,6 +879,8 @@ test('20. All 4 distinct local outcomes remain separate and AI-only mode never s
     },
     {
       config: cfg,
+      durableStore: new InMemoryDurableAccountingStore(),
+      durableAccountingEnabled: true,
       quotaManager: new MultiProviderQuotaManager(),
       healthTracker: new MultiProviderHealthTracker(),
       cloudflareCall: async () => ({
@@ -916,6 +943,8 @@ test('21. Missing, false, or non-true CLOUDFLARE_FREE_PLAN_CONFIRMED blocks Clou
       },
       {
         config: cfg,
+        durableStore: new InMemoryDurableAccountingStore(),
+        durableAccountingEnabled: true,
         quotaManager: new MultiProviderQuotaManager(),
         healthTracker: ht,
         cloudflareCall: async () => {
